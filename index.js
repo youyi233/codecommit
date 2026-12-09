@@ -51,8 +51,8 @@ function installTools(ctx, service) {
   const properties = {
     action: {
       type: 'string',
-      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve'],
-      description: 'scan: 扫描工作区；status: 仓库状态；diff: 文件差异；commit: 提交；push: 推送；conflicts: 冲突列表；conflict: 读取冲突详情；resolve: 应用解决结果。',
+      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve', 'search', 'readfile', 'ignore'],
+      description: 'scan: 扫描工作区；status: 仓库状态；diff: 文件差异；commit: 提交；push: 推送；conflicts: 冲突列表；conflict: 读取冲突详情；resolve: 应用解决结果；search: 搜索文件名或内容；readfile: 读取文件预览；ignore: 写入忽略规则。',
     },
     workspaceDir: { type: 'string', description: '工作区绝对目录，省略时使用当前会话工作目录。' },
     repoDir: { type: 'string', description: 'Git 或 SVN 工作副本绝对目录。' },
@@ -68,6 +68,10 @@ function installTools(ctx, service) {
     },
     content: { type: 'string', description: '已经解决好的完整文件内容。' },
     stage: { type: 'boolean', description: '写入后是否标记为已解决。' },
+    query: { type: 'string', description: '搜索关键词。' },
+    mode: { type: 'string', enum: ['name', 'content'], description: '按文件名或文件内容搜索。' },
+    scope: { type: 'string', enum: ['file', 'dir'], description: '忽略单个文件，或忽略它所在的目录。' },
+    untrack: { type: 'boolean', description: '忽略已跟踪文件时，是否同时停止跟踪并保留本地文件。' },
   }
 
   ctx.effect(() => ctx.tools.register({
@@ -116,6 +120,22 @@ function installTools(ctx, service) {
             stage: args.stage !== false,
           })
         }
+        case 'search':
+          return service.search({
+            workspace,
+            repo: args.repoDir,
+            query: args.query,
+            mode: args.mode,
+          }, exec.signal)
+        case 'readfile':
+          return service.readFile({ repo: args.repoDir, path: args.file })
+        case 'ignore':
+          return service.ignore({
+            repo: args.repoDir,
+            paths: args.paths,
+            scope: args.scope,
+            untrack: args.untrack === true,
+          })
         default:
           throw new ScmError(`未知操作：${args.action}`, 'UNKNOWN_ACTION')
       }
@@ -223,6 +243,32 @@ export function apply(ctx, config = {}) {
   route('/ai-resolve', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.aiResolve({ repo: body.repo, path: body.path }, request.signal))
+  })
+
+  route('/search', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.search({
+      workspace: body.workspace,
+      repo: body.repo,
+      query: body.query,
+      mode: body.mode,
+      limit: body.limit,
+    }, request.signal))
+  })
+
+  route('/file', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.readFile({ repo: body.repo, path: body.path }))
+  })
+
+  route('/ignore', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.ignore({
+      repo: body.repo,
+      paths: body.paths,
+      scope: body.scope,
+      untrack: body.untrack === true,
+    }))
   })
 
   if (typeof ctx.inject === 'function') {

@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-09
+
+### Added
+
+- A search-first home view with two modes: file-name search and file-content
+  search. Results span every Git and SVN repository in the selected workspace,
+  and any result opens in a line-aware file viewer.
+- Git content search uses `git grep --untracked`, so ignored build output and
+  dependency directories never appear in results. SVN repositories use a
+  bounded local file scan.
+- Per-file and bulk **忽略选中** actions. Git writes exact or directory rules
+  to `.gitignore`; SVN writes `svn:ignore` on the parent directory. Existing
+  rules are detected and not duplicated.
+- Ignoring an already tracked file offers to stop tracking it while keeping
+  the local file. The deletion is staged, and the panel explains that the
+  removal must be committed.
+- The `codecommit` agent tool gains `search`, `readfile`, and `ignore`
+  actions.
+
 ## [1.0.2] - 2026-12-09
 
 ### Changed

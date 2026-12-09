@@ -1,14 +1,20 @@
 # Code commit
 
-A DSH plugin for reviewing and committing code across every Git and SVN
-working copy in a workspace.
+A DSH code workbench for searching, reviewing, and committing code across
+every Git and SVN working copy in a workspace.
 
 ## What it does
 
 - Scans the selected workspace and lists all Git and SVN working copies,
   including nested repositories.
+- Opens on a file search home: search file names first, then switch to content
+  search across all repositories. Click a result to open it in a line-aware
+  viewer.
 - Shows changed, staged, untracked, deleted, and conflicted files, plus the
   branch, upstream, and ahead/behind counters.
+- Ignores junk files with a click: Git writes `.gitignore` rules, SVN writes
+  `svn:ignore`, and tracked files can be untracked while keeping the local
+  copy.
 - Commits only the files you select. Git pushes with upstream setup on the
   first push; SVN commits directly to the server.
 - Opens merge conflicts in a side-by-side resolver. Every conflict block can
@@ -49,8 +55,8 @@ Git-branch icon in the left sidebar.
 ## Agent tool
 
 The Host registers a `codecommit` tool with actions `scan`, `status`, `diff`,
-`commit`, `push`, `conflicts`, and `resolve`. It uses the same service as the
-panel, so chat and UI produce the same results.
+`commit`, `push`, `conflicts`, `resolve`, `search`, `readfile`, and `ignore`.
+It uses the same service as the panel, so chat and UI produce the same results.
 
 ## Development
 
@@ -64,6 +70,7 @@ module that registers a sidebar entry and a keyed main panel.
 
 ## Release notes
 
+- [1.1.0](docs/releases/1.1.0.md)
 - [1.0.2](docs/releases/1.0.2.md)
 - [1.0.1](docs/releases/1.0.1.md)
 - [1.0.0](docs/releases/1.0.0.md)

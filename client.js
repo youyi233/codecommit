@@ -25,6 +25,7 @@ window.__ModuleLoader__.load({
       git: 'M12 2 2 12l10 10 10-10L12 2zM9 9l6 6M12 8v.2M16 12v.2',
       svn: 'M4 5h16v14H4zM8 9v6M8 12h4M12 9v6',
       clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
+      eyeOff: 'M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.1A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a17.8 17.8 0 0 1-3.1 4.1M6.1 6.1A17.6 17.6 0 0 0 2 12s3.5 7 10 7a10.8 10.8 0 0 0 5-1.2',
     }
 
     function Icon({ name, size = 16, className = '' }) {
@@ -120,6 +121,25 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'cc-chip', 'data-tone': tone, title }, children)
     }
 
+    function MarkText({ text, query }) {
+      const source = String(text ?? '')
+      const needle = String(query ?? '').trim()
+      if (!needle) return source
+      const lower = source.toLowerCase()
+      const target = needle.toLowerCase()
+      const parts = []
+      let cursor = 0
+      let index = lower.indexOf(target)
+      while (index !== -1) {
+        if (index > cursor) parts.push(source.slice(cursor, index))
+        parts.push(h('mark', { className: 'cc-mark', key: `${index}-${parts.length}` }, source.slice(index, index + needle.length)))
+        cursor = index + needle.length
+        index = lower.indexOf(target, cursor)
+      }
+      if (cursor < source.length) parts.push(source.slice(cursor))
+      return parts
+    }
+
     function Button({ children, icon, tone = 'default', size = 'md', ...props }) {
       return h('button', {
         type: 'button',
@@ -159,6 +179,7 @@ window.__ModuleLoader__.load({
       const [scanning, setScanning] = useState(false)
       const [error, setError] = useState('')
       const [selectedRepoPath, setSelectedRepoPath] = useState('')
+      const [view, setView] = useState('search')
       const [tab, setTab] = useState('changes')
       const [filter, setFilter] = useState('all')
       const [repoSearch, setRepoSearch] = useState('')
@@ -169,6 +190,7 @@ window.__ModuleLoader__.load({
       const [conflictState, setConflictState] = useState(null)
       const [choices, setChoices] = useState({})
       const [aiState, setAiState] = useState(null)
+      const [ignoreState, setIgnoreState] = useState(null)
       const [confirmState, setConfirmState] = useState(null)
       const [toast, showToast, hideToast] = useToast()
       const selectionRepo = useRef('')
@@ -388,6 +410,50 @@ window.__ModuleLoader__.load({
         }
       }
 
+      function openIgnore(target) {
+        if (!repo) return
+        const list = (Array.isArray(target) ? target : [target]).filter(file => file && !file.conflicted)
+        if (list.length === 0) return
+        setIgnoreState({
+          repo: repo.path,
+          files: list,
+          tracked: list.some(file => !file.untracked),
+          canDir: list.length === 1 && dirOf(list[0].path) !== '',
+          busy: false,
+        })
+      }
+
+      async function doIgnore(scope, untrack) {
+        if (!ignoreState) return
+        setIgnoreState(current => current ? { ...current, busy: true } : null)
+        try {
+          const result = await api('/ignore', {
+            repo: ignoreState.repo,
+            paths: ignoreState.files.map(file => file.path),
+            scope,
+            untrack,
+          })
+          const parts = []
+          parts.push(result.added?.length
+            ? `已写入 ${result.ignoreFile}：${result.added.join('、')}`
+            : '忽略规则已经存在')
+          if (result.untracked?.length) {
+            parts.push(`已停止跟踪 ${result.untracked.length} 个文件，提交删除记录后生效`)
+          }
+          if (result.warnings?.length) {
+            showToast(`${parts.join('；')}。注意：${result.warnings[0]}`, 'error')
+          } else {
+            showToast(parts.join('；'), 'success')
+          }
+          setIgnoreState(null)
+          setSelectedPaths(new Set())
+          await refreshAfterAction()
+        } catch (ignoreError) {
+          showToast(ignoreError.message, 'error')
+          setIgnoreState(current => current ? { ...current, busy: false } : null)
+        }
+      }
+
       async function applyResolution(stage = true) {
         if (!repo || !conflictState?.data) return
         const blocks = conflictState.data.blocks || []
@@ -516,6 +582,21 @@ window.__ModuleLoader__.load({
               h('div', null,
                 h('h1', null, '代码提交'),
                 h('p', null, workspace ? shortPath(workspace) : '选择一个工作区开始'))),
+            h('nav', { className: 'cc-view-tabs', role: 'tablist', 'aria-label': '工作台视图' },
+              h('button', {
+                type: 'button',
+                role: 'tab',
+                'aria-selected': view === 'search',
+                className: 'cc-view-tab' + (view === 'search' ? ' is-active' : ''),
+                onClick: () => setView('search'),
+              }, h(Icon, { name: 'search', size: 14 }), '文件搜索'),
+              h('button', {
+                type: 'button',
+                role: 'tab',
+                'aria-selected': view === 'changes',
+                className: 'cc-view-tab' + (view === 'changes' ? ' is-active' : ''),
+                onClick: () => setView('changes'),
+              }, h(Icon, { name: 'commit', size: 14 }), '变更提交')),
             h('div', { className: 'cc-header-actions' },
               h('label', { className: 'cc-workspace' },
                 h(Icon, { name: 'folder', size: 15 }),
@@ -534,7 +615,7 @@ window.__ModuleLoader__.load({
                 disabled: !workspace || scanning,
                 title: '重新扫描工作区',
               }, scanning ? '扫描中' : '刷新'))),
-          scan ? h('div', { className: 'cc-summary' },
+          view === 'changes' && scan ? h('div', { className: 'cc-summary' },
             h('div', { className: 'cc-summary-item' }, h('strong', null, formatCount(summary.repos)), h('span', null, '仓库')),
             h('div', { className: 'cc-summary-item', 'data-tone': 'warn' }, h('strong', null, formatCount(summary.changed)), h('span', null, '个文件有修改')),
             h('div', { className: 'cc-summary-item', 'data-tone': 'danger' }, h('strong', null, formatCount(summary.conflicted)), h('span', null, '处冲突')),
@@ -548,8 +629,8 @@ window.__ModuleLoader__.load({
             h(Icon, { name: 'alert', size: 16 }),
             h('span', null, scan.warnings.slice(0, 3).join(' '))) : null,
 
-          h('div', { className: 'cc-layout' },
-            h('aside', { className: 'cc-repos', 'aria-label': '仓库列表' },
+          h('div', { className: 'cc-layout' + (view === 'search' ? ' cc-layout--search' : '') },
+            view === 'search' ? null : h('aside', { className: 'cc-repos', 'aria-label': '仓库列表' },
               h('div', { className: 'cc-repos-head' },
                 h('label', { className: 'cc-search' },
                   h(Icon, { name: 'search', size: 14 }),
@@ -587,6 +668,9 @@ window.__ModuleLoader__.load({
                   !item.ok ? h('span', { className: 'cc-repo-error' }, item.error) : null)))),
 
             h('main', { className: 'cc-main' },
+              view === 'search'
+                ? h(SearchPane, { workspace, repos, scanning })
+                : h('div', { className: 'cc-changes-view' },
               !scan && scanning ? h('div', { className: 'cc-center' }, h(Spinner, { label: '正在扫描工作区…' })) : null,
               !scan && !scanning ? h(Empty, { icon: 'git', title: '还没有扫描结果', children: '选择工作区后点击刷新。' }) : null,
               scan && !repo ? h(Empty, { icon: 'git', title: '没有可显示的仓库', children: '当前工作区没有检测到 Git 或 SVN 工作副本。' }) : null,
@@ -639,6 +723,7 @@ window.__ModuleLoader__.load({
                     else setSelectedPaths(new Set(files.filter(file => !file.conflicted).map(file => file.path)))
                   },
                   onDiff: openDiff,
+                  onIgnore: openIgnore,
                   onCommit: () => doCommit(false),
                   onCommitPush: () => doCommit(true),
                   onPush: () => setConfirmState({
@@ -664,7 +749,7 @@ window.__ModuleLoader__.load({
                     for (const block of conflictState?.data?.blocks || []) next[block.index] = { choice, text: '' }
                     setChoices(next)
                   },
-                })) : null)),
+                })) : null))),
 
           diffState ? h(DiffOverlay, { state: diffState, onClose: () => setDiffState(null) }) : null,
           aiState ? h(AiOverlay, {
@@ -673,6 +758,12 @@ window.__ModuleLoader__.load({
             onApply: applyAi,
             busy: busy === 'ai-apply',
           }) : null,
+          ignoreState ? h(IgnoreDialog, {
+            key: `${ignoreState.repo}:${ignoreState.files.map(file => file.path).join('|')}`,
+            state: ignoreState,
+            onClose: () => setIgnoreState(null),
+            onConfirm: doIgnore,
+          }) : null,
           confirmState ? h(ConfirmOverlay, { state: confirmState, onClose: () => setConfirmState(null) }) : null,
           toast ? h('div', { className: 'cc-toast', 'data-tone': toast.tone, role: 'status' },
             h(Icon, { name: toast.tone === 'error' ? 'alert' : toast.tone === 'success' ? 'check' : 'clock', size: 15 }),
@@ -680,9 +771,287 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', onClick: hideToast, 'aria-label': '关闭提示' }, h(Icon, { name: 'close', size: 13 }))) : null))
     }
 
+    function SearchHints() {
+      return h('div', { className: 'cc-search-hints' },
+        h('div', { className: 'cc-hint-card' },
+          h('span', { className: 'cc-hint-icon' }, h(Icon, { name: 'file', size: 18 })),
+          h('strong', null, '先按文件名找'),
+          h('p', null, '输入文件名或路径片段，例如 service、src/api、README。')),
+        h('div', { className: 'cc-hint-card' },
+          h('span', { className: 'cc-hint-icon' }, h(Icon, { name: 'search', size: 18 })),
+          h('strong', null, '再按内容找'),
+          h('p', null, '切到“内容”，搜索所有仓库里未被忽略的代码和文本。')),
+        h('div', { className: 'cc-hint-card' },
+          h('span', { className: 'cc-hint-icon' }, h(Icon, { name: 'eyeOff', size: 18 })),
+          h('strong', null, '忽略垃圾文件'),
+          h('p', null, '在变更列表点“忽略”，写入 .gitignore 或 svn:ignore。')))
+    }
+
+    function SearchPane({ workspace, repos, scanning }) {
+      const [mode, setMode] = useState('name')
+      const [query, setQuery] = useState('')
+      const [repoFilter, setRepoFilter] = useState('')
+      const [data, setData] = useState(null)
+      const [loading, setLoading] = useState(false)
+      const [error, setError] = useState('')
+      const [viewer, setViewer] = useState(null)
+      const inputRef = useRef(null)
+
+      useEffect(() => {
+        inputRef.current?.focus()
+        setQuery('')
+        setRepoFilter('')
+        setData(null)
+        setError('')
+        setViewer(null)
+      }, [workspace])
+
+      useEffect(() => {
+        const text = query.trim()
+        if (!text) {
+          setData(null)
+          setLoading(false)
+          setError('')
+          return undefined
+        }
+        if (mode === 'content' && text.length < 2) {
+          setData(null)
+          setLoading(false)
+          setError('内容搜索请至少输入 2 个字符。')
+          return undefined
+        }
+        const controller = new AbortController()
+        const timer = setTimeout(async () => {
+          setLoading(true)
+          setError('')
+          try {
+            const result = await api('/search', {
+              workspace,
+              query: text,
+              mode,
+              repo: repoFilter || undefined,
+            }, controller.signal)
+            setData(result)
+          } catch (searchError) {
+            if (searchError.name !== 'AbortError') {
+              setError(searchError.message)
+              setData(null)
+            }
+          } finally {
+            if (!controller.signal.aborted) setLoading(false)
+          }
+        }, 260)
+        return () => {
+          clearTimeout(timer)
+          controller.abort()
+        }
+      }, [query, mode, repoFilter, workspace])
+
+      function openResult(item) {
+        setViewer({
+          repo: item.repo,
+          path: item.path,
+          name: item.name,
+          line: item.line || 1,
+          query: data?.query || query.trim(),
+        })
+      }
+
+      return h('div', { className: 'cc-search-page' },
+        h('div', { className: 'cc-search-hero' },
+          h('span', { className: 'cc-search-kicker' }, '工作区文件搜索'),
+          h('h2', null, '搜索文件'),
+          h('p', { className: 'cc-search-intro' },
+            workspace
+              ? `在 ${shortPath(workspace)} 的所有 Git / SVN 仓库中查找`
+              : '选择一个工作区后开始查找'),
+          h('div', { className: 'cc-search-box' },
+            h(Icon, { name: 'search', size: 18, className: 'cc-search-box-icon' }),
+            h('input', {
+              ref: inputRef,
+              value: query,
+              onChange: event => setQuery(event.target.value),
+              placeholder: mode === 'name' ? '输入文件名或路径片段…' : '输入要搜索的代码内容…',
+              'aria-label': mode === 'name' ? '按文件名搜索' : '按内容搜索',
+              spellCheck: false,
+            }),
+            query ? h('button', {
+              type: 'button',
+              className: 'cc-search-clear',
+              onClick: () => { setQuery(''); inputRef.current?.focus() },
+              'aria-label': '清空搜索',
+            }, h(Icon, { name: 'close', size: 14 })) : null,
+            h('div', { className: 'cc-search-modes', role: 'tablist', 'aria-label': '搜索方式' },
+              h('button', {
+                type: 'button',
+                role: 'tab',
+                'aria-selected': mode === 'name',
+                className: 'cc-search-mode' + (mode === 'name' ? ' is-active' : ''),
+                onClick: () => setMode('name'),
+              }, h(Icon, { name: 'file', size: 13 }), '文件名'),
+              h('button', {
+                type: 'button',
+                role: 'tab',
+                'aria-selected': mode === 'content',
+                className: 'cc-search-mode' + (mode === 'content' ? ' is-active' : ''),
+                onClick: () => setMode('content'),
+              }, h(Icon, { name: 'search', size: 13 }), '内容'))),
+          h('div', { className: 'cc-search-options' },
+            h('label', { className: 'cc-search-scope' },
+              h(Icon, { name: 'folder', size: 13 }),
+              h('select', {
+                value: repoFilter,
+                onChange: event => setRepoFilter(event.target.value),
+                'aria-label': '搜索范围',
+              },
+              h('option', { value: '' }, `全部仓库（${repos.length}）`),
+              repos.map(item => h('option', { key: item.path, value: item.path }, item.name)))),
+            h('span', { className: 'cc-muted' },
+              scanning ? '正在扫描仓库…' : `${repos.length} 个仓库可搜索`))),
+        h('div', { className: 'cc-search-body' },
+          !workspace ? h(Empty, { icon: 'folder', title: '还没有选择工作区' })
+            : loading ? h('div', { className: 'cc-center cc-search-loading' }, h(Spinner, { label: '正在搜索…' }))
+              : error ? h('div', { className: 'cc-banner cc-banner-error' }, h(Icon, { name: 'alert', size: 16 }), h('span', null, error))
+                : !query.trim() ? h(SearchHints)
+                  : data ? h('div', { className: 'cc-search-results-wrap' },
+                    h('div', { className: 'cc-search-meta' },
+                      h('strong', null, data.totalMatches === 0 ? '没有找到结果' : `找到 ${formatCount(data.totalMatches)} 个${mode === 'name' ? '文件' : '匹配'}`),
+                      h('span', { className: 'cc-muted' }, `${data.searchedRepos} 个仓库 · ${data.elapsedMs} ms`),
+                      data.truncated ? h('span', { className: 'cc-search-truncated' }, '仅显示前 200 条，请缩小关键词') : null),
+                    data.results.length === 0
+                      ? h(Empty, { icon: 'search', title: '没有匹配结果', children: '换一个文件名片段或内容关键词试试。' })
+                      : h('div', { className: 'cc-search-results' },
+                        data.results.map(item => h('button', {
+                          type: 'button',
+                          key: `${item.repo}:${item.path}:${item.line || 0}`,
+                          className: 'cc-search-result',
+                          onClick: () => openResult(item),
+                        },
+                        h('span', { className: 'cc-result-icon' }, h(Icon, { name: 'file', size: 16 })),
+                        h('span', { className: 'cc-result-main' },
+                          h('span', { className: 'cc-result-title' },
+                            h('strong', null, MarkText({ text: item.name, query: data.query })),
+                            item.line ? h('span', { className: 'cc-result-line' }, `第 ${item.line} 行`) : null),
+                          item.text ? h('span', { className: 'cc-result-snippet' }, MarkText({ text: item.text, query: data.query })) : null,
+                          h('span', { className: 'cc-result-path' }, item.path)),
+                        h('span', { className: 'cc-result-repo' }, item.repoName))))) : null),
+        viewer ? h(FileViewer, {
+          state: viewer,
+          onClose: () => setViewer(null),
+        }) : null)
+    }
+
+    function FileViewer({ state, onClose }) {
+      const [data, setData] = useState(null)
+      const [loading, setLoading] = useState(true)
+      const [error, setError] = useState('')
+      const [copied, setCopied] = useState(false)
+      const highlightRef = useRef(null)
+
+      useEffect(() => {
+        let active = true
+        setLoading(true)
+        setError('')
+        api('/file', { repo: state.repo, path: state.path })
+          .then(result => { if (active) setData(result) })
+          .catch(fileError => { if (active) setError(fileError.message) })
+          .finally(() => { if (active) setLoading(false) })
+        return () => { active = false }
+      }, [state.repo, state.path])
+
+      useEffect(() => {
+        if (!data) return
+        const timer = setTimeout(() => highlightRef.current?.scrollIntoView({ block: 'center' }), 60)
+        return () => clearTimeout(timer)
+      }, [data])
+
+      async function copyPath() {
+        try {
+          await navigator.clipboard.writeText(`${state.repo}\\${state.path}`)
+          setCopied(true)
+          setTimeout(() => setCopied(false), 1600)
+        } catch {
+          setCopied(false)
+        }
+      }
+
+      return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '文件预览' },
+        h('div', { className: 'cc-overlay-card cc-viewer-card' },
+          h('div', { className: 'cc-overlay-head' },
+            h('div', { className: 'cc-viewer-title' },
+              h('strong', null, state.name || state.path),
+              h('p', null, `${shortPath(state.repo)} · ${state.path}`)),
+            h('div', { className: 'cc-viewer-actions' },
+              h(Button, { size: 'sm', onClick: copyPath }, copied ? '已复制' : '复制路径'),
+              h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭文件预览' },
+                h(Icon, { name: 'close', size: 17 })))),
+          loading ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取文件…' }))
+            : error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: '14px' } },
+              h(Icon, { name: 'alert', size: 16 }), h('span', null, error))
+              : data?.binary ? h(Empty, { icon: 'file', title: '二进制文件', children: '这里不显示二进制内容。' })
+                : data?.tooLarge ? h(Empty, { icon: 'file', title: '文件过大', children: '文件超过 1.5MB，未在面板中读取。' })
+                  : h('div', { className: 'cc-viewer-body' },
+                    data?.lines?.map((line, index) => {
+                      const number = index + 1
+                      const target = number === state.line
+                      return h('div', {
+                        key: number,
+                        ref: target ? highlightRef : null,
+                        className: 'cc-viewer-line' + (target ? ' is-target' : ''),
+                      },
+                      h('span', { className: 'cc-viewer-no' }, number),
+                      h('span', { className: 'cc-viewer-text' },
+                        target ? MarkText({ text: line, query: state.query }) : (line || ' ')))
+                    })),
+          data && data.lineCount > data.lines.length
+            ? h('div', { className: 'cc-viewer-more' }, `仅显示前 ${data.lines.length} 行，共 ${data.lineCount} 行`)
+            : null))
+    }
+
+    function IgnoreDialog({ state, onClose, onConfirm }) {
+      const [scope, setScope] = useState('file')
+      const [untrack, setUntrack] = useState(state.tracked)
+      const paths = state.files.map(file => file.path)
+      return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '忽略文件' },
+        h('div', { className: 'cc-overlay-card cc-ignore-card' },
+          h('div', { className: 'cc-overlay-head' },
+            h('div', null,
+              h('strong', null, paths.length === 1 ? '忽略这个文件？' : `忽略选中的 ${paths.length} 个文件？`),
+              h('p', null, '写入忽略规则后，未跟踪文件会从变更列表中消失，不会出现在提交里。')),
+            h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭忽略对话框' },
+              h(Icon, { name: 'close', size: 17 }))),
+          h('div', { className: 'cc-ignore-body' },
+            h('div', { className: 'cc-ignore-paths' },
+              paths.slice(0, 6).map(path => h('code', { key: path }, path)),
+              paths.length > 6 ? h('span', { className: 'cc-muted' }, `还有 ${paths.length - 6} 个…`) : null),
+            state.tracked ? h('div', { className: 'cc-banner cc-banner-warn', style: { margin: 0 } },
+              h(Icon, { name: 'alert', size: 15 }),
+              h('span', null, '其中有已被跟踪的文件。只写规则不会让它们停止提交，需要同时停止跟踪；本地文件会保留，提交删除记录后生效。')) : null,
+            paths.length === 1 && state.canDir ? h('div', { className: 'cc-ignore-options' },
+              h('label', { className: 'cc-ignore-option' },
+                h('input', { type: 'radio', name: 'ignore-scope', checked: scope === 'file', onChange: () => setScope('file') }),
+                h('span', null, h('strong', null, '只忽略这个文件'), h('small', null, `精确匹配 ${paths[0]}`))),
+              h('label', { className: 'cc-ignore-option' },
+                h('input', { type: 'radio', name: 'ignore-scope', checked: scope === 'dir', onChange: () => setScope('dir') }),
+                h('span', null, h('strong', null, '忽略所在目录'), h('small', null, `整个 ${dirOf(paths[0])} 目录都不会再出现`)))) : null,
+            state.tracked ? h('label', { className: 'cc-ignore-untrack' },
+              h('input', { type: 'checkbox', checked: untrack, onChange: event => setUntrack(event.target.checked) }),
+              h('span', null, '同时停止跟踪这些文件（本地文件保留）')) : null),
+          h('div', { className: 'cc-ignore-footer' },
+            h('span', { className: 'cc-muted' }, '规则会写入仓库的忽略配置，不会自动提交。'),
+            h('div', { className: 'cc-inline-actions' },
+              h(Button, { onClick: onClose, disabled: state.busy }, '取消'),
+              h(Button, {
+                tone: 'primary',
+                icon: 'eyeOff',
+                disabled: state.busy,
+                onClick: () => onConfirm(scope, untrack),
+              }, state.busy ? '写入中…' : '写入忽略规则')))))
+    }
+
     function ChangesPane({
       repo, files, filter, setFilter, selectedPaths, selectedCount, allCommittable, message, setMessage,
-      busy, canPush, onToggle, onToggleAll, onDiff, onCommit, onCommitPush, onPush,
+      busy, canPush, onToggle, onToggleAll, onDiff, onIgnore, onCommit, onCommitPush, onPush,
     }) {
       const [query, setQuery] = useState('')
       const [visible, setVisible] = useState(240)
@@ -716,6 +1085,13 @@ window.__ModuleLoader__.load({
                 placeholder: '筛选文件',
                 'aria-label': '筛选文件',
               })),
+            h(Button, {
+              size: 'sm',
+              icon: 'eyeOff',
+              onClick: () => onIgnore(files.filter(file => selectedPaths.has(file.path))),
+              disabled: selectedCount === 0,
+              title: '把选中的文件写入忽略规则',
+            }, '忽略选中'),
             h(Button, { size: 'sm', onClick: onToggleAll, disabled: allCommittable === 0 }, selectedCount === allCommittable ? '取消全选' : `全选 ${allCommittable}`))),
         sorted.length === 0
           ? h(Empty, { icon: 'check', title: repo.clean ? '工作区是干净的' : '这个筛选下没有文件', children: repo.clean ? '没有未提交的修改。' : '切换筛选条件看看。' })
@@ -750,6 +1126,13 @@ window.__ModuleLoader__.load({
                 : file.untracked ? h('span', { className: 'cc-flag cc-flag-info' }, '未跟踪')
                   : file.staged ? h('span', { className: 'cc-flag cc-flag-ok' }, '已暂存') : null,
               file.unstaged && !file.untracked && !file.conflicted ? h('span', { className: 'cc-flag' }, '未暂存') : null),
+            file.conflicted ? null : h('button', {
+              type: 'button',
+              className: 'cc-icon-btn',
+              title: '忽略此文件',
+              'aria-label': `忽略 ${file.path}`,
+              onClick: () => onIgnore(file),
+            }, h(Icon, { name: 'eyeOff', size: 15 })),
             h('button', {
               type: 'button',
               className: 'cc-icon-btn',
@@ -1046,6 +1429,10 @@ window.__ModuleLoader__.load({
       .cc-title-mark { width: 34px; height: 34px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; color: #fff; background: linear-gradient(135deg, #2563eb, #0f766e); flex: none; }
       .cc-title h1 { font-size: 15px; line-height: 1.2; margin: 0; font-weight: 700; letter-spacing: .01em; }
       .cc-title p { margin: 2px 0 0; color: var(--cc-muted); font-size: 11.5px; max-width: 46vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-view-tabs { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-sunken); flex: none; }
+      .cc-view-tab { appearance: none; border: 0; background: transparent; color: var(--cc-muted); height: 27px; padding: 0 9px; border-radius: 6px; cursor: pointer; font-size: 11.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; }
+      .cc-view-tab:hover { color: var(--cc-ink); }
+      .cc-view-tab.is-active { background: var(--cc-raised); color: var(--cc-ink); box-shadow: 0 1px 2px rgba(15,23,42,.06); }
       .cc-header-actions { display: flex; align-items: center; gap: 8px; flex: none; }
       .cc-workspace { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 9px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); color: var(--cc-faint); }
       .cc-workspace select { appearance: none; border: 0; background: transparent; color: var(--cc-ink); max-width: 220px; padding: 0 17px 0 0; outline: none; cursor: pointer; font-size: 12.5px; }
@@ -1064,6 +1451,8 @@ window.__ModuleLoader__.load({
       .cc-banner > span { flex: 1; min-width: 0; }
       .cc-banner > button { border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer; }
       .cc-layout { display: grid; grid-template-columns: 286px minmax(0, 1fr); flex: 1 1 auto; min-height: 0; overflow: hidden; }
+      .cc-layout--search { grid-template-columns: minmax(0, 1fr); }
+      .cc-changes-view { display: flex; flex-direction: column; min-height: 100%; }
       .cc-repos { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--cc-line); background: var(--cc-sunken); }
       .cc-repos-head { padding: 10px; border-bottom: 1px solid var(--cc-line); flex: none; }
       .cc-search { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 9px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-raised); color: var(--cc-muted); }
@@ -1159,6 +1548,47 @@ window.__ModuleLoader__.load({
       .cc-loading { display: inline-flex; align-items: center; gap: 9px; color: var(--cc-muted); font-size: 12px; }
       .cc-spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--cc-ink) 15%, transparent); border-top-color: var(--cc-accent); animation: cc-spin .8s linear infinite; }
       @keyframes cc-spin { to { transform: rotate(360deg); } }
+      .cc-search-page { display: flex; flex-direction: column; min-height: 100%; background: var(--cc-surface); }
+      .cc-search-hero { padding: 34px 28px 20px; border-bottom: 1px solid var(--cc-line); background: radial-gradient(circle at 50% 0%, var(--cc-accent-soft), transparent 62%); text-align: center; flex: none; }
+      .cc-search-kicker { display: inline-block; color: var(--cc-accent); font-size: 10px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+      .cc-search-hero h2 { margin: 7px 0 0; font-size: 26px; line-height: 1.2; letter-spacing: -.02em; }
+      .cc-search-intro { margin: 7px 0 0; color: var(--cc-muted); font-size: 12px; }
+      .cc-search-box { display: flex; align-items: center; gap: 8px; max-width: 840px; height: 50px; margin: 18px auto 0; padding: 0 8px 0 13px; border: 1px solid var(--cc-line-strong); border-radius: 12px; background: var(--cc-surface); box-shadow: 0 8px 24px rgba(15,23,42,.07); color: var(--cc-muted); }
+      .cc-search-box:focus-within { border-color: var(--cc-accent); box-shadow: 0 0 0 3px var(--cc-accent-soft), 0 8px 24px rgba(15,23,42,.07); }
+      .cc-search-box input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--cc-ink); font-size: 14px; }
+      .cc-search-box input::placeholder { color: var(--cc-muted); }
+      .cc-search-box-icon { flex: none; }
+      .cc-search-clear { width: 24px; height: 24px; flex: none; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--cc-muted); cursor: pointer; }
+      .cc-search-clear:hover { background: color-mix(in srgb, var(--cc-ink) 7%, transparent); color: var(--cc-ink); }
+      .cc-search-modes { display: inline-flex; gap: 2px; padding: 3px; border-radius: 8px; background: var(--cc-sunken); flex: none; }
+      .cc-search-mode { border: 0; background: transparent; color: var(--cc-muted); height: 30px; padding: 0 9px; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; }
+      .cc-search-mode.is-active { background: var(--cc-raised); color: var(--cc-ink); box-shadow: 0 1px 2px rgba(15,23,42,.06); }
+      .cc-search-options { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 10px; flex-wrap: wrap; }
+      .cc-search-scope { display: inline-flex; align-items: center; gap: 5px; color: var(--cc-muted); }
+      .cc-search-scope select { max-width: 230px; border: 1px solid var(--cc-line); border-radius: 6px; background: var(--cc-surface); color: var(--cc-ink); font-size: 11px; padding: 3px 5px; outline: none; }
+      .cc-search-body { width: 100%; max-width: 1040px; margin: 0 auto; padding: 18px 28px 44px; }
+      .cc-search-hints { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+      .cc-hint-card { border: 1px solid var(--cc-line); border-radius: 10px; padding: 14px; background: var(--cc-raised); display: flex; flex-direction: column; gap: 6px; }
+      .cc-hint-icon { width: 32px; height: 32px; border-radius: 9px; background: var(--cc-accent-soft); color: var(--cc-accent); display: inline-flex; align-items: center; justify-content: center; }
+      .cc-hint-card strong { font-size: 12.5px; }
+      .cc-hint-card p { margin: 0; color: var(--cc-muted); font-size: 11.5px; line-height: 1.55; }
+      .cc-search-loading { min-height: 220px; }
+      .cc-search-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 2px 2px 10px; font-size: 11.5px; }
+      .cc-search-meta strong { font-size: 12.5px; }
+      .cc-search-truncated { color: var(--cc-warn); background: var(--cc-warn-soft); border-radius: 4px; padding: 1px 6px; }
+      .cc-search-results { border: 1px solid var(--cc-line); border-radius: 10px; overflow: hidden; background: var(--cc-raised); }
+      .cc-search-result { width: 100%; border: 0; border-bottom: 1px solid var(--cc-line); background: transparent; color: var(--cc-ink); display: grid; grid-template-columns: 25px minmax(0, 1fr) auto; align-items: center; gap: 9px; padding: 9px 11px; text-align: left; cursor: pointer; }
+      .cc-search-result:last-child { border-bottom: 0; }
+      .cc-search-result:hover { background: color-mix(in srgb, var(--cc-accent) 5%, transparent); }
+      .cc-result-icon { width: 22px; height: 22px; border-radius: 6px; background: var(--cc-sunken); color: var(--cc-muted); display: inline-flex; align-items: center; justify-content: center; }
+      .cc-result-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+      .cc-result-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+      .cc-result-title strong { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-result-line { color: var(--cc-accent); font-size: 10.5px; flex: none; }
+      .cc-result-snippet { color: var(--cc-faint); font: 11.5px/1.5 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; white-space: pre; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+      .cc-result-path { color: var(--cc-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-result-repo { color: var(--cc-muted); border: 1px solid var(--cc-line); border-radius: 5px; padding: 1px 6px; font-size: 10px; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+      .cc-mark { background: color-mix(in srgb, var(--cc-accent) 24%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
       .cc-conflicts { display: grid; grid-template-columns: 218px minmax(0, 1fr); min-height: 0; flex: 1; }
       .cc-conflict-list { border-right: 1px solid var(--cc-line); background: var(--cc-sunken); min-height: 0; overflow: auto; padding: 8px; }
       .cc-conflict-list-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 4px 8px; color: var(--cc-faint); font-size: 11.5px; }
@@ -1206,6 +1636,31 @@ window.__ModuleLoader__.load({
       .cc-root { position: relative; }
       .cc-overlay-card { background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 13px; box-shadow: var(--cc-shadow); width: min(900px, 94%); max-height: 88%; display: flex; flex-direction: column; overflow: hidden; }
       .cc-diff-card { width: min(1000px, 96%); }
+      .cc-viewer-card { width: min(1120px, 96%); height: min(84vh, 780px); }
+      .cc-viewer-title { min-width: 0; }
+      .cc-viewer-title strong { display: block; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-viewer-title p { margin: 2px 0 0; color: var(--cc-muted); font-size: 11px; word-break: break-all; }
+      .cc-viewer-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+      .cc-viewer-body { overflow: auto; font: 11.5px/1.65 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; padding: 6px 0 16px; }
+      .cc-viewer-line { display: flex; min-width: max-content; padding-right: 16px; }
+      .cc-viewer-line.is-target { background: var(--cc-accent-soft); }
+      .cc-viewer-no { width: 50px; flex: none; text-align: right; padding-right: 12px; color: var(--cc-muted); opacity: .65; user-select: none; font-size: 10px; }
+      .cc-viewer-text { white-space: pre; }
+      .cc-viewer-more { padding: 7px 14px; border-top: 1px solid var(--cc-line); color: var(--cc-muted); font-size: 10.5px; flex: none; }
+      .cc-ignore-card { width: min(580px, 94%); }
+      .cc-ignore-body { padding: 14px 15px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+      .cc-ignore-paths { display: flex; flex-direction: column; gap: 3px; max-height: 126px; overflow: auto; }
+      .cc-ignore-paths code { display: block; background: var(--cc-sunken); border: 1px solid var(--cc-line); border-radius: 5px; padding: 3px 6px; font: 11px/1.4 Consolas, monospace; color: var(--cc-faint); }
+      .cc-ignore-options { display: flex; flex-direction: column; gap: 6px; }
+      .cc-ignore-option { display: flex; align-items: flex-start; gap: 8px; padding: 8px 9px; border: 1px solid var(--cc-line); border-radius: 8px; cursor: pointer; }
+      .cc-ignore-option:hover { background: color-mix(in srgb, var(--cc-ink) 3.5%, transparent); }
+      .cc-ignore-option input { margin-top: 2px; accent-color: var(--cc-accent); }
+      .cc-ignore-option span { display: flex; flex-direction: column; gap: 2px; }
+      .cc-ignore-option strong { font-size: 12px; }
+      .cc-ignore-option small { color: var(--cc-muted); font-size: 10.8px; }
+      .cc-ignore-untrack { display: flex; align-items: flex-start; gap: 7px; color: var(--cc-faint); font-size: 12px; }
+      .cc-ignore-untrack input { margin-top: 2px; accent-color: var(--cc-accent); }
+      .cc-ignore-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 15px; }
       .cc-overlay-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 13px 15px; border-bottom: 1px solid var(--cc-line); flex: none; }
       .cc-overlay-head strong { font-size: 13.5px; }
       .cc-overlay-head p { margin: 2px 0 0; color: var(--cc-muted); font-size: 11px; word-break: break-all; }
@@ -1240,6 +1695,9 @@ window.__ModuleLoader__.load({
         .cc-layout { grid-template-columns: 238px minmax(0, 1fr); }
         .cc-conflicts { grid-template-columns: 180px minmax(0, 1fr); }
         .cc-block-columns { grid-template-columns: minmax(0,1fr); }
+        .cc-header { flex-wrap: wrap; }
+        .cc-view-tabs { order: 3; flex: 1 1 100%; justify-content: center; }
+        .cc-search-hints { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       }
       @media (max-width: 760px) {
         .cc-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(128px, 30%) minmax(0, 1fr); }
@@ -1254,6 +1712,17 @@ window.__ModuleLoader__.load({
         .cc-title p { max-width: 48vw; }
         .cc-summary { gap: 14px; padding: 8px 12px; }
         .cc-pane, .cc-conflict-inner { padding-left: 12px; padding-right: 12px; }
+        .cc-search-hero { padding: 24px 14px 16px; }
+        .cc-search-hero h2 { font-size: 22px; }
+        .cc-search-box { height: auto; min-height: 46px; flex-wrap: wrap; padding: 8px; }
+        .cc-search-box input { flex: 1 1 180px; font-size: 13px; }
+        .cc-search-modes { width: 100%; justify-content: center; }
+        .cc-search-body { padding: 14px 12px 34px; }
+        .cc-search-hints { grid-template-columns: minmax(0, 1fr); }
+        .cc-search-result { grid-template-columns: 22px minmax(0, 1fr); }
+        .cc-result-repo { display: none; }
+        .cc-ignore-footer { flex-direction: column; align-items: stretch; }
+        .cc-ignore-footer .cc-inline-actions { justify-content: flex-end; }
       }
     `
 

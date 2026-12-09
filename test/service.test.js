@@ -161,3 +161,36 @@ test('service asks the selected model for a complete file and applies the sugges
     await rm(workspace, { recursive: true, force: true })
   }
 })
+
+test('service searches filenames and content, reads a preview, and ignores junk files', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-search-service-'))
+  try {
+    const repo = join(workspace, 'app')
+    await mkdir(join(repo, 'src'), { recursive: true })
+    git(repo, 'init', '-b', 'main')
+    git(repo, 'config', 'user.name', 'Code Commit Test')
+    git(repo, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(repo, 'src', 'service.js'), 'export const token = "SERVICE_NEEDLE"\n', 'utf8')
+    git(repo, 'add', '--', 'src/service.js')
+    git(repo, 'commit', '-m', 'initial')
+    await writeFile(join(repo, 'junk.tmp'), 'temporary\n', 'utf8')
+
+    const service = createCodeCommitService({ ctx: fakeContext(workspace, 'safe') })
+    const byName = await service.search({ workspace, query: 'service', mode: 'name' })
+    assert.equal(byName.results[0].path, 'src/service.js')
+
+    const byContent = await service.search({ workspace, query: 'SERVICE_NEEDLE', mode: 'content' })
+    assert.equal(byContent.results[0].path, 'src/service.js')
+    assert.equal(byContent.results[0].line, 1)
+
+    const preview = await service.readFile({ repo, path: 'src/service.js' })
+    assert.equal(preview.binary, false)
+    assert.match(preview.lines[0], /SERVICE_NEEDLE/)
+
+    const ignored = await service.ignore({ repo, paths: ['junk.tmp'], scope: 'file' })
+    assert.equal(ignored.added[0], '/junk.tmp')
+    assert.equal(ignored.status.files.some(file => file.path === 'junk.tmp'), false)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
