@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] - 2026-12-09
+
+### Fixed
+
+- Maven settings auto-detection now strips XML comments before parsing.
+  Apache's sample `settings.xml` contains a commented
+  `<localRepository>/path/to/local/repo</localRepository>` example; it is no
+  longer mistaken for the real local repository.
+- When an old configuration still contains a placeholder local repository,
+  the Maven plan now reads the real `<localRepository>` from the selected
+  settings.xml, or omits `-Dmaven.repo.local` and lets Maven resolve it.
+
 ## [1.6.0] - 2026-12-09
 
 ### Added

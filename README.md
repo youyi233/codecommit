@@ -31,7 +31,7 @@
 
 1. 在 DSH 中打开 **插件**。
 2. 点击 **添加插件**，选择 `D:\githubPro\DSHc\codecommit` 目录，或选择
-   `dsh-codecommit-1.6.0.tgz` 安装包。
+   `dsh-codecommit-1.6.1.tgz` 安装包。
 3. 确认 **代码提交** 已启用。
 4. 点击左侧栏的 Git 分支图标 **代码提交**。
 
@@ -305,6 +305,7 @@ SVN 没有独立的 push 步骤。点击 **提交** 会把选中文件直接提�
 - 扫描当前工作区的 `settings.xml` / `maven-settings.xml`。
 - 同时识别工作区根目录的 `mvnw` / `mvnw.cmd`。
 - 自动解析本地仓库、mirror/repository 地址、仓库 ID 和 `mirrorOf`。
+- 会忽略 settings.xml 中注释掉的示例路径，只读取真实配置。
 - 只找到一个候选时直接填入当前工作区覆盖；多个候选时显示列表供选择。
 - 填入后仍需点击 **保存配置**，可以先检查再保存。
 
@@ -394,6 +395,7 @@ npm run check
 
 ## 版本记录
 
+- [1.6.1](docs/releases/1.6.1.md)
 - [1.6.0](docs/releases/1.6.0.md)
 - [1.5.0](docs/releases/1.5.0.md)
 - [1.4.0](docs/releases/1.4.0.md)

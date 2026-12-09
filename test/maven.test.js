@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createMavenRunner } from '../lib/maven.js'
+import { buildPlan, createMavenRunner } from '../lib/maven.js'
 import { DEFAULT_CONFIG } from '../lib/config.js'
 
 test('runs a Maven command and captures its log', async () => {
@@ -31,4 +31,18 @@ test('runs a Maven command and captures its log', async () => {
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('does not pass a commented placeholder as the local repository', () => {
+  const plan = buildPlan({
+    repo: { path: 'D:\\project' },
+    config: {
+      ...DEFAULT_CONFIG,
+      localRepository: 'C:\\path\\to\\local\\repo',
+      remoteRepository: '',
+      mavenSettings: '',
+    },
+  })
+  assert.equal(plan.localRepository, '')
+  assert.equal(plan.args.some(argument => argument.startsWith('-Dmaven.repo.local=')), false)
 })

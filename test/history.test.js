@@ -63,6 +63,8 @@ test('detects nested Maven settings files and repository values', async () => {
     await mkdir(join(root, '4.0', 'mall-git-tool'), { recursive: true })
     await writeFile(join(root, '4.0', 'mall-git-tool', 'settings.xml'), [
       '<settings>',
+      '  <!-- <localRepository>C:\\path\\to\\local\\repo</localRepository> -->',
+      '  <!-- <localRepository>/path/to/local/repo</localRepository> -->',
       '  <localRepository>D:/m2/repository</localRepository>',
       '  <mirrors>',
       '    <mirror>',
