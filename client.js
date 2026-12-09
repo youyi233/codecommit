@@ -6,6 +6,7 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useMemo, useRef, useState } = React
     const API = '/api/codecommit'
     const PREFS_KEY = 'dsh-codecommit-workspace-v1'
+    const EMPTY_REPOS = []
 
     const ICONS = {
       branch: 'M6 3v12a3 3 0 0 0 3 3h6M6 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM18 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM18 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
@@ -271,6 +272,9 @@ window.__ModuleLoader__.load({
       const [scanning, setScanning] = useState(false)
       const [error, setError] = useState('')
       const [selectedRepoPath, setSelectedRepoPath] = useState('')
+      const [batchRepoPaths, setBatchRepoPaths] = useState(() => new Set())
+      const [batchFiles, setBatchFiles] = useState({})
+      const [batchReport, setBatchReport] = useState(null)
       const [view, setView] = useState('search')
       const [tab, setTab] = useState('changes')
       const [filter, setFilter] = useState('all')
@@ -289,7 +293,7 @@ window.__ModuleLoader__.load({
       const abortRef = useRef(null)
       const refreshTimer = useRef(null)
 
-      const repos = scan?.repos || []
+      const repos = scan?.repos || EMPTY_REPOS
       const repo = repos.find(item => item.path === selectedRepoPath) || null
       const files = repo?.files || []
       const conflictFiles = files.filter(file => file.conflicted)
@@ -347,6 +351,9 @@ window.__ModuleLoader__.load({
         localStorage.setItem(PREFS_KEY, workspace)
         setScan(null)
         setSelectedRepoPath('')
+        setBatchRepoPaths(new Set())
+        setBatchFiles({})
+        setBatchReport(null)
         void runScan(workspace, { refresh: true })
       }, [workspace, runScan])
 
@@ -384,6 +391,40 @@ window.__ModuleLoader__.load({
       }, [repo?.path, files.length])
 
       useEffect(() => {
+        if (!selectedRepoPath) return
+        setBatchRepoPaths(current => {
+          const valid = new Set(repos.map(item => item.path))
+          const next = new Set([...current].filter(path => valid.has(path)))
+          if (next.size === 0) next.add(selectedRepoPath)
+          return next
+        })
+      }, [repos, selectedRepoPath])
+
+      useEffect(() => {
+        if (batchRepoPaths.size !== 1) return
+        const only = [...batchRepoPaths][0]
+        if (only !== selectedRepoPath) setSelectedRepoPath(only)
+      }, [batchRepoPaths, selectedRepoPath])
+
+      useEffect(() => {
+        setBatchFiles(current => {
+          const next = {}
+          for (const item of repos) {
+            if (!batchRepoPaths.has(item.path)) continue
+            const candidates = (item.files || []).filter(file => !file.conflicted)
+            const previous = current[item.path]
+            if (previous) {
+              const valid = new Set(candidates.map(file => file.path))
+              next[item.path] = new Set([...previous].filter(path => valid.has(path)))
+            } else {
+              next[item.path] = new Set(candidates.length <= 30 ? candidates.map(file => file.path) : [])
+            }
+          }
+          return next
+        })
+      }, [batchRepoPaths, repos])
+
+      useEffect(() => {
         if (tab !== 'conflicts' || !repo) return
         const next = conflictFiles.find(file => file.path === conflictState?.path) || conflictFiles[0]
         if (next && conflictState?.path !== next.path) {
@@ -400,13 +441,15 @@ window.__ModuleLoader__.load({
           if (event.key !== 'Escape') return
           if (confirmState) setConfirmState(null)
           else if (aiState) setAiState(null)
+          else if (batchReport) setBatchReport(null)
           else if (diffState) setDiffState(null)
         }
         window.addEventListener('keydown', handler)
         return () => window.removeEventListener('keydown', handler)
-      }, [confirmState, aiState, diffState])
+      }, [confirmState, aiState, batchReport, diffState])
 
       const summary = scan?.summary || { repos: 0, changed: 0, conflicted: 0, unpushed: 0, git: 0, svn: 0 }
+      const batchRepos = repos.filter(item => batchRepoPaths.has(item.path))
       const filteredRepos = repos.filter(item => {
         if (!repoSearch.trim()) return true
         const query = repoSearch.trim().toLowerCase()
@@ -415,14 +458,14 @@ window.__ModuleLoader__.load({
           || String(item.branch || '').toLowerCase().includes(query)
       })
 
-      async function openDiff(file) {
-        if (!repo) return
-        setDiffState({ path: file.path, loading: true, error: '', diff: '', binary: false })
+      async function openDiff(file, repoPath = repo?.path) {
+        if (!repoPath) return
+        setDiffState({ repo: repoPath, path: file.path, loading: true, error: '', diff: '', binary: false })
         try {
-          const data = await api('/diff', { repo: repo.path, path: file.path })
-          setDiffState({ path: file.path, loading: false, error: '', diff: data.diff, binary: data.binary })
+          const data = await api('/diff', { repo: repoPath, path: file.path })
+          setDiffState({ repo: repoPath, path: file.path, loading: false, error: '', diff: data.diff, binary: data.binary })
         } catch (diffError) {
-          setDiffState({ path: file.path, loading: false, error: diffError.message, diff: '', binary: false })
+          setDiffState({ repo: repoPath, path: file.path, loading: false, error: diffError.message, diff: '', binary: false })
         }
       }
 
@@ -502,12 +545,142 @@ window.__ModuleLoader__.load({
         }
       }
 
-      function openIgnore(target) {
-        if (!repo) return
+      function selectRepo(path) {
+        setSelectedRepoPath(path)
+        setBatchRepoPaths(new Set([path]))
+      }
+
+      function toggleBatchRepo(path) {
+        setBatchRepoPaths(current => {
+          const next = new Set(current)
+          if (next.has(path)) next.delete(path)
+          else next.add(path)
+          if (next.size === 0) next.add(selectedRepoPath || path)
+          return next
+        })
+      }
+
+      function toggleBatchFile(repoPath, filePath) {
+        setBatchFiles(current => {
+          const selected = new Set(current[repoPath] || [])
+          if (selected.has(filePath)) selected.delete(filePath)
+          else selected.add(filePath)
+          return { ...current, [repoPath]: selected }
+        })
+      }
+
+      function toggleBatchRepoAll(repoPath) {
+        const item = repos.find(candidate => candidate.path === repoPath)
+        if (!item) return
+        const candidates = (item.files || []).filter(file => !file.conflicted).map(file => file.path)
+        setBatchFiles(current => {
+          const selected = current[repoPath] || new Set()
+          const allSelected = candidates.length > 0 && candidates.every(path => selected.has(path))
+          return { ...current, [repoPath]: allSelected ? new Set() : new Set(candidates) }
+        })
+      }
+
+      function clearBatchSelection() {
+        const only = selectedRepoPath || repos[0]?.path
+        setBatchRepoPaths(new Set(only ? [only] : []))
+      }
+
+      async function doBatchCommit(push) {
+        const jobs = repos
+          .filter(item => batchRepoPaths.has(item.path))
+          .map(item => ({ repo: item, paths: [...(batchFiles[item.path] || [])] }))
+          .filter(job => job.paths.length > 0)
+        if (jobs.length === 0) {
+          showToast('批量提交至少需要勾选一个文件。', 'error')
+          return
+        }
+        if (!message.trim()) {
+          showToast('先写一句提交说明。', 'error')
+          return
+        }
+        const conflicted = jobs.find(job => (job.repo.counts?.conflicted || 0) > 0)
+        if (conflicted) {
+          showToast(`${conflicted.repo.name} 还有冲突，请先解决。`, 'error')
+          return
+        }
+        setBusy(push ? 'batch-commit-push' : 'batch-commit')
+        const results = []
+        for (const job of jobs) {
+          const entry = { repo: job.repo, paths: job.paths, ok: false, error: null }
+          try {
+            entry.commit = await api('/commit', {
+              repo: job.repo.path,
+              paths: job.paths,
+              message,
+              push: false,
+            })
+            entry.ok = true
+          } catch (error) {
+            entry.error = error.message
+          }
+          results.push(entry)
+        }
+        if (push) {
+          for (const entry of results) {
+            if (!entry.ok || entry.repo.kind !== 'git') continue
+            try {
+              entry.push = await api('/push', { repo: entry.repo.path })
+            } catch (error) {
+              entry.pushError = error.message
+            }
+          }
+        }
+        setBatchReport({ results, push, onlyPush: false })
+        const succeeded = results.filter(entry => entry.ok).length
+        const failed = results.length - succeeded
+        showToast(
+          `批量提交完成：${succeeded} 个仓库成功${failed ? `，${failed} 个失败` : ''}。`,
+          failed ? 'error' : 'success',
+        )
+        setMessage('')
+        await refreshAfterAction()
+        setBusy('')
+      }
+
+      async function doBatchPush() {
+        const selected = repos.filter(item => (
+          batchRepoPaths.has(item.path)
+          && item.kind === 'git'
+          && ((item.ahead || 0) > 0 || (!item.upstream && item.hasCommits))
+        ))
+        if (selected.length === 0) {
+          showToast('选中的仓库没有待推送的提交。', 'info')
+          return
+        }
+        setBusy('batch-push')
+        const results = []
+        for (const item of selected) {
+          const entry = { repo: item, ok: false, error: null }
+          try {
+            entry.push = await api('/push', { repo: item.path })
+            entry.ok = true
+          } catch (error) {
+            entry.error = error.message
+          }
+          results.push(entry)
+        }
+        setBatchReport({ results, push: true, onlyPush: true })
+        const succeeded = results.filter(entry => entry.ok).length
+        showToast(
+          `批量推送完成：${succeeded} 个仓库成功${results.length - succeeded ? `，${results.length - succeeded} 个失败` : ''}。`,
+          results.length === succeeded ? 'success' : 'error',
+        )
+        await refreshAfterAction()
+        setBusy('')
+      }
+
+      function openIgnore(target, repoPath = repo?.path) {
+        const targetRepo = repos.find(item => item.path === repoPath)
+        if (!targetRepo) return
         const list = (Array.isArray(target) ? target : [target]).filter(file => file && !file.conflicted)
         if (list.length === 0) return
         setIgnoreState({
-          repo: repo.path,
+          repo: targetRepo.path,
           files: list,
           tracked: list.some(file => !file.untracked),
           canDir: list.length === 1 && dirOf(list[0].path) !== '',
@@ -741,13 +914,30 @@ window.__ModuleLoader__.load({
               h('div', { className: 'cc-repo-list' },
                 filteredRepos.length === 0
                   ? h(Empty, { icon: 'search', title: '没有匹配的仓库' }, repoSearch ? '换个关键词试试。' : '当前工作区没有检测到 Git 或 SVN 仓库。')
-                  : filteredRepos.map(item => h('button', {
-                    type: 'button',
+                  : filteredRepos.map(item => h('div', {
                     key: item.path,
+                    role: 'button',
+                    tabIndex: 0,
                     className: 'cc-repo' + (item.path === selectedRepoPath ? ' is-active' : ''),
-                    onClick: () => setSelectedRepoPath(item.path),
+                    onClick: () => selectRepo(item.path),
+                    onKeyDown: event => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        selectRepo(item.path)
+                      }
+                    },
+                    'aria-current': item.path === selectedRepoPath ? 'true' : undefined,
                   },
                   h('span', { className: 'cc-repo-top' },
+                    h('input', {
+                      type: 'checkbox',
+                      className: 'cc-repo-check',
+                      checked: batchRepoPaths.has(item.path),
+                      onClick: event => event.stopPropagation(),
+                      onKeyDown: event => event.stopPropagation(),
+                      onChange: () => toggleBatchRepo(item.path),
+                      'aria-label': `把 ${item.name} 加入批量提交`,
+                    }),
                     h('span', {
                       className: 'cc-repo-dot',
                       'data-tone': !item.ok ? 'danger' : (item.counts?.conflicted || 0) > 0 ? 'danger'
@@ -763,12 +953,37 @@ window.__ModuleLoader__.load({
                       ? h('span', { className: 'cc-repo-push', title: '还有提交没有推送到远程' }, item.ahead > 0 ? `↑${item.ahead}` : '未推送')
                       : null,
                     (item.counts?.changed || 0) > 0 ? h('span', { className: 'cc-repo-count' }, item.counts.changed) : null),
-                  !item.ok ? h('span', { className: 'cc-repo-error' }, item.error) : null)))),
+                  !item.ok ? h('span', { className: 'cc-repo-error' }, item.error) : null))),
+              batchRepoPaths.size > 1 ? h('div', { className: 'cc-batch-bar' },
+                h('span', null, `已选 ${batchRepoPaths.size} 个仓库`),
+                h('button', { type: 'button', onClick: clearBatchSelection }, '清除多选')) : null),
 
             h('main', { className: 'cc-main' },
               view === 'search'
                 ? h(SearchPane, { workspace, repos, scanning })
-                : h('div', { className: 'cc-changes-view' },
+                : batchRepoPaths.size > 1
+                  ? h(BatchPanel, {
+                    repos: batchRepos,
+                    selection: batchFiles,
+                    message,
+                    setMessage,
+                    busy,
+                    onOpenRepo: selectRepo,
+                    onToggleRepo: toggleBatchRepo,
+                    onToggleAll: toggleBatchRepoAll,
+                    onToggleFile: toggleBatchFile,
+                    onResolveConflict: path => {
+                      selectRepo(path)
+                      setTab('conflicts')
+                    },
+                    onDiff: openDiff,
+                    onIgnore: openIgnore,
+                    onCommit: () => doBatchCommit(false),
+                    onCommitPush: () => doBatchCommit(true),
+                    onPush: doBatchPush,
+                    onClear: clearBatchSelection,
+                  })
+                  : h('div', { className: 'cc-changes-view' },
               !scan && scanning ? h('div', { className: 'cc-center' }, h(Spinner, { label: '正在扫描工作区…' })) : null,
               !scan && !scanning ? h(Empty, { icon: 'git', title: '还没有扫描结果', children: '选择工作区后点击刷新。' }) : null,
               scan && !repo ? h(Empty, { icon: 'git', title: '没有可显示的仓库', children: '当前工作区没有检测到 Git 或 SVN 工作副本。' }) : null,
@@ -862,11 +1077,178 @@ window.__ModuleLoader__.load({
             onClose: () => setIgnoreState(null),
             onConfirm: doIgnore,
           }) : null,
+          batchReport ? h(BatchReport, {
+            report: batchReport,
+            onClose: () => setBatchReport(null),
+          }) : null,
           confirmState ? h(ConfirmOverlay, { state: confirmState, onClose: () => setConfirmState(null) }) : null,
           toast ? h('div', { className: 'cc-toast', 'data-tone': toast.tone, role: 'status' },
             h(Icon, { name: toast.tone === 'error' ? 'alert' : toast.tone === 'success' ? 'check' : 'clock', size: 15 }),
             h('span', null, toast.message),
             h('button', { type: 'button', onClick: hideToast, 'aria-label': '关闭提示' }, h(Icon, { name: 'close', size: 13 }))) : null))
+    }
+
+    function BatchPanel({
+      repos, selection, message, setMessage, busy,
+      onOpenRepo, onToggleRepo, onToggleAll, onToggleFile, onResolveConflict,
+      onDiff, onIgnore, onCommit, onCommitPush, onPush, onClear,
+    }) {
+      const selectedCount = repos.reduce((sum, repo) => sum + (selection[repo.path]?.size || 0), 0)
+      const conflictCount = repos.reduce((sum, repo) => sum + (repo.counts?.conflicted || 0), 0)
+      const pushable = repos.some(repo => (
+        repo.kind === 'git'
+        && ((repo.ahead || 0) > 0 || (!repo.upstream && repo.hasCommits))
+      ))
+      const blocked = conflictCount > 0 || selectedCount === 0 || !message.trim() || Boolean(busy)
+
+      return h('div', { className: 'cc-batch-view' },
+        h('div', { className: 'cc-batch-head' },
+          h('div', null,
+            h('span', { className: 'cc-search-kicker' }, '多仓库批量提交'),
+            h('h2', null, `${repos.length} 个仓库一起提交`),
+            h('p', { className: 'cc-muted' },
+              `已选择 ${selectedCount} 个文件${conflictCount ? ` · ${conflictCount} 处冲突待解决` : ''} · 所有仓库使用同一条提交说明`)),
+          h('div', { className: 'cc-inline-actions' },
+            h(Button, { size: 'sm', onClick: onClear }, '清除多选'))),
+        conflictCount > 0 ? h('div', { className: 'cc-banner cc-banner-warn' },
+          h(Icon, { name: 'alert', size: 16 }),
+          h('span', null, '选中的仓库里有冲突，批量提交已暂停。可以逐个打开仓库解决。')) : null,
+        h('div', { className: 'cc-batch-list' },
+          repos.map(repo => h(BatchRepo, {
+            key: repo.path,
+            repo,
+            selected: selection[repo.path] || new Set(),
+            busy,
+            onOpen: () => onOpenRepo(repo.path),
+            onRemove: () => onToggleRepo(repo.path),
+            onToggleAll: () => onToggleAll(repo.path),
+            onToggleFile: file => onToggleFile(repo.path, file.path),
+            onResolve: () => onResolveConflict(repo.path),
+            onDiff: file => onDiff(file, repo.path),
+            onIgnore: file => onIgnore(file, repo.path),
+          }))),
+        h('div', { className: 'cc-batch-commit' },
+          h('textarea', {
+            className: 'cc-message',
+            value: message,
+            onChange: event => setMessage(event.target.value),
+            placeholder: '批量提交说明（必填），例如：修复多个模块的订单金额边界',
+            rows: 3,
+            'aria-label': '批量提交说明',
+          }),
+          h('div', { className: 'cc-commit-actions' },
+            h('span', { className: 'cc-muted' }, `共 ${repos.length} 个仓库，已选 ${selectedCount} 个文件`),
+            h('div', { className: 'cc-action-buttons' },
+              h(Button, {
+                icon: 'push',
+                onClick: onPush,
+                disabled: !pushable || Boolean(busy) || conflictCount > 0,
+                title: pushable ? '推送这些仓库' : '没有待推送的提交',
+              }, busy === 'batch-push' ? '推送中…' : '推送'),
+              h(Button, {
+                icon: 'commit',
+                onClick: onCommit,
+                disabled: blocked,
+              }, busy === 'batch-commit' ? '批量提交中…' : '批量提交'),
+              h(Button, {
+                tone: 'primary',
+                icon: 'commit',
+                onClick: onCommitPush,
+                disabled: blocked,
+              }, busy === 'batch-commit-push' ? '提交并推送中…' : '批量提交并推送')))))
+    }
+
+    function BatchRepo({
+      repo, selected, busy, onOpen, onRemove, onToggleAll, onToggleFile,
+      onResolve, onDiff, onIgnore,
+    }) {
+      const files = repo.files || []
+      const committable = files.filter(file => !file.conflicted)
+      const allSelected = committable.length > 0 && committable.every(file => selected.has(file.path))
+      const visibleFiles = files.slice(0, 150)
+      return h('section', { className: 'cc-batch-repo' },
+        h('div', { className: 'cc-batch-repo-head' },
+          h('div', { className: 'cc-batch-repo-title' },
+            h('h3', null, repo.name),
+            h('p', { title: repo.path }, repo.path)),
+          h('div', { className: 'cc-batch-repo-badges' },
+            h(Chip, { tone: repo.kind === 'git' ? 'info' : 'warn' }, repo.kind === 'git' ? 'Git' : 'SVN'),
+            repo.branch ? h(Chip, null, repo.branch) : null,
+            h(Chip, { tone: (repo.counts?.changed || 0) > 0 ? 'warn' : 'neutral' }, `${repo.counts?.changed || 0} 个文件`),
+            (repo.counts?.conflicted || 0) > 0 ? h(Chip, { tone: 'warn' }, `${repo.counts.conflicted} 处冲突`) : null,
+            repo.kind === 'git' && (repo.ahead || 0) > 0 ? h(Chip, { tone: 'info' }, `↑${repo.ahead}`) : null),
+          h('div', { className: 'cc-inline-actions' },
+            h(Button, { size: 'sm', onClick: onOpen }, '打开'),
+            h(Button, { size: 'sm', onClick: onRemove }, '移出'),
+            committable.length > 0 ? h(Button, { size: 'sm', onClick: onToggleAll }, allSelected ? '取消全选' : '全选') : null)),
+        !repo.ok ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: '0 12px 8px' } },
+          h(Icon, { name: 'alert', size: 15 }), h('span', null, repo.error || '无法读取仓库。')) : null,
+        (repo.counts?.conflicted || 0) > 0 ? h('div', { className: 'cc-batch-conflict' },
+          h(Icon, { name: 'alert', size: 15 }),
+          h('span', null, '这个仓库还有冲突，解决后才能批量提交。'),
+          h(Button, { size: 'sm', onClick: onResolve }, '去解决')) : null,
+        files.length === 0
+          ? h('div', { className: 'cc-batch-empty' }, repo.clean ? '没有未提交的修改。' : '没有可提交的文件。')
+          : h('div', { className: 'cc-batch-files' },
+            visibleFiles.map(file => h('div', {
+              key: file.path,
+              className: 'cc-batch-file' + (selected.has(file.path) ? ' is-selected' : '') + (file.conflicted ? ' is-conflict' : ''),
+            },
+            file.conflicted
+              ? h('span', { className: 'cc-check cc-check-lock' }, h(Icon, { name: 'alert', size: 13 }))
+              : h('input', {
+                type: 'checkbox',
+                className: 'cc-check',
+                checked: selected.has(file.path),
+                onChange: () => onToggleFile(file),
+                'aria-label': `选择 ${file.path}`,
+              }),
+            h(StatusBadge, { file }),
+            h('button', {
+              type: 'button',
+              className: 'cc-file-name',
+              title: file.path,
+              onClick: () => (file.conflicted ? onResolve() : onDiff(file)),
+            },
+            h('span', { className: 'cc-file-base' }, shortPath(file.path)),
+            h('span', { className: 'cc-file-dir' }, dirOf(file.path))),
+            h('span', { className: 'cc-file-flags' },
+              file.conflicted ? h('span', { className: 'cc-flag cc-flag-danger' }, '冲突')
+                : file.untracked ? h('span', { className: 'cc-flag cc-flag-info' }, '未跟踪')
+                  : file.staged ? h('span', { className: 'cc-flag cc-flag-ok' }, '已暂存') : null),
+            !file.conflicted ? h('button', {
+              type: 'button',
+              className: 'cc-icon-btn',
+              title: '忽略此文件',
+              'aria-label': `忽略 ${file.path}`,
+              onClick: () => onIgnore(file),
+            }, h(Icon, { name: 'eyeOff', size: 14 })) : null))),
+        files.length > visibleFiles.length
+          ? h('div', { className: 'cc-batch-more' }, `只显示前 ${visibleFiles.length} 个文件；打开仓库可查看全部。`)
+          : null)
+    }
+
+    function BatchReport({ report, onClose }) {
+      return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '批量操作结果' },
+        h('div', { className: 'cc-overlay-card cc-batch-report' },
+          h('div', { className: 'cc-overlay-head' },
+            h('div', null,
+              h('strong', null, report.onlyPush ? '批量推送结果' : '批量提交结果'),
+              h('p', null, report.push ? '已包含推送' : '只提交，未推送')),
+            h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭批量结果' },
+              h(Icon, { name: 'close', size: 17 }))),
+          h('div', { className: 'cc-batch-report-list' },
+            report.results.map(entry => h('div', {
+              key: entry.repo.path,
+              className: 'cc-batch-report-row',
+            },
+            h('span', { className: 'cc-batch-report-name' }, entry.repo.name),
+            h('span', { className: entry.ok ? 'cc-batch-ok' : 'cc-batch-fail' },
+              entry.ok ? '成功' : `失败：${entry.error}`),
+            entry.pushError ? h('span', { className: 'cc-batch-fail' }, `推送失败：${entry.pushError}`) : null,
+            entry.push?.unsupported ? h('span', { className: 'cc-muted' }, entry.push.message) : null))),
+          h('div', { className: 'cc-batch-report-footer' },
+            h(Button, { tone: 'primary', onClick: onClose }, '知道了'))))
     }
 
     function SearchHints() {
@@ -1712,11 +2094,13 @@ window.__ModuleLoader__.load({
       .cc-search { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 9px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-raised); color: var(--cc-muted); }
       .cc-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--cc-ink); font-size: 12.5px; }
       .cc-search input::placeholder { color: var(--cc-muted); }
-      .cc-repo-list { overflow: auto; padding: 7px; display: flex; flex-direction: column; gap: 3px; }
+      .cc-repo-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 7px; display: flex; flex-direction: column; gap: 3px; }
       .cc-repo { border: 1px solid transparent; background: transparent; text-align: left; padding: 8px 9px; border-radius: 9px; cursor: pointer; color: var(--cc-ink); display: flex; flex-direction: column; gap: 4px; }
       .cc-repo:hover { background: color-mix(in srgb, var(--cc-ink) 5%, transparent); }
       .cc-repo.is-active { background: var(--cc-raised); border-color: var(--cc-line); box-shadow: 0 1px 2px rgba(15,23,42,.04); }
+      .cc-repo:focus-visible { outline: 2px solid var(--cc-accent); outline-offset: 1px; }
       .cc-repo-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
+      .cc-repo-check { width: 14px; height: 14px; flex: none; margin: 0; accent-color: var(--cc-accent); cursor: pointer; }
       .cc-repo-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--cc-muted); flex: none; }
       .cc-repo-dot[data-tone=ok] { background: var(--cc-ok); }
       .cc-repo-dot[data-tone=warn] { background: var(--cc-warn); }
@@ -1730,6 +2114,8 @@ window.__ModuleLoader__.load({
       .cc-repo-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; background: var(--cc-warn-soft); color: var(--cc-warn); font-size: 10.5px; font-weight: 700; }
       .cc-repo-push { flex: none; color: var(--cc-info); font-size: 10px; font-weight: 650; background: var(--cc-info-soft); border-radius: 4px; padding: 1px 5px; }
       .cc-repo-error { color: var(--cc-danger); font-size: 10.5px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      .cc-batch-bar { flex: none; margin: 7px; padding: 7px 8px; border: 1px solid color-mix(in srgb, var(--cc-accent) 30%, var(--cc-line)); border-radius: 8px; background: var(--cc-accent-soft); color: var(--cc-accent); display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; font-weight: 600; }
+      .cc-batch-bar button { border: 0; background: transparent; color: var(--cc-accent); cursor: pointer; font-size: 11px; padding: 0; text-decoration: underline; }
       .cc-main { min-width: 0; min-height: 0; overflow: auto; background: var(--cc-surface); }
       .cc-repo-view { display: flex; flex-direction: column; min-height: 100%; }
       .cc-repo-head { padding: 16px 20px 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
@@ -1843,6 +2229,36 @@ window.__ModuleLoader__.load({
       .cc-result-path { color: var(--cc-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .cc-result-repo { color: var(--cc-muted); border: 1px solid var(--cc-line); border-radius: 5px; padding: 1px 6px; font-size: 10px; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
       .cc-mark { background: color-mix(in srgb, var(--cc-accent) 24%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
+      .cc-batch-view { padding: 16px 20px 34px; display: flex; flex-direction: column; gap: 12px; min-height: 100%; }
+      .cc-batch-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+      .cc-batch-head h2 { margin: 4px 0 0; font-size: 20px; line-height: 1.25; letter-spacing: -.01em; }
+      .cc-batch-head p { margin: 4px 0 0; font-size: 11.5px; }
+      .cc-batch-list { display: flex; flex-direction: column; gap: 10px; }
+      .cc-batch-repo { border: 1px solid var(--cc-line); border-radius: 11px; background: var(--cc-raised); overflow: hidden; }
+      .cc-batch-repo-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--cc-line); flex-wrap: wrap; }
+      .cc-batch-repo-title { min-width: 0; }
+      .cc-batch-repo-title h3 { margin: 0; font-size: 14px; }
+      .cc-batch-repo-title p { margin: 2px 0 0; color: var(--cc-muted); font-size: 10.5px; word-break: break-all; max-width: 58vw; }
+      .cc-batch-repo-badges { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+      .cc-batch-conflict { display: flex; align-items: center; gap: 8px; margin: 8px 12px 0; padding: 7px 9px; border: 1px solid color-mix(in srgb, var(--cc-danger) 28%, var(--cc-line)); border-radius: 7px; background: var(--cc-danger-soft); color: var(--cc-danger); font-size: 11.5px; }
+      .cc-batch-conflict > span { flex: 1; }
+      .cc-batch-files { display: flex; flex-direction: column; }
+      .cc-batch-file { display: flex; align-items: center; gap: 7px; min-height: 34px; padding: 4px 10px; border-bottom: 1px solid var(--cc-line); }
+      .cc-batch-file:last-child { border-bottom: 0; }
+      .cc-batch-file:hover { background: color-mix(in srgb, var(--cc-ink) 3.5%, transparent); }
+      .cc-batch-file.is-selected { background: color-mix(in srgb, var(--cc-accent) 5%, transparent); }
+      .cc-batch-file.is-conflict { background: color-mix(in srgb, var(--cc-danger) 4%, transparent); }
+      .cc-batch-empty { padding: 14px 12px; color: var(--cc-muted); font-size: 11.5px; }
+      .cc-batch-more { padding: 7px 12px; border-top: 1px solid var(--cc-line); color: var(--cc-muted); font-size: 10.5px; }
+      .cc-batch-commit { position: sticky; bottom: 0; z-index: 5; border: 1px solid var(--cc-line); border-radius: 10px; background: var(--cc-raised); padding: 10px; box-shadow: 0 -8px 24px rgba(15,23,42,.06); }
+      .cc-batch-report { width: min(640px, 94%); }
+      .cc-batch-report-list { overflow: auto; padding: 4px 14px 10px; }
+      .cc-batch-report-row { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--cc-line); font-size: 11.5px; }
+      .cc-batch-report-row:last-child { border-bottom: 0; }
+      .cc-batch-report-name { font-weight: 650; font-size: 12px; }
+      .cc-batch-ok { color: var(--cc-ok); }
+      .cc-batch-fail { color: var(--cc-danger); }
+      .cc-batch-report-footer { display: flex; justify-content: flex-end; padding: 8px 14px 14px; }
       .cc-conflicts { display: grid; grid-template-columns: 218px minmax(0, 1fr); min-height: 0; flex: 1; }
       .cc-conflict-list { border-right: 1px solid var(--cc-line); background: var(--cc-sunken); min-height: 0; overflow: auto; padding: 8px; }
       .cc-conflict-list-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 4px 8px; color: var(--cc-faint); font-size: 11.5px; }
@@ -1989,6 +2405,11 @@ window.__ModuleLoader__.load({
         .cc-result-repo { display: none; }
         .cc-ignore-footer { flex-direction: column; align-items: stretch; }
         .cc-ignore-footer .cc-inline-actions { justify-content: flex-end; }
+        .cc-batch-view { padding: 12px 12px 28px; }
+        .cc-batch-head h2 { font-size: 18px; }
+        .cc-batch-repo-title p { max-width: 90vw; }
+        .cc-batch-file .cc-file-dir { display: none; }
+        .cc-batch-commit { position: static; }
       }
     `
 

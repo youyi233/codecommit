@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-09
+
+### Added
+
+- Multi-repository selection in the repository list. Check several
+  repositories and the main pane switches to a grouped batch-commit view.
+- One shared commit message for all selected repositories, with file
+  checkboxes grouped by repository.
+- **批量提交** and **批量提交并推送** run the existing commit service once per
+  repository, then push successful Git repositories. A result dialog reports
+  each repository's commit and push status.
+- **批量推送** pushes all selected Git repositories that have local commits.
+- Repositories with unresolved conflicts block batch commit and offer a
+  shortcut to open that repository's conflict resolver.
+- A selection bar in the sidebar shows the selected repository count and can
+  clear multi-selection.
+
+### Changed
+
+- Repository rows are now accessible selectable containers rather than a
+  single nested button, so each row can hold a batch checkbox.
+
 ## [1.3.1] - 2026-12-09
 
 ### Changed
