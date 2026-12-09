@@ -51,8 +51,8 @@ function installTools(ctx, service) {
   const properties = {
     action: {
       type: 'string',
-      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve', 'search', 'readfile', 'definition', 'ignore'],
-      description: 'scan: 扫描工作区；status: 仓库状态；diff: 文件差异；commit: 提交；push: 推送；conflicts: 冲突列表；conflict: 读取冲突详情；resolve: 应用解决结果；search: 搜索文件名或内容；readfile: 读取文件预览；definition: 查找代码标识符的定义；ignore: 写入忽略规则。',
+      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve', 'search', 'readfile', 'definition', 'ignore', 'update', 'branches', 'checkout', 'maven', 'mavenstatus'],
+      description: 'scan: 扫描工作区；status: 仓库状态；diff: 文件差异；commit: 提交；push: 推送；conflicts: 冲突列表；conflict: 读取冲突详情；resolve: 应用解决结果；search: 搜索文件名或内容；readfile: 读取文件预览；definition: 查找代码标识符的定义；ignore: 写入忽略规则；update: 更新仓库；branches: 分支列表；checkout: 切换分支；maven: 启动 Maven install；mavenstatus: 查询 Maven 任务。',
     },
     workspaceDir: { type: 'string', description: '工作区绝对目录，省略时使用当前会话工作目录。' },
     repoDir: { type: 'string', description: 'Git 或 SVN 工作副本绝对目录。' },
@@ -74,6 +74,8 @@ function installTools(ctx, service) {
     untrack: { type: 'boolean', description: '忽略已跟踪文件时，是否同时停止跟踪并保留本地文件。' },
     line: { type: 'integer', description: '当前代码行的行号。' },
     word: { type: 'string', description: '要跳转定义的标识符。' },
+    branch: { type: 'string', description: '要切换到的 Git 分支。' },
+    job: { type: 'string', description: 'Maven 任务 ID。' },
   }
 
   ctx.effect(() => ctx.tools.register({
@@ -145,6 +147,16 @@ function installTools(ctx, service) {
             scope: args.scope,
             untrack: args.untrack === true,
           })
+        case 'update':
+          return service.update({ repo: args.repoDir })
+        case 'branches':
+          return service.branches({ repo: args.repoDir })
+        case 'checkout':
+          return service.checkout({ repo: args.repoDir, branch: args.branch })
+        case 'maven':
+          return service.startMaven({ repo: args.repoDir })
+        case 'mavenstatus':
+          return service.mavenStatus({ job: args.job })
         default:
           throw new ScmError(`未知操作：${args.action}`, 'UNKNOWN_ACTION')
       }
@@ -252,6 +264,50 @@ export function apply(ctx, config = {}) {
   route('/ai-resolve', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.aiResolve({ repo: body.repo, path: body.path }, request.signal))
+  })
+
+  route('/config', ['GET', 'POST'], async request => {
+    if (request.method === 'GET') {
+      const workspace = new URL(request.url, 'http://localhost').searchParams.get('workspace') || ''
+      return json(await service.config({ workspace }))
+    }
+    const body = await readJson(request)
+    return json(await service.saveConfig(body))
+  })
+
+  route('/update', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.update({ repo: body.repo }))
+  })
+
+  route('/branches', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.branches({ repo: body.repo }))
+  })
+
+  route('/checkout', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.checkout({ repo: body.repo, branch: body.branch }))
+  })
+
+  route('/maven/plan', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.mavenPlan({ repo: body.repo }))
+  })
+
+  route('/maven/start', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.startMaven({ repo: body.repo }))
+  })
+
+  route('/maven/status', 'POST', async request => {
+    const body = await readJson(request)
+    return json(service.mavenStatus({ job: body.job }))
+  })
+
+  route('/maven/cancel', 'POST', async request => {
+    const body = await readJson(request)
+    return json(service.mavenCancel({ job: body.job }))
   })
 
   route('/search', 'POST', async request => {

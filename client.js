@@ -27,6 +27,10 @@ window.__ModuleLoader__.load({
       svn: 'M4 5h16v14H4zM8 9v6M8 12h4M12 9v6',
       clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
       eyeOff: 'M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.1A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a17.8 17.8 0 0 1-3.1 4.1M6.1 6.1A17.6 17.6 0 0 0 2 12s3.5 7 10 7a10.8 10.8 0 0 0 5-1.2',
+      download: 'M12 4v11M7.5 11.5 12 16l4.5-4.5M5 20h14',
+      package: 'M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zM12 12l8-4.5M12 12v9M12 12 4 7.5',
+      settings: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z',
+      cloud: 'M7 18h10a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.2 9 4.5 4.5 0 0 0 7 18z',
     }
 
     function Icon({ name, size = 16, className = '' }) {
@@ -275,6 +279,8 @@ window.__ModuleLoader__.load({
       const [batchRepoPaths, setBatchRepoPaths] = useState(() => new Set())
       const [batchFiles, setBatchFiles] = useState({})
       const [batchReport, setBatchReport] = useState(null)
+      const [branchState, setBranchState] = useState(null)
+      const [mavenState, setMavenState] = useState(null)
       const [view, setView] = useState('search')
       const [tab, setTab] = useState('changes')
       const [filter, setFilter] = useState('all')
@@ -442,11 +448,13 @@ window.__ModuleLoader__.load({
           if (confirmState) setConfirmState(null)
           else if (aiState) setAiState(null)
           else if (batchReport) setBatchReport(null)
+          else if (branchState) setBranchState(null)
+          else if (mavenState) setMavenState(null)
           else if (diffState) setDiffState(null)
         }
         window.addEventListener('keydown', handler)
         return () => window.removeEventListener('keydown', handler)
-      }, [confirmState, aiState, batchReport, diffState])
+      }, [confirmState, aiState, batchReport, branchState, mavenState, diffState])
 
       const summary = scan?.summary || { repos: 0, changed: 0, conflicted: 0, unpushed: 0, git: 0, svn: 0 }
       const batchRepos = repos.filter(item => batchRepoPaths.has(item.path))
@@ -674,6 +682,73 @@ window.__ModuleLoader__.load({
         setBusy('')
       }
 
+      async function doUpdate(repoPath) {
+        const item = repos.find(candidate => candidate.path === repoPath)
+        if (!item) return
+        setBusy(`update:${repoPath}`)
+        try {
+          const result = await api('/update', { repo: repoPath })
+          showToast(result.fetchedWithoutUpstream
+            ? result.message
+            : `${item.name} 已更新。`, 'success')
+          await refreshAfterAction()
+        } catch (error) {
+          showToast(`${item.name} 更新失败：${error.message}`, 'error')
+        } finally {
+          setBusy('')
+        }
+      }
+
+      async function doBatchUpdate() {
+        const selected = repos.filter(item => batchRepoPaths.has(item.path))
+        if (selected.length === 0) return
+        setBusy('batch-update')
+        const results = []
+        for (const item of selected) {
+          try {
+            const result = await api('/update', { repo: item.path })
+            results.push({ repo: item, ok: true, result })
+          } catch (error) {
+            results.push({ repo: item, ok: false, error: error.message })
+          }
+        }
+        const succeeded = results.filter(item => item.ok).length
+        showToast(
+          `批量更新完成：${succeeded} 个仓库成功${results.length - succeeded ? `，${results.length - succeeded} 个失败` : ''}。`,
+          succeeded === results.length ? 'success' : 'error',
+        )
+        await refreshAfterAction()
+        setBusy('')
+      }
+
+      async function openBranches(repoPath) {
+        setBranchState({ repo: repoPath, loading: true, data: null, error: '', busy: '' })
+        try {
+          const data = await api('/branches', { repo: repoPath })
+          setBranchState({ repo: repoPath, loading: false, data, error: '', busy: '' })
+        } catch (error) {
+          setBranchState({ repo: repoPath, loading: false, data: null, error: error.message, busy: '' })
+        }
+      }
+
+      async function checkoutBranch(branch) {
+        if (!branchState) return
+        setBranchState(current => current ? { ...current, busy: branch } : null)
+        try {
+          await api('/checkout', { repo: branchState.repo, branch })
+          showToast(`已切换到 ${branch}。`, 'success')
+          setBranchState(null)
+          await refreshAfterAction()
+        } catch (error) {
+          showToast(error.message, 'error')
+          setBranchState(current => current ? { ...current, busy: '' } : null)
+        }
+      }
+
+      function openMaven(repoPath) {
+        setMavenState({ repo: repoPath })
+      }
+
       function openIgnore(target, repoPath = repo?.path) {
         const targetRepo = repos.find(item => item.path === repoPath)
         if (!targetRepo) return
@@ -862,7 +937,14 @@ window.__ModuleLoader__.load({
                 'aria-selected': view === 'changes',
                 className: 'cc-view-tab' + (view === 'changes' ? ' is-active' : ''),
                 onClick: () => setView('changes'),
-              }, h(Icon, { name: 'commit', size: 14 }), '变更提交')),
+              }, h(Icon, { name: 'commit', size: 14 }), '变更提交'),
+              h('button', {
+                type: 'button',
+                role: 'tab',
+                'aria-selected': view === 'settings',
+                className: 'cc-view-tab' + (view === 'settings' ? ' is-active' : ''),
+                onClick: () => setView('settings'),
+              }, h(Icon, { name: 'settings', size: 14 }), '设置')),
             h('div', { className: 'cc-header-actions' },
               h(SearchableSelect, {
                 className: 'cc-workspace-select',
@@ -900,8 +982,8 @@ window.__ModuleLoader__.load({
             h(Icon, { name: 'alert', size: 16 }),
             h('span', null, scanWarnings.slice(0, 3).join(' '))) : null,
 
-          h('div', { className: 'cc-layout' + (view === 'search' ? ' cc-layout--search' : '') },
-            view === 'search' ? null : h('aside', { className: 'cc-repos', 'aria-label': '仓库列表' },
+          h('div', { className: 'cc-layout' + (view !== 'changes' ? ' cc-layout--search' : '') },
+            view !== 'changes' ? null : h('aside', { className: 'cc-repos', 'aria-label': '仓库列表' },
               h('div', { className: 'cc-repos-head' },
                 h('label', { className: 'cc-search' },
                   h(Icon, { name: 'search', size: 14 }),
@@ -956,11 +1038,19 @@ window.__ModuleLoader__.load({
                   !item.ok ? h('span', { className: 'cc-repo-error' }, item.error) : null))),
               batchRepoPaths.size > 1 ? h('div', { className: 'cc-batch-bar' },
                 h('span', null, `已选 ${batchRepoPaths.size} 个仓库`),
-                h('button', { type: 'button', onClick: clearBatchSelection }, '清除多选')) : null),
+                h('div', { className: 'cc-batch-bar-actions' },
+                  h('button', {
+                    type: 'button',
+                    onClick: doBatchUpdate,
+                    disabled: busy === 'batch-update',
+                  }, busy === 'batch-update' ? '更新中…' : '更新选中'),
+                  h('button', { type: 'button', onClick: clearBatchSelection }, '清除多选'))) : null),
 
             h('main', { className: 'cc-main' },
               view === 'search'
                 ? h(SearchPane, { workspace, repos, scanning })
+                : view === 'settings'
+                  ? h(ConfigPane, { workspace, onSaved: () => showToast('Maven 配置已保存。', 'success') })
                 : batchRepoPaths.size > 1
                   ? h(BatchPanel, {
                     repos: batchRepos,
@@ -999,7 +1089,24 @@ window.__ModuleLoader__.load({
                     repo.detached ? h(Chip, { tone: 'warn' }, '分离头指针') : null,
                     repo.kind === 'git' && repo.upstream ? h(Chip, { tone: 'neutral' }, `↑${repo.ahead} ↓${repo.behind}`) : null,
                     repo.kind === 'git' && !repo.upstream && repo.ok ? h(Chip, { tone: 'warn' }, '未设置上游') : null,
-                    repo.kind === 'svn' ? h(Chip, { tone: 'neutral' }, '提交即推送') : null)),
+                    repo.kind === 'svn' ? h(Chip, { tone: 'neutral' }, '提交即推送') : null),
+                  h('div', { className: 'cc-repo-actions' },
+                    h(Button, {
+                      size: 'sm',
+                      icon: 'download',
+                      onClick: () => doUpdate(repo.path),
+                      disabled: busy === `update:${repo.path}`,
+                    }, busy === `update:${repo.path}` ? '更新中…' : '更新'),
+                    repo.kind === 'git' ? h(Button, {
+                      size: 'sm',
+                      icon: 'branch',
+                      onClick: () => openBranches(repo.path),
+                    }, '分支') : null,
+                    h(Button, {
+                      size: 'sm',
+                      icon: 'package',
+                      onClick: () => openMaven(repo.path),
+                    }, 'Maven install'))),
                 !repo.ok ? h('div', { className: 'cc-banner cc-banner-error' },
                   h(Icon, { name: 'alert', size: 16 }),
                   h('span', null, repo.error || '无法读取这个仓库。')) : null,
@@ -1081,11 +1188,384 @@ window.__ModuleLoader__.load({
             report: batchReport,
             onClose: () => setBatchReport(null),
           }) : null,
+          branchState ? h(BranchDialog, {
+            state: branchState,
+            onClose: () => setBranchState(null),
+            onCheckout: checkoutBranch,
+          }) : null,
+          mavenState ? h(MavenDialog, {
+            repo: mavenState.repo,
+            onClose: () => setMavenState(null),
+            onDone: refreshAfterAction,
+          }) : null,
           confirmState ? h(ConfirmOverlay, { state: confirmState, onClose: () => setConfirmState(null) }) : null,
           toast ? h('div', { className: 'cc-toast', 'data-tone': toast.tone, role: 'status' },
             h(Icon, { name: toast.tone === 'error' ? 'alert' : toast.tone === 'success' ? 'check' : 'clock', size: 15 }),
             h('span', null, toast.message),
             h('button', { type: 'button', onClick: hideToast, 'aria-label': '关闭提示' }, h(Icon, { name: 'close', size: 13 }))) : null))
+    }
+
+    const CONFIG_FIELDS = [
+      { key: 'mavenCommand', label: 'Maven 命令', placeholder: 'mvn', help: 'PATH 中的命令或 mvn.cmd 绝对路径' },
+      { key: 'mavenGoals', label: '构建目标', placeholder: 'install', help: '默认执行 install，可改为 clean install' },
+      { key: 'mavenArgs', label: '额外参数', placeholder: '-T 1C', help: '会追加到 mvn 命令中' },
+      { key: 'mavenSettings', label: 'settings.xml', placeholder: '留空则自动生成', help: '指定后复制并注入仓库配置' },
+      { key: 'localRepository', label: '本地仓库路径', placeholder: '~/.m2/repository', help: '对应 -Dmaven.repo.local' },
+      { key: 'remoteRepository', label: '远程仓库地址', placeholder: 'https://repo.maven.apache.org/maven2', help: '作为 Maven repository 注入' },
+      { key: 'repositoryId', label: '仓库 ID', placeholder: 'dsh-codecommit', help: '用于生成的 repository / mirror id' },
+      { key: 'profiles', label: 'Profile', placeholder: 'dev', help: '多个 profile 用逗号分隔' },
+      { key: 'timeoutSeconds', label: '超时（秒）', placeholder: '1800', help: '超时后终止 Maven 进程' },
+    ]
+    const CONFIG_BOOLEANS = [
+      { key: 'mirrorAll', label: '镜像所有仓库', help: '把远程仓库作为 mirrorOf=*，会覆盖 POM 中的其他仓库' },
+      { key: 'skipTests', label: '跳过测试', help: '追加 -DskipTests' },
+      { key: 'offline', label: '离线构建', help: '追加 -o' },
+    ]
+
+    function ConfigPane({ workspace, onSaved }) {
+      const [data, setData] = useState(null)
+      const [globalValues, setGlobalValues] = useState({})
+      const [override, setOverride] = useState({})
+      const [loading, setLoading] = useState(true)
+      const [saving, setSaving] = useState(false)
+      const [error, setError] = useState('')
+
+      useEffect(() => {
+        let active = true
+        setLoading(true)
+        setError('')
+        api(`/config${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ''}`)
+          .then(result => {
+            if (!active) return
+            setData(result)
+            setGlobalValues(result.global || {})
+            setOverride(result.workspace || {})
+          })
+          .catch(loadError => { if (active) setError(loadError.message) })
+          .finally(() => { if (active) setLoading(false) })
+        return () => { active = false }
+      }, [workspace])
+
+      function setGlobalField(key, value) {
+        setGlobalValues(current => ({ ...current, [key]: value }))
+      }
+
+      function setOverrideField(key, value) {
+        setOverride(current => {
+          const next = { ...current }
+          if (value === '' || value === undefined || value === null) delete next[key]
+          else next[key] = value
+          return next
+        })
+      }
+
+      async function save() {
+        if (!data) return
+        setSaving(true)
+        setError('')
+        try {
+          const nextWorkspaces = { ...(data.workspaces || {}) }
+          const cleaned = {}
+          for (const field of CONFIG_FIELDS) {
+            if (override[field.key] !== undefined && override[field.key] !== '') {
+              cleaned[field.key] = field.key === 'timeoutSeconds'
+                ? Number(override[field.key])
+                : override[field.key]
+            }
+          }
+          for (const field of CONFIG_BOOLEANS) {
+            if (typeof override[field.key] === 'boolean') cleaned[field.key] = override[field.key]
+          }
+          if (workspace && Object.keys(cleaned).length > 0) nextWorkspaces[workspace] = cleaned
+          else if (workspace) delete nextWorkspaces[workspace]
+          const result = await api('/config', {
+            global: globalValues,
+            workspaces: nextWorkspaces,
+            workspace,
+          })
+          setData(result)
+          setGlobalValues(result.global || {})
+          setOverride(result.workspace || {})
+          onSaved?.()
+        } catch (saveError) {
+          setError(saveError.message)
+        } finally {
+          setSaving(false)
+        }
+      }
+
+      if (loading) return h('div', { className: 'cc-center' }, h(Spinner, { label: '读取 Maven 配置…' }))
+      if (!data) {
+        return h('div', { className: 'cc-config' },
+          h('div', { className: 'cc-banner cc-banner-error' }, h(Icon, { name: 'alert', size: 16 }), h('span', null, error)))
+      }
+      const effective = data.effective || {}
+
+      function fieldInput(field, scope) {
+        const values = scope === 'global' ? globalValues : override
+        const value = values[field.key] ?? ''
+        const placeholder = scope === 'global'
+          ? field.placeholder
+          : String(globalValues[field.key] ?? data.defaults?.[field.key] ?? field.placeholder)
+        return h('label', { className: `cc-config-field ${scope === 'workspace' ? 'is-override' : ''}`, key: `${scope}-${field.key}` },
+          h('span', null, field.label),
+          h('input', {
+            type: field.key === 'timeoutSeconds' ? 'number' : 'text',
+            value,
+            placeholder,
+            min: field.key === 'timeoutSeconds' ? 30 : undefined,
+            max: field.key === 'timeoutSeconds' ? 7200 : undefined,
+            onChange: event => (scope === 'global'
+              ? setGlobalField(field.key, event.target.value)
+              : setOverrideField(field.key, event.target.value)),
+            'aria-label': `${scope === 'global' ? '默认' : '当前工作区'}${field.label}`,
+          }),
+          h('small', null, field.help))
+      }
+
+      return h('div', { className: 'cc-config' },
+        h('div', { className: 'cc-config-head' },
+          h('div', null,
+            h('span', { className: 'cc-search-kicker' }, 'Maven 配置'),
+            h('h2', null, '构建参数与仓库地址'),
+            h('p', { className: 'cc-muted' }, '默认配置对所有工作区生效；当前工作区可以覆盖。空白覆盖项表示继承默认。')),
+          h('span', { className: 'cc-config-path', title: data.configPath }, data.configPath)),
+        h('section', { className: 'cc-config-card' },
+          h('div', { className: 'cc-config-section-head' },
+            h('h3', null, '默认配置'),
+            h('span', { className: 'cc-muted' }, `远程仓库默认：${data.defaults.remoteRepository}`)),
+          h('div', { className: 'cc-config-grid' },
+            CONFIG_FIELDS.map(field => fieldInput(field, 'global'))),
+          h('div', { className: 'cc-config-switches' },
+            CONFIG_BOOLEANS.map(field => h('label', { className: 'cc-config-check', key: field.key },
+              h('input', {
+                type: 'checkbox',
+                checked: globalValues[field.key] === true,
+                onChange: event => setGlobalField(field.key, event.target.checked),
+              }),
+              h('span', null, h('strong', null, field.label), h('small', null, field.help)))))),
+        h('section', { className: 'cc-config-card' },
+          h('div', { className: 'cc-config-section-head' },
+            h('h3', null, '当前工作区覆盖'),
+            h('span', { className: 'cc-muted' }, workspace || '未选择工作区')),
+          h('div', { className: 'cc-config-grid' },
+            CONFIG_FIELDS.map(field => fieldInput(field, 'workspace'))),
+          h('div', { className: 'cc-config-switches' },
+            CONFIG_BOOLEANS.map(field => h('label', { className: 'cc-config-check', key: field.key },
+              h('span', null, h('strong', null, field.label), h('small', null, field.help)),
+              h('select', {
+                value: override[field.key] === undefined ? '' : String(override[field.key]),
+                onChange: event => {
+                  const value = event.target.value
+                  setOverrideField(field.key, value === '' ? '' : value === 'true')
+                },
+                'aria-label': `当前工作区${field.label}`,
+              },
+              h('option', { value: '' }, '继承默认'),
+              h('option', { value: 'true' }, '开启'),
+              h('option', { value: 'false' }, '关闭'))))),
+          h('div', { className: 'cc-config-reset' },
+            h(Button, { size: 'sm', onClick: () => setOverride({}), disabled: !workspace }, '恢复继承默认'))),
+        error ? h('div', { className: 'cc-banner cc-banner-error' },
+          h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
+        h('div', { className: 'cc-config-effective' },
+          h(Icon, { name: 'package', size: 15 }),
+          h('span', null, `生效命令：${effective.mavenCommand} ${effective.mavenGoals}`),
+          h('span', { className: 'cc-muted' }, `本地仓库 ${effective.localRepository} · 远程 ${effective.remoteRepository}`)),
+        h('div', { className: 'cc-config-footer' },
+          h('span', { className: 'cc-muted' }, '配置保存在用户目录，不写入任何仓库。'),
+          h(Button, { tone: 'primary', icon: 'check', onClick: save, disabled: saving },
+            saving ? '保存中…' : '保存配置')))
+    }
+
+    function BranchDialog({ state, onClose, onCheckout }) {
+      const [query, setQuery] = useState('')
+      const data = state.data
+      const current = data?.current || ''
+      const keyword = query.trim().toLowerCase()
+      const local = (data?.local || []).filter(branch => !keyword || branch.toLowerCase().includes(keyword))
+      const remote = (data?.remote || [])
+        .map(branch => branch.startsWith('origin/') ? branch.slice('origin/'.length) : branch)
+        .filter(branch => !(data?.local || []).includes(branch))
+        .filter(branch => !keyword || branch.toLowerCase().includes(keyword))
+
+      let content
+      if (state.loading) {
+        content = h('div', { className: 'cc-center' }, h(Spinner, { label: '读取分支…' }))
+      } else if (state.error) {
+        content = h('div', { className: 'cc-banner cc-banner-error' },
+          h(Icon, { name: 'alert', size: 16 }), h('span', null, state.error))
+      } else if (data?.unsupported) {
+        content = h('div', { className: 'cc-config-empty' }, data.message)
+      } else {
+        content = h(React.Fragment, null,
+          h('label', { className: 'cc-file-search cc-branch-search' },
+            h(Icon, { name: 'search', size: 13 }),
+            h('input', {
+              value: query,
+              onChange: event => setQuery(event.target.value),
+              placeholder: '搜索本地或远程分支',
+              'aria-label': '搜索分支',
+              autoFocus: true,
+            })),
+          h('div', { className: 'cc-branch-list' },
+            local.map(branch => h('button', {
+              type: 'button',
+              key: `local-${branch}`,
+              className: 'cc-branch-row' + (branch === current ? ' is-current' : ''),
+              onClick: () => branch !== current && onCheckout(branch),
+              disabled: Boolean(state.busy) || branch === current,
+            },
+            h(Icon, { name: 'branch', size: 14 }),
+            h('span', null, branch),
+            h('em', null, branch === current ? '当前' : state.busy === branch ? '切换中…' : '本地'),
+            branch === current ? h(Icon, { name: 'check', size: 14 }) : null)),
+            remote.map(branch => h('button', {
+              type: 'button',
+              key: `remote-${branch}`,
+              className: 'cc-branch-row is-remote',
+              onClick: () => onCheckout(branch),
+              disabled: Boolean(state.busy),
+            },
+            h(Icon, { name: 'cloud', size: 14 }),
+            h('span', null, branch),
+            h('em', null, state.busy === branch ? '切换中…' : '远程')))))
+      }
+
+      return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '切换分支' },
+        h('div', { className: 'cc-overlay-card cc-branch-card' },
+          h('div', { className: 'cc-overlay-head' },
+            h('div', null,
+              h('strong', null, '切换分支'),
+              h('p', null, shortPath(state.repo))),
+            h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭分支对话框' },
+              h(Icon, { name: 'close', size: 17 }))),
+          h('div', { className: 'cc-branch-body' }, content),
+          h('div', { className: 'cc-branch-footer' },
+            h('span', { className: 'cc-muted' }, '切换前请确认工作区没有未提交的改动；Git 会拒绝有冲突的切换。'),
+            h(Button, { onClick: onClose }, '关闭'))))
+    }
+
+    function MavenDialog({ repo, onClose, onDone }) {
+      const [plan, setPlan] = useState(null)
+      const [job, setJob] = useState(null)
+      const [loading, setLoading] = useState(true)
+      const [starting, setStarting] = useState(false)
+      const [error, setError] = useState('')
+      const logRef = useRef(null)
+
+      useEffect(() => {
+        let active = true
+        setLoading(true)
+        setError('')
+        api('/maven/plan', { repo })
+          .then(result => { if (active) setPlan(result) })
+          .catch(planError => { if (active) setError(planError.message) })
+          .finally(() => { if (active) setLoading(false) })
+        return () => { active = false }
+      }, [repo])
+
+      useEffect(() => {
+        if (!job || job.status !== 'running') return undefined
+        let active = true
+        const timer = setInterval(async () => {
+          try {
+            const next = await api('/maven/status', { job: job.id })
+            if (active) setJob(next)
+          } catch (pollError) {
+            if (active) setError(pollError.message)
+          }
+        }, 1000)
+        return () => {
+          active = false
+          clearInterval(timer)
+        }
+      }, [job?.id, job?.status])
+
+      useEffect(() => {
+        if (!job || job.status === 'running') return undefined
+        onDone?.()
+        return undefined
+      }, [job?.status])
+
+      useEffect(() => {
+        if (!logRef.current) return
+        logRef.current.scrollTop = logRef.current.scrollHeight
+      }, [job?.log])
+
+      async function start() {
+        setStarting(true)
+        setError('')
+        try {
+          const result = await api('/maven/start', { repo })
+          setJob(result.job)
+        } catch (startError) {
+          setError(startError.message)
+        } finally {
+          setStarting(false)
+        }
+      }
+
+      async function cancel() {
+        if (!job) return
+        try {
+          setJob(await api('/maven/cancel', { job: job.id }))
+        } catch (cancelError) {
+          setError(cancelError.message)
+        }
+      }
+
+      const status = job?.status || ''
+      const statusLabel = status === 'running' ? '构建中'
+        : status === 'success' ? '成功'
+          : status === 'failed' ? '失败'
+            : status === 'cancelled' ? '已取消' : '未开始'
+      const log = String(job?.log || '')
+      const logLines = log.split('\n').slice(-500).join('\n')
+      const running = status === 'running'
+
+      return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Maven install' },
+        h('div', { className: 'cc-overlay-card cc-maven-card' },
+          h('div', { className: 'cc-overlay-head' },
+            h('div', null,
+              h('strong', null, 'Maven install'),
+              h('p', null, shortPath(repo))),
+            h('div', { className: 'cc-maven-head-actions' },
+              h('span', { className: 'cc-maven-status', 'data-status': status || 'idle' }, statusLabel),
+              h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭 Maven 窗口' },
+                h(Icon, { name: 'close', size: 17 })))),
+          h('div', { className: 'cc-maven-body' },
+            error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
+              h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
+            job?.error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
+              h(Icon, { name: 'alert', size: 16 }), h('span', null, job.error)) : null,
+            loading ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取 Maven 配置…' }))
+              : plan ? h(React.Fragment, null,
+                h('div', { className: 'cc-maven-command' },
+                  h('span', { className: 'cc-muted' }, '执行命令'),
+                  h('code', null, `${plan.plan.command} ${(job?.args || plan.plan.args).join(' ')}`)),
+                h('div', { className: 'cc-maven-grid' },
+                  h('div', null, h('span', null, '工作目录'), h('strong', null, plan.repo)),
+                  h('div', null, h('span', null, '目标'), h('strong', null, plan.plan.goals.join(' '))),
+                  h('div', null, h('span', null, '本地仓库'), h('strong', null, plan.plan.localRepository || '默认')),
+                  h('div', null, h('span', null, '远程仓库'), h('strong', null, plan.plan.remoteRepository || '默认')),
+                  h('div', null, h('span', null, '超时'), h('strong', null, `${plan.plan.timeoutSeconds} 秒`))),
+                h('p', { className: 'cc-muted cc-maven-note' },
+                  plan.plan.remoteRepository
+                    ? `运行时会生成临时 settings.xml，把仓库地址注入${plan.plan.mirrorAll ? '，并作为 mirrorOf=* 镜像' : ''}。`
+                    : '未配置远程仓库，将使用 Maven 自身的 settings.xml。'),
+                job ? h('pre', { className: 'cc-maven-log', ref: logRef }, logLines || '等待 Maven 输出…') : null) : null),
+          h('div', { className: 'cc-maven-footer' },
+            h('span', { className: 'cc-muted' }, running ? '关闭窗口不会终止构建。' : '输出最多保留最近 500 行。'),
+            h('div', { className: 'cc-inline-actions' },
+              h(Button, { onClick: onClose }, '关闭'),
+              running ? h(Button, { tone: 'danger', onClick: cancel }, '取消构建') : null,
+              !running ? h(Button, {
+                tone: 'primary',
+                icon: 'package',
+                onClick: start,
+                disabled: starting || loading || Boolean(error && !plan),
+              }, starting ? '启动中…' : job ? '重新运行' : '开始 install') : null))))
     }
 
     function BatchPanel({
@@ -2114,8 +2594,10 @@ window.__ModuleLoader__.load({
       .cc-repo-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; background: var(--cc-warn-soft); color: var(--cc-warn); font-size: 10.5px; font-weight: 700; }
       .cc-repo-push { flex: none; color: var(--cc-info); font-size: 10px; font-weight: 650; background: var(--cc-info-soft); border-radius: 4px; padding: 1px 5px; }
       .cc-repo-error { color: var(--cc-danger); font-size: 10.5px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      .cc-repo-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
       .cc-batch-bar { flex: none; margin: 7px; padding: 7px 8px; border: 1px solid color-mix(in srgb, var(--cc-accent) 30%, var(--cc-line)); border-radius: 8px; background: var(--cc-accent-soft); color: var(--cc-accent); display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; font-weight: 600; }
       .cc-batch-bar button { border: 0; background: transparent; color: var(--cc-accent); cursor: pointer; font-size: 11px; padding: 0; text-decoration: underline; }
+      .cc-batch-bar-actions { display: flex; align-items: center; gap: 7px; }
       .cc-main { min-width: 0; min-height: 0; overflow: auto; background: var(--cc-surface); }
       .cc-repo-view { display: flex; flex-direction: column; min-height: 100%; }
       .cc-repo-head { padding: 16px 20px 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
@@ -2259,6 +2741,62 @@ window.__ModuleLoader__.load({
       .cc-batch-ok { color: var(--cc-ok); }
       .cc-batch-fail { color: var(--cc-danger); }
       .cc-batch-report-footer { display: flex; justify-content: flex-end; padding: 8px 14px 14px; }
+      .cc-config { width: 100%; max-width: 1120px; margin: 0 auto; padding: 18px 22px 38px; display: flex; flex-direction: column; gap: 12px; }
+      .cc-config-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+      .cc-config-head h2 { margin: 5px 0 0; font-size: 22px; line-height: 1.25; letter-spacing: -.01em; }
+      .cc-config-head p { margin: 4px 0 0; font-size: 11.8px; line-height: 1.55; }
+      .cc-config-path { max-width: 100%; color: var(--cc-muted); font: 10.5px/1.4 Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-config-card { border: 1px solid var(--cc-line); border-radius: 11px; background: var(--cc-raised); padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+      .cc-config-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+      .cc-config-section-head h3 { margin: 0; font-size: 14px; }
+      .cc-config-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+      .cc-config-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+      .cc-config-field > span { font-size: 11px; font-weight: 650; color: var(--cc-faint); }
+      .cc-config-field input { width: 100%; height: 32px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); color: var(--cc-ink); padding: 0 8px; outline: none; font-size: 12px; }
+      .cc-config-field input:focus { border-color: var(--cc-accent); box-shadow: 0 0 0 2px var(--cc-accent-soft); }
+      .cc-config-field input::placeholder { color: var(--cc-muted); }
+      .cc-config-field small { color: var(--cc-muted); font-size: 10px; line-height: 1.4; }
+      .cc-config-field.is-override input { border-color: color-mix(in srgb, var(--cc-accent) 35%, var(--cc-line)); }
+      .cc-config-switches { display: flex; flex-wrap: wrap; gap: 10px 18px; }
+      .cc-config-check { display: flex; align-items: flex-start; gap: 7px; min-width: 180px; cursor: pointer; }
+      .cc-config-check input { margin-top: 2px; accent-color: var(--cc-accent); }
+      .cc-config-check span { display: flex; flex-direction: column; gap: 1px; }
+      .cc-config-check strong { font-size: 11.5px; }
+      .cc-config-check small { color: var(--cc-muted); font-size: 10px; line-height: 1.4; }
+      .cc-config-check select { margin-left: auto; height: 26px; border: 1px solid var(--cc-line); border-radius: 6px; background: var(--cc-surface); color: var(--cc-ink); font-size: 11px; }
+      .cc-config-reset { display: flex; justify-content: flex-end; }
+      .cc-config-effective { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 11px; border: 1px solid color-mix(in srgb, var(--cc-accent) 25%, var(--cc-line)); border-radius: 8px; background: var(--cc-accent-soft); font-size: 11.5px; color: var(--cc-accent); }
+      .cc-config-effective .cc-muted { color: var(--cc-muted); }
+      .cc-config-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+      .cc-config-empty { padding: 16px; color: var(--cc-muted); font-size: 12px; }
+      .cc-branch-card { width: min(560px, 94%); }
+      .cc-branch-body { padding: 12px 14px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+      .cc-branch-search { width: 100%; }
+      .cc-branch-list { display: flex; flex-direction: column; gap: 2px; max-height: 48vh; overflow: auto; }
+      .cc-branch-row { width: 100%; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--cc-ink); display: flex; align-items: center; gap: 8px; padding: 8px 9px; cursor: pointer; text-align: left; font-size: 12px; }
+      .cc-branch-row:hover { background: color-mix(in srgb, var(--cc-ink) 5%, transparent); }
+      .cc-branch-row.is-current { background: var(--cc-accent-soft); color: var(--cc-accent); font-weight: 650; }
+      .cc-branch-row.is-remote { color: var(--cc-faint); }
+      .cc-branch-row:disabled { cursor: default; opacity: .75; }
+      .cc-branch-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-branch-row em { color: var(--cc-muted); font-size: 10px; font-style: normal; }
+      .cc-branch-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 14px 14px; }
+      .cc-maven-card { width: min(900px, 96%); height: min(82vh, 760px); }
+      .cc-maven-head-actions { display: flex; align-items: center; gap: 6px; }
+      .cc-maven-status { height: 21px; padding: 0 7px; border-radius: 5px; background: var(--cc-sunken); color: var(--cc-muted); display: inline-flex; align-items: center; font-size: 10.5px; font-weight: 650; }
+      .cc-maven-status[data-status=running] { background: var(--cc-accent-soft); color: var(--cc-accent); }
+      .cc-maven-status[data-status=success] { background: var(--cc-ok-soft); color: var(--cc-ok); }
+      .cc-maven-status[data-status=failed] { background: var(--cc-danger-soft); color: var(--cc-danger); }
+      .cc-maven-body { padding: 13px 15px; overflow: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; flex: 1 1 auto; }
+      .cc-maven-command { display: flex; flex-direction: column; gap: 4px; }
+      .cc-maven-command code { display: block; padding: 8px 10px; border-radius: 7px; background: var(--cc-sunken); border: 1px solid var(--cc-line); font: 11px/1.5 Consolas, "Cascadia Code", monospace; color: var(--cc-ink); overflow-wrap: anywhere; }
+      .cc-maven-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 14px; }
+      .cc-maven-grid > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+      .cc-maven-grid span { color: var(--cc-muted); font-size: 10.5px; }
+      .cc-maven-grid strong { font-size: 11.5px; font-weight: 550; overflow-wrap: anywhere; }
+      .cc-maven-note { margin: 0; font-size: 10.8px; line-height: 1.5; }
+      .cc-maven-log { margin: 0; padding: 9px 10px; border-radius: 8px; background: #0b1220; color: #cbd5e1; min-height: 180px; max-height: 34vh; overflow: auto; font: 10.5px/1.55 Consolas, "Cascadia Code", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .cc-maven-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 14px; flex: none; }
       .cc-conflicts { display: grid; grid-template-columns: 218px minmax(0, 1fr); min-height: 0; flex: 1; }
       .cc-conflict-list { border-right: 1px solid var(--cc-line); background: var(--cc-sunken); min-height: 0; overflow: auto; padding: 8px; }
       .cc-conflict-list-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 4px 8px; color: var(--cc-faint); font-size: 11.5px; }
@@ -2380,6 +2918,7 @@ window.__ModuleLoader__.load({
         .cc-header { flex-wrap: wrap; }
         .cc-view-tabs { order: 3; flex: 1 1 100%; justify-content: center; }
         .cc-search-hints { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .cc-config-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       }
       @media (max-width: 760px) {
         .cc-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(128px, 30%) minmax(0, 1fr); }
@@ -2410,6 +2949,10 @@ window.__ModuleLoader__.load({
         .cc-batch-repo-title p { max-width: 90vw; }
         .cc-batch-file .cc-file-dir { display: none; }
         .cc-batch-commit { position: static; }
+        .cc-config { padding: 12px 12px 28px; }
+        .cc-config-grid { grid-template-columns: minmax(0, 1fr); }
+        .cc-maven-grid { grid-template-columns: minmax(0, 1fr); }
+        .cc-maven-card { width: 96%; height: 88vh; }
       }
     `
 

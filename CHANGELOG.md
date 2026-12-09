@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-09
+
+### Added
+
+- **Update** for a single repository or all selected repositories:
+  Git uses `pull --ff-only` (or `fetch --all --prune` when no upstream), SVN
+  uses `svn update`.
+- **Branch checkout**: list local and remote branches, search them, and switch
+  directly from the repository header. A remote branch is checked out with a
+  local tracking branch.
+- **Maven install**: start `mvn install` from a repository, preview the exact
+  command and effective repository paths, stream the build log, cancel a
+  running build, and keep the job output while the dialog is open.
+- A **设置** view with global Maven defaults and per-workspace overrides:
+  Maven command, goals, extra args, `settings.xml`, local repository, remote
+  repository, repository id, profile, timeouts, tests, offline mode, and
+  mirror-all.
+- Default Maven repository values: local `~/.m2/repository`, remote
+  `https://repo.maven.apache.org/maven2`. Per-workspace overrides inherit
+  blank fields from the global defaults.
+- Maven repository configuration is generated into a temporary `settings.xml`
+  at run time; an existing user `settings.xml` is copied and the repository /
+  optional `mirrorOf=*` is injected without modifying the user file.
+- Agent tool actions `update`, `branches`, `checkout`, `maven`, and
+  `mavenstatus`.
+
 ## [1.4.0] - 2026-12-09
 
 ### Added
