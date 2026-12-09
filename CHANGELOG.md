@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-09
+
+### Changed
+
+- Removed the “已达到最大扫描深度” warning banner. The scanner still stops
+  descending at the configured depth, but reaching the normal depth limit is
+  no longer presented as a problem.
+- Expanded the README with step-by-step usage, concrete examples, and three
+  illustrations covering search, Ctrl+click navigation, ignore rules, and
+  conflict resolution.
+
 ## [1.3.0] - 2026-12-09
 
 ### Changed

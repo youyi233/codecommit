@@ -1,81 +1,294 @@
 # Code commit
 
-A DSH code workbench for searching, reviewing, and committing code across
-every Git and SVN working copy in a workspace.
+一个面向 DSH 的代码工作台插件：集中查看工作区里所有 Git / SVN 仓库的改动，
+搜索文件名和代码内容，Ctrl+点击跳转定义，写入忽略规则，并处理提交、推送和冲突。
 
-## What it does
+> 下面的界面图是功能示意图，用于说明操作路径；实际界面会跟随 DSH 主题和窗口宽度变化。
 
-- Scans the selected workspace and lists all Git and SVN working copies,
-  including nested repositories.
-- Opens on a file search home: search file names first, then switch to content
-  search across all repositories. Click a result to open it in a line-aware
-  viewer.
-- Workspace and repository-scope selectors are custom searchable dropdowns,
-  filtered by name or path instead of long native lists.
-- In the viewer, Ctrl+click an identifier to jump to its class, method, or
-  field definition. The current repository is searched first, then the rest
-  of the workspace.
-- Shows changed, staged, untracked, deleted, and conflicted files, plus the
-  branch, upstream, and ahead/behind counters.
-- Ignores junk files with a click: Git writes `.gitignore` rules, SVN writes
-  `svn:ignore`, and tracked files can be untracked while keeping the local
-  copy.
-- Commits only the files you select. Git pushes with upstream setup on the
-  first push; SVN commits directly to the server.
-- Opens merge conflicts in a side-by-side resolver. Every conflict block can
-  keep the current side, the incoming side, both, or custom text. The whole
-  file can also be taken from one side when Git cannot parse text markers.
-- Optionally asks the model selected in DSH for a complete resolved file,
-  shows the suggestion, and applies it only after you confirm.
+![文件搜索、打开文件和 Ctrl+点击跳转定义](docs/images/search-workflow.svg)
 
-## Install
+*图 1：从搜索文件到打开查看器，再到 Ctrl+点击跳转定义。*
 
-Install the bundle from **Plugins > Add plugin** and choose the package
-directory. The plugin is a normal DSH bundle; no build step is required.
+## 功能一览
 
-After installation, open **Plugins**, enable **Code commit**, then click the
-Git-branch icon in the left sidebar.
+| 模块 | 能做什么 |
+|:--|:--|
+| 文件搜索 | 首页先按文件名搜索，再切换到内容搜索；范围可选全部仓库或单个仓库 |
+| 代码跳转 | 在文件查看器里 Ctrl+点击类、方法、字段、变量等标识符，跳到定义处 |
+| 变更提交 | 查看已修改、已暂存、未跟踪、已删除、冲突文件；按文件勾选提交 |
+| 推送 | Git 显示 ahead/behind，首次推送自动设置 upstream；SVN 提交即写入服务器 |
+| 忽略提交 | 一键写入 `.gitignore` / `svn:ignore`，让构建产物和临时文件不再出现在提交里 |
+| 冲突解决 | 左右对照每一段冲突，逐段选择当前、传入、两者保留或自定义 |
+| AI 辅助 | 用 DSH 当前模型生成完整解决结果，先预览，确认后才写入 |
 
-## Requirements
+## 安装与打开
 
-- Git must be installed and available on `PATH` for Git repositories.
-- Subversion must be installed and available on `PATH` for SVN working
-  copies. If SVN is missing, Git repositories still work and SVN rows explain
-  why they cannot be read.
-- Commits and pushes use the Git/SVN identity and credentials already
-  configured on the host. The plugin never asks for or stores credentials.
+1. 在 DSH 中打开 **插件**。
+2. 点击 **添加插件**，选择 `D:\githubPro\DSHc\codecommit` 目录，或选择
+   `dsh-codecommit-1.3.1.tgz` 安装包。
+3. 确认 **代码提交** 已启用。
+4. 点击左侧栏的 Git 分支图标 **代码提交**。
 
-## Notes and limits
+升级 Host 端功能后如果新路由没有生效，重启一次 DSH；只更新界面的版本刷新页面即可。
 
-- The plugin runs `git` and `svn` locally. It does not contact GitHub, GitLab,
-  or any SVN server except through those clients.
-- AI conflict resolution sends the conflicted file content and its conflict
-  blocks to the model selected in DSH. It is only called when you press
-  **AI 帮我解决**.
-- Committing and pushing are explicit actions. The plugin never commits or
-  pushes in the background.
-- The workspace list comes from DSH's workspace registry; the plugin refuses
-  paths outside those workspaces.
+## 快速开始
 
-## Agent tool
+### 1. 选择工作区
 
-The Host registers a `codecommit` tool with actions `scan`, `status`, `diff`,
-`commit`, `push`, `conflicts`, `resolve`, `search`, `readfile`, `definition`,
-and `ignore`. It uses the same service as the panel, so chat and UI produce the
-same results.
+右上角的工作区下拉框支持搜索：
 
-## Development
+- 输入工作区名称或路径片段过滤。
+- 每项显示完整路径，长路径自动省略。
+- 点击勾选项切换工作区。
+
+### 2. 搜索文件
+
+插件默认打开 **文件搜索** 首页：
+
+1. 保持 **文件名** 模式，输入文件名或路径片段。
+2. 需要搜代码内容时，切换到 **内容**。
+3. 搜索范围默认是 **全部仓库**，也可以选择单个仓库。
+4. 点击结果打开文件查看器。
+
+### 3. 查看改动并提交
+
+点击顶部的 **变更提交**：
+
+1. 左侧选择仓库。
+2. 在文件列表勾选要提交的文件。
+3. 填写提交说明。
+4. 点击 **提交**、**提交并推送** 或 **推送**。
+
+## 文件搜索
+
+### 文件名搜索
+
+文件名搜索优先匹配文件名，再匹配相对路径。适合找：
+
+- `YiChangProductIndexSearchUtil`：直接定位到 Java 文件。
+- `application-sh.yml`：按配置文件名查找。
+- `src/api`：按目录或路径片段查找。
+
+结果会显示仓库、文件路径和目录；点击后在查看器中打开。
+
+### 内容搜索
+
+切换到 **内容**，输入要搜索的代码或文本，例如：
+
+```text
+SPPRODUCT_TENANT_INDEX_NO
+```
+
+结果会按文件和行号展示，并高亮匹配片段。点击结果直接定位到对应行。
+
+Git 仓库使用 `git grep --untracked`，因此：
+
+- 已跟踪文件和未被忽略的未跟踪文件都会搜索。
+- `.gitignore` 排除的构建产物、依赖目录不会出现在结果里。
+
+SVN 仓库使用本地文本扫描，并跳过常见的 `node_modules`、`target` 等目录。
+
+### 打开文件查看器
+
+查看器提供：
+
+- 行号定位和高亮当前行。
+- 顶部显示文件所属仓库和相对路径。
+- **复制路径** 按钮。
+- `Ctrl+点击标识符跳转定义` 提示。
+
+## Ctrl+点击跳转定义
+
+在文件查看器中按住 **Ctrl**（macOS 为 **Cmd**）左键点击标识符：
+
+- 类：`YiChangESServerConfig` → `YiChangESServerConfig.java:6`
+- 方法：`getInstance` → `YiChangESServerConfig.java:27`
+- 字段/常量：`SPPRODUCT_TENANT_INDEX_NO` → `YiChangESServerConfig.java:63`
+
+查找顺序：
+
+1. 当前仓库；
+2. 工作区其他仓库；
+3. 如果找不到声明，尝试按文件名查找，例如 `Config` → `Config.java`。
+
+如果只找到一个明确的类、方法或字段定义，会直接跳转；如果存在多个候选，
+查看器会显示候选列表，包含仓库、文件、行号、类型和源码预览。
+
+**限制**：只存在于 jar 包、没有工作区源码的类（例如 `IntelligentSearchRestNewSdk`）
+无法跳转到源码定义，面板会提示没有找到。跨模块的普通 Java 类会继续搜索其他仓库。
+
+## 变更与提交
+
+![忽略提交示意图](docs/images/changes-ignore.svg)
+
+*图 2：在变更列表点“忽略”，把规则写入 `.gitignore` 或 `svn:ignore`。*
+
+变更列表支持：
+
+- 筛选：全部 / 未暂存 / 已暂存 / 冲突。
+- 文件名过滤。
+- 全选或逐个勾选。
+- 点击文件名查看 unified diff。
+- 文件行右侧的忽略按钮。
+
+提交说明示例：
+
+```text
+fix: 修复订单金额边界判断
+```
+
+### Git 提交与推送
+
+- **提交**：只提交当前勾选的文件。
+- **提交并推送**：提交后立即推送。
+- **推送**：推送当前分支；没有 upstream 时自动设置。
+- 合并/拣选/revert 期间 Git 不允许部分提交，此时会提交整个已暂存结果，并在提示中说明。
+
+### SVN 提交
+
+SVN 没有独立的 push 步骤。点击 **提交** 会把选中文件直接提交到服务器。
+
+## 忽略提交
+
+“忽略”不是只取消本次勾选，而是写入仓库的持久忽略规则。
+
+### Git
+
+1. 在变更列表点某个未跟踪文件的 **忽略** 图标，或勾选多个后点 **忽略选中**。
+2. 选择：
+   - **只忽略这个文件**：写入 `/relative/path`。
+   - **忽略所在目录**：写入 `/relative/dir/`。
+3. 插件会把规则追加到仓库根目录 `.gitignore`，已有相同规则不会重复写入。
+
+常见规则示例：
+
+```gitignore
+/target/
+/logs/debug.log
+/node_modules/
+*.log
+```
+
+### SVN
+
+插件在文件父目录写入 `svn:ignore`，不会改动 `.gitignore`。
+
+### 已跟踪文件
+
+如果文件已经被 Git/SVN 跟踪，只写忽略规则不会让它停止提交。确认框会提供：
+
+- **同时停止跟踪**：Git 使用 `git update-index --force-remove`，SVN 使用
+  `svn delete --keep-local`；本地文件保留。
+- 停止跟踪会生成删除记录，和 `.gitignore` / `svn:ignore` 一起提交后生效。
+
+## 冲突解决
+
+打开 **解决冲突** 标签：
+
+1. 左侧选择冲突文件。
+2. 每一段冲突显示“当前分支”和“传入分支”的左右对照，带行号。
+3. 对每一段选择：
+   - **采用当前**
+   - **采用传入**
+   - **两者保留**
+   - **自定义**
+4. 全部选择后点 **应用并标记已解决**；也可以先 **仅应用** 再检查。
+
+二进制文件或无法解析的文本冲突可以整文件采用当前/传入版本。
+
+### AI 帮我解决
+
+点击冲突文件右上角的 **AI 帮我解决**：
+
+- 使用 DSH 当前选择的模型。
+- 发送冲突文件、双方版本和冲突块。
+- 返回完整的解决结果，先在面板中展示。
+- 只有点击 **应用 AI 方案** 才会写入文件；之后仍需提交。
+
+![冲突解决与 AI 示意图](docs/images/conflict-ai.svg)
+
+*图 3：逐段选择当前/传入内容，或先查看 AI 建议再应用。*
+
+## 工作区与仓库下拉框
+
+工作区选择器和搜索范围选择器都是自定义可搜索下拉框：
+
+- 工作区按名称或完整路径搜索。
+- 仓库按名称、路径或 `GIT` / `SVN` 类型搜索。
+- 当前项显示勾选。
+- 点击外部或按 `Esc` 关闭；搜索框按 `Enter` 选择第一个匹配项。
+
+## Agent 工具
+
+Host 注册 `codecommit` 工具，聊天和面板使用同一套服务：
+
+| action | 用途 |
+|:--|:--|
+| `scan` | 扫描工作区的 Git/SVN 仓库 |
+| `status` | 读取单个仓库状态 |
+| `diff` | 查看文件差异 |
+| `commit` | 提交选定文件 |
+| `push` | 推送 Git 仓库 |
+| `conflicts` / `conflict` | 冲突列表 / 冲突详情 |
+| `resolve` | 应用冲突解决结果 |
+| `search` | 搜索文件名或内容 |
+| `readfile` | 读取文件预览 |
+| `definition` | 查找标识符定义 |
+| `ignore` | 写入忽略规则 |
+
+示例参数：
+
+```json
+{
+  "action": "definition",
+  "repoDir": "D:\\project\\ztb-ecmall",
+  "file": "ztb-ecmall-action/src/main/java/.../YiChangProductIndexSearchUtil.java",
+  "line": 60,
+  "word": "YiChangESServerConfig"
+}
+```
+
+## 常见问题
+
+**为什么 Ctrl+点击没有反应？**
+
+确认在文件查看器内、按住 Ctrl 再点击标识符；只存在于 jar 包且工作区没有源码的类无法解析。
+
+**为什么忽略后文件还在变更列表？**
+
+它可能已经被跟踪。使用“同时停止跟踪”，并把生成的删除记录和忽略配置一起提交。
+
+**为什么内容搜索比较慢？**
+
+Git 仓库使用 `git grep`，通常很快；SVN 仓库需要本地扫描文本文件，文件很多时会慢一些。
+
+**为什么推送失败？**
+
+检查远程地址、网络、SSH/HTTPS 凭据和分支 upstream。插件不会保存凭据，也不会在后台自动推送。
+
+**AI 会什么时候调用？**
+
+只有点击 **AI 帮我解决** 时才会请求模型，并把冲突文件内容发送给 DSH 当前模型。
+
+## 环境要求
+
+- Git：Git 仓库需要，且 `git` 在 `PATH` 中。
+- SVN：SVN 仓库需要，且 `svn` 在 `PATH` 中；缺少 SVN 时 Git 仓库仍可使用。
+- 提交和推送使用本机已有的 Git/SVN 身份与凭据，插件不会询问或保存密码。
+- 插件只操作 DSH 已登记工作区内的仓库，拒绝越界路径。
+
+## 开发
 
 ```bash
-npm test
+npm install
 npm run check
 ```
 
-The package is plain ESM; there is no bundler. `client.js` is a DSH client
-module that registers a sidebar entry and a keyed main panel.
+包是普通 ESM，没有打包器；`client.js` 注册侧栏入口和主面板。
 
-## Release notes
+## 版本记录
 
+- [1.3.1](docs/releases/1.3.1.md)
 - [1.3.0](docs/releases/1.3.0.md)
 - [1.2.0](docs/releases/1.2.0.md)
 - [1.1.0](docs/releases/1.1.0.md)

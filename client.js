@@ -665,6 +665,7 @@ window.__ModuleLoader__.load({
       })
 
       const canPush = repo?.kind === 'git' && ((repo?.ahead || 0) > 0 || (!repo?.upstream && repo?.hasCommits))
+      const scanWarnings = (scan?.warnings || []).filter(warning => !String(warning).includes('最大扫描深度'))
 
       return h('div', { className: 'cc-root' },
         h('div', { className: 'cc-app' },
@@ -722,9 +723,9 @@ window.__ModuleLoader__.load({
             h(Icon, { name: 'alert', size: 16 }),
             h('span', null, error),
             h('button', { type: 'button', onClick: () => setError(''), 'aria-label': '关闭' }, h(Icon, { name: 'close', size: 14 }))) : null,
-          scan?.warnings?.length ? h('div', { className: 'cc-banner cc-banner-warn' },
+          scanWarnings.length ? h('div', { className: 'cc-banner cc-banner-warn' },
             h(Icon, { name: 'alert', size: 16 }),
-            h('span', null, scan.warnings.slice(0, 3).join(' '))) : null,
+            h('span', null, scanWarnings.slice(0, 3).join(' '))) : null,
 
           h('div', { className: 'cc-layout' + (view === 'search' ? ' cc-layout--search' : '') },
             view === 'search' ? null : h('aside', { className: 'cc-repos', 'aria-label': '仓库列表' },

@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="560" viewBox="0 0 1000 560" role="img" aria-label="文件搜索、打开文件和 Ctrl 点击跳转定义示意图">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+    <style>
+      .title { font: 700 24px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #0f172a; }
+      .sub { font: 13px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #64748b; }
+      .h { font: 700 14px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #0f172a; }
+      .t { font: 12px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #475569; }
+      .small { font: 10.5px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #64748b; }
+      .mono { font: 11px Consolas, "Cascadia Code", monospace; fill: #334155; }
+      .code { font: 10.5px Consolas, "Cascadia Code", monospace; fill: #1e293b; }
+      .blue { fill: #2563eb; }
+      .teal { fill: #0f766e; }
+    </style>
+  </defs>
+  <rect width="1000" height="560" fill="#f8fafc"/>
+  <text x="34" y="44" class="title">文件搜索 → 打开文件 → Ctrl+点击跳转定义</text>
+  <text x="34" y="68" class="sub">搜索页是默认首页；文件名优先，然后内容。查看器里按住 Ctrl 点击标识符。</text>
+
+  <g filter="url(#shadow)">
+    <rect x="30" y="92" width="292" height="430" rx="14" fill="#ffffff" stroke="#dbe3ec"/>
+    <rect x="356" y="92" width="286" height="430" rx="14" fill="#ffffff" stroke="#dbe3ec"/>
+    <rect x="672" y="92" width="298" height="430" rx="14" fill="#ffffff" stroke="#dbe3ec"/>
+  </g>
+
+  <text x="50" y="122" class="h">1. 选择范围并搜索</text>
+  <rect x="50" y="138" width="252" height="36" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="64" y="161" class="t">hnshProject</text>
+  <path d="M278 151 l6 6 l6 -6" fill="none" stroke="#64748b" stroke-width="1.6" stroke-linecap="round"/>
+  <rect x="50" y="180" width="252" height="92" rx="9" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="64" y="200" class="small">搜索工作区…</text>
+  <rect x="60" y="208" width="232" height="1" fill="#e2e8f0"/>
+  <rect x="60" y="214" width="232" height="24" rx="5" fill="#eff6ff"/>
+  <text x="70" y="231" class="t">hnshProject</text>
+  <text x="70" y="250" class="small">D:\Epoint\gitProject\hnshProject</text>
+
+  <rect x="50" y="292" width="252" height="44" rx="10" fill="#ffffff" stroke="#2563eb" stroke-width="1.4"/>
+  <text x="64" y="319" class="t">YiChangProductIndex…</text>
+  <rect x="208" y="300" width="82" height="28" rx="7" fill="#f1f5f9"/>
+  <text x="222" y="319" class="small">文件名</text>
+
+  <rect x="50" y="350" width="252" height="34" rx="7" fill="#f8fafc" stroke="#dbe3ec"/>
+  <text x="64" y="372" class="small">全部仓库（32）</text>
+  <path d="M278 364 l5 5 l5 -5" fill="none" stroke="#64748b" stroke-width="1.5"/>
+  <text x="50" y="412" class="small">范围支持搜索：仓库名 / 路径 / GIT、SVN</text>
+  <text x="50" y="438" class="small">搜索模式：文件名  |  内容</text>
+
+  <text x="376" y="122" class="h" fill="#2563eb">2. 选择结果</text>
+  <text x="376" y="145" class="small">找到 6 个匹配 · 32 个仓库 · 3507 ms</text>
+  <rect x="376" y="158" width="246" height="52" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="388" y="178" class="t">YiChangProductIndexSearchUtil.java</text>
+  <text x="388" y="196" class="small">ztb-ecmall · …/insearch · 第 20 行</text>
+  <rect x="376" y="220" width="246" height="46" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="388" y="240" class="t">YiChangESServerConfig.java</text>
+  <text x="388" y="257" class="small">ztb-ecmall-service · config</text>
+  <rect x="376" y="276" width="246" height="46" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="388" y="296" class="t">application-sh.yml</text>
+  <text x="388" y="313" class="small">ztb-ecmall · resources</text>
+  <text x="376" y="352" class="small">点击任意结果打开带行号的查看器</text>
+  <rect x="376" y="372" width="246" height="62" rx="8" fill="#f8fafc" stroke="#dbe3ec"/>
+  <text x="388" y="393" class="small">内容搜索会高亮关键词</text>
+  <text x="388" y="411" class="small">点击行号所在行可定位</text>
+
+  <text x="692" y="122" class="h" fill="#0f766e">3. 查看并跳转</text>
+  <rect x="692" y="138" width="258" height="268" rx="9" fill="#0b1220" stroke="#1e293b"/>
+  <text x="704" y="158" class="code" fill="#93c5fd">YiChangProductIndexSearchUtil.java</text>
+  <text x="704" y="176" class="code" fill="#94a3b8">ztb-ecmall-action · insearch</text>
+  <rect x="692" y="188" width="258" height="1" fill="#334155"/>
+  <text x="704" y="208" class="code" fill="#cbd5e1">57  return ret.toString();</text>
+  <text x="704" y="226" class="code" fill="#cbd5e1">58  }</text>
+  <text x="704" y="244" class="code" fill="#cbd5e1">59  IntelligentSearchRestNewSdk sdk =</text>
+  <rect x="700" y="252" width="242" height="22" rx="3" fill="#1d4ed8" fill-opacity="0.35"/>
+  <text x="704" y="268" class="code" fill="#bfdbfe">60  YiChangESServerConfig.getInstance()</text>
+  <text x="704" y="286" class="code" fill="#cbd5e1">61  boolean nowd = false;</text>
+  <text x="704" y="304" class="code" fill="#cbd5e1">62  if (StringUtil.isBlank(…))</text>
+  <text x="704" y="322" class="code" fill="#cbd5e1">63  collectionName = …INDEX_NO;</text>
+  <text x="704" y="344" class="code" fill="#94a3b8">Ctrl+点击标识符</text>
+  <path d="M820 360 C860 390 860 414 820 434" fill="none" stroke="#14b8a6" stroke-width="2" marker-end="url(#arrow)"/>
+  <rect x="692" y="444" width="258" height="62" rx="9" fill="#ecfdf5" stroke="#99f6e4"/>
+  <text x="704" y="466" class="h" fill="#0f766e">YiChangESServerConfig.java:6</text>
+  <text x="704" y="486" class="small">public class YiChangESServerConfig</text>
+  <text x="704" y="500" class="small">自动跳到类的定义处</text>
+
+  <path d="M322 312 L350 312" fill="none" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M642 312 L666 312" fill="none" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+</svg>
