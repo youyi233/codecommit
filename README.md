@@ -19,13 +19,7 @@ working copy in a workspace.
 
 ## Install
 
-From a local checkout:
-
-```bash
-dsh plugin install /absolute/path/to/codecommit
-```
-
-Or install the bundle from **Plugins > Add plugin** and choose the package
+Install the bundle from **Plugins > Add plugin** and choose the package
 directory. The plugin is a normal DSH bundle; no build step is required.
 
 After installation, open **Plugins**, enable **Code commit**, then click the
@@ -70,5 +64,6 @@ module that registers a sidebar entry and a keyed main panel.
 
 ## Release notes
 
+- [1.0.2](docs/releases/1.0.2.md)
 - [1.0.1](docs/releases/1.0.1.md)
 - [1.0.0](docs/releases/1.0.0.md)
