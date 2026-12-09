@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Code commit",
-    "description": "A search-first code workbench for every Git and SVN working copy in a DSH workspace. Search file names, then search file contents across all repositories; open any result in a line-aware viewer. The changes view shows what is modified, staged, committed, or still needs a push, commits the files you select, and writes .gitignore or svn:ignore rules so build output and other junk never reach a commit. Conflicts open in a side-by-side resolver with per-block choices and an optional AI suggestion. Open it from the Git-branch icon in the left sidebar; all operations run locally with the Git or SVN client already installed on the host."
+    "description": "A search-first code workbench for every Git and SVN working copy in a DSH workspace. Search file names, then search file contents across all repositories; open any result in a line-aware viewer. In the viewer, Ctrl+click an identifier to jump to its class, method, or field definition, searching the current repository first and other workspace repositories as fallback. The changes view shows what is modified, staged, committed, or still needs a push, commits the files you select, and writes .gitignore or svn:ignore rules so build output and other junk never reach a commit. Conflicts open in a side-by-side resolver with per-block choices and an optional AI suggestion. Open it from the Git-branch icon in the left sidebar; all operations run locally with the Git or SVN client already installed on the host."
   }
 }

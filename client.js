@@ -938,20 +938,29 @@ window.__ModuleLoader__.load({
         viewer ? h(FileViewer, {
           state: viewer,
           onClose: () => setViewer(null),
+          onJump: target => setViewer({
+            repo: target.repo,
+            path: target.path,
+            name: target.name,
+            line: target.line || 1,
+            query: target.word || '',
+          }),
         }) : null)
     }
 
-    function FileViewer({ state, onClose }) {
+    function FileViewer({ state, onClose, onJump }) {
       const [data, setData] = useState(null)
       const [loading, setLoading] = useState(true)
       const [error, setError] = useState('')
       const [copied, setCopied] = useState(false)
+      const [lookup, setLookup] = useState(null)
       const highlightRef = useRef(null)
 
       useEffect(() => {
         let active = true
         setLoading(true)
         setError('')
+        setLookup(null)
         api('/file', { repo: state.repo, path: state.path })
           .then(result => { if (active) setData(result) })
           .catch(fileError => { if (active) setError(fileError.message) })
@@ -963,7 +972,7 @@ window.__ModuleLoader__.load({
         if (!data) return
         const timer = setTimeout(() => highlightRef.current?.scrollIntoView({ block: 'center' }), 60)
         return () => clearTimeout(timer)
-      }, [data])
+      }, [data, state.line])
 
       async function copyPath() {
         try {
@@ -975,16 +984,112 @@ window.__ModuleLoader__.load({
         }
       }
 
+      function wordAtPoint(event, text) {
+        const element = event.currentTarget
+        let offset = null
+        try {
+          const doc = element.ownerDocument
+          let range = doc.caretRangeFromPoint?.(event.clientX, event.clientY)
+          if (!range && doc.caretPositionFromPoint) {
+            const point = doc.caretPositionFromPoint(event.clientX, event.clientY)
+            if (point) {
+              range = doc.createRange()
+              range.setStart(point.offsetNode, point.offset)
+            }
+          }
+          if (range) {
+            const full = doc.createRange()
+            full.selectNodeContents(element)
+            full.setEnd(range.startContainer, range.startOffset)
+            offset = full.toString().length
+          }
+        } catch {
+          offset = null
+        }
+        if (offset === null) return ''
+        const identifier = /[A-Za-z_$][A-Za-z0-9_$]*/g
+        let match
+        while ((match = identifier.exec(text))) {
+          const end = match.index + match[0].length
+          if (offset >= match.index && offset <= end) return match[0]
+        }
+        return ''
+      }
+
+      async function lookupDefinition(word, lineNumber) {
+        setLookup({ loading: true, word, results: [], error: '', scope: 'repo' })
+        try {
+          const result = await api('/definition', {
+            repo: state.repo,
+            path: state.path,
+            line: lineNumber,
+            word,
+          })
+          const top = result.definitions[0]
+          const sameKind = top ? result.definitions.filter(item => item.kind === top.kind) : []
+          const direct = result.definitions.length === 1
+            || (top && (top.kind === 'class' || top.kind === 'field') && sameKind.length === 1)
+          if (direct) {
+            onJump(result.definitions[0])
+            setLookup(null)
+            return
+          }
+          setLookup({
+            loading: false,
+            word,
+            results: result.definitions,
+            scope: result.scope,
+            error: '',
+          })
+        } catch (lookupError) {
+          setLookup({
+            loading: false,
+            word,
+            results: [],
+            scope: 'repo',
+            error: lookupError.message,
+          })
+        }
+      }
+
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '文件预览' },
         h('div', { className: 'cc-overlay-card cc-viewer-card' },
           h('div', { className: 'cc-overlay-head' },
             h('div', { className: 'cc-viewer-title' },
               h('strong', null, state.name || state.path),
-              h('p', null, `${shortPath(state.repo)} · ${state.path}`)),
+              h('p', null, `${shortPath(state.repo)} · ${state.path} · Ctrl+点击标识符跳转定义`)),
             h('div', { className: 'cc-viewer-actions' },
               h(Button, { size: 'sm', onClick: copyPath }, copied ? '已复制' : '复制路径'),
               h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭文件预览' },
                 h(Icon, { name: 'close', size: 17 })))),
+          lookup ? h('div', { className: 'cc-definition-panel' },
+            h('div', { className: 'cc-definition-head' },
+              h('span', null, lookup.loading ? `正在查找 ${lookup.word} 的定义…` : `${lookup.word} 的定义`),
+              lookup.loading ? h(Spinner) : null,
+              lookup.results.length > 1
+                ? h('span', { className: 'cc-muted' }, `${lookup.results.length} 处 · ${lookup.scope === 'workspace' ? '工作区' : '当前仓库'}`)
+                : null,
+              h('button', { type: 'button', className: 'cc-icon-btn', onClick: () => setLookup(null), 'aria-label': '关闭定义结果' },
+                h(Icon, { name: 'close', size: 14 }))),
+            lookup.error ? h('div', { className: 'cc-definition-empty' }, lookup.error) : null,
+            !lookup.loading && !lookup.error && lookup.results.length === 0
+              ? h('div', { className: 'cc-definition-empty' }, `没有找到「${lookup.word}」的定义。可以在文件搜索中按内容查找使用位置。`)
+              : null,
+            lookup.results.length > 1 ? h('div', { className: 'cc-definition-list' },
+              lookup.results.map(definition => h('button', {
+                type: 'button',
+                key: `${definition.repo}:${definition.path}:${definition.line}:${definition.kind}`,
+                className: 'cc-definition-item',
+                onClick: () => {
+                  setLookup(null)
+                  onJump(definition)
+                },
+              },
+              h('span', { className: 'cc-definition-kind' }, definition.kind),
+              h('span', { className: 'cc-definition-main' },
+                h('strong', null, `${definition.name}:${definition.line}`),
+                h('span', null, definition.preview)),
+              h('span', { className: 'cc-definition-repo' }, definition.repoName)))) : null) : null,
           loading ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取文件…' }))
             : error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: '14px' } },
               h(Icon, { name: 'alert', size: 16 }), h('span', null, error))
@@ -1000,8 +1105,19 @@ window.__ModuleLoader__.load({
                         className: 'cc-viewer-line' + (target ? ' is-target' : ''),
                       },
                       h('span', { className: 'cc-viewer-no' }, number),
-                      h('span', { className: 'cc-viewer-text' },
-                        target ? MarkText({ text: line, query: state.query }) : (line || ' ')))
+                      h('span', {
+                        className: 'cc-viewer-text',
+                        title: 'Ctrl+点击标识符跳转定义',
+                        onClick: event => {
+                          if (!(event.ctrlKey || event.metaKey)) return
+                          const word = wordAtPoint(event, line)
+                          if (!word) return
+                          event.preventDefault()
+                          event.stopPropagation()
+                          void lookupDefinition(word, number)
+                        },
+                      },
+                      target ? MarkText({ text: line, query: state.query }) : (line || ' ')))
                     })),
           data && data.lineCount > data.lines.length
             ? h('div', { className: 'cc-viewer-more' }, `仅显示前 ${data.lines.length} 行，共 ${data.lineCount} 行`)
@@ -1645,7 +1761,19 @@ window.__ModuleLoader__.load({
       .cc-viewer-line { display: flex; min-width: max-content; padding-right: 16px; }
       .cc-viewer-line.is-target { background: var(--cc-accent-soft); }
       .cc-viewer-no { width: 50px; flex: none; text-align: right; padding-right: 12px; color: var(--cc-muted); opacity: .65; user-select: none; font-size: 10px; }
-      .cc-viewer-text { white-space: pre; }
+      .cc-viewer-text { white-space: pre; cursor: text; }
+      .cc-definition-panel { flex: none; max-height: 230px; overflow: auto; border-bottom: 1px solid var(--cc-line); background: var(--cc-sunken); }
+      .cc-definition-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 11.5px; color: var(--cc-faint); position: sticky; top: 0; background: var(--cc-sunken); z-index: 1; }
+      .cc-definition-head > span:first-child { font-weight: 650; color: var(--cc-ink); flex: 1; }
+      .cc-definition-list { display: flex; flex-direction: column; }
+      .cc-definition-item { width: 100%; border: 0; border-top: 1px solid var(--cc-line); background: transparent; color: var(--cc-ink); display: grid; grid-template-columns: 54px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 7px 12px; text-align: left; cursor: pointer; }
+      .cc-definition-item:hover { background: color-mix(in srgb, var(--cc-accent) 6%, transparent); }
+      .cc-definition-kind { font-size: 9px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--cc-accent); background: var(--cc-accent-soft); border-radius: 4px; padding: 2px 4px; text-align: center; }
+      .cc-definition-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+      .cc-definition-main strong { font-size: 11.5px; }
+      .cc-definition-main span { color: var(--cc-muted); font: 10.5px/1.4 Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-definition-repo { color: var(--cc-muted); font-size: 10px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-definition-empty { padding: 8px 12px 12px; color: var(--cc-muted); font-size: 11.5px; }
       .cc-viewer-more { padding: 7px 14px; border-top: 1px solid var(--cc-line); color: var(--cc-muted); font-size: 10.5px; flex: none; }
       .cc-ignore-card { width: min(580px, 94%); }
       .cc-ignore-body { padding: 14px 15px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }

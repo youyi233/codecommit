@@ -10,6 +10,9 @@ every Git and SVN working copy in a workspace.
 - Opens on a file search home: search file names first, then switch to content
   search across all repositories. Click a result to open it in a line-aware
   viewer.
+- In the viewer, Ctrl+click an identifier to jump to its class, method, or
+  field definition. The current repository is searched first, then the rest
+  of the workspace.
 - Shows changed, staged, untracked, deleted, and conflicted files, plus the
   branch, upstream, and ahead/behind counters.
 - Ignores junk files with a click: Git writes `.gitignore` rules, SVN writes
@@ -55,8 +58,9 @@ Git-branch icon in the left sidebar.
 ## Agent tool
 
 The Host registers a `codecommit` tool with actions `scan`, `status`, `diff`,
-`commit`, `push`, `conflicts`, `resolve`, `search`, `readfile`, and `ignore`.
-It uses the same service as the panel, so chat and UI produce the same results.
+`commit`, `push`, `conflicts`, `resolve`, `search`, `readfile`, `definition`,
+and `ignore`. It uses the same service as the panel, so chat and UI produce the
+same results.
 
 ## Development
 
@@ -70,6 +74,7 @@ module that registers a sidebar entry and a keyed main panel.
 
 ## Release notes
 
+- [1.2.0](docs/releases/1.2.0.md)
 - [1.1.0](docs/releases/1.1.0.md)
 - [1.0.2](docs/releases/1.0.2.md)
 - [1.0.1](docs/releases/1.0.1.md)

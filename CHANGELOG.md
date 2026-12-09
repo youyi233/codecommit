@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-09
+
+### Added
+
+- Ctrl+left-click (Cmd+click on macOS) on an identifier in the file viewer
+  jumps to its definition. Class, interface, enum, struct, function, method,
+  field, constant, variable, and `#define` declarations are recognized.
+- Definition lookup searches the current repository first, then falls back to
+  every other repository in the workspace, which covers cross-module Java
+  classes and shared utilities. If a declaration is not present, a matching
+  source file name is offered as a fallback.
+- A single unambiguous class/field/method definition jumps immediately;
+  ambiguous results open a compact candidate list with file, line, kind, and
+  source preview.
+- The `codecommit` agent tool gains a `definition` action with `repoDir`,
+  `file`, `line`, and `word` parameters.
+
 ## [1.1.0] - 2026-12-09
 
 ### Added

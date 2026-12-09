@@ -51,8 +51,8 @@ function installTools(ctx, service) {
   const properties = {
     action: {
       type: 'string',
-      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve', 'search', 'readfile', 'ignore'],
-      description: 'scan: 扫描工作区；status: 仓库状态；diff: 文件差异；commit: 提交；push: 推送；conflicts: 冲突列表；conflict: 读取冲突详情；resolve: 应用解决结果；search: 搜索文件名或内容；readfile: 读取文件预览；ignore: 写入忽略规则。',
+      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve', 'search', 'readfile', 'definition', 'ignore'],
+      description: 'scan: 扫描工作区；status: 仓库状态；diff: 文件差异；commit: 提交；push: 推送；conflicts: 冲突列表；conflict: 读取冲突详情；resolve: 应用解决结果；search: 搜索文件名或内容；readfile: 读取文件预览；definition: 查找代码标识符的定义；ignore: 写入忽略规则。',
     },
     workspaceDir: { type: 'string', description: '工作区绝对目录，省略时使用当前会话工作目录。' },
     repoDir: { type: 'string', description: 'Git 或 SVN 工作副本绝对目录。' },
@@ -72,6 +72,8 @@ function installTools(ctx, service) {
     mode: { type: 'string', enum: ['name', 'content'], description: '按文件名或文件内容搜索。' },
     scope: { type: 'string', enum: ['file', 'dir'], description: '忽略单个文件，或忽略它所在的目录。' },
     untrack: { type: 'boolean', description: '忽略已跟踪文件时，是否同时停止跟踪并保留本地文件。' },
+    line: { type: 'integer', description: '当前代码行的行号。' },
+    word: { type: 'string', description: '要跳转定义的标识符。' },
   }
 
   ctx.effect(() => ctx.tools.register({
@@ -129,6 +131,13 @@ function installTools(ctx, service) {
           }, exec.signal)
         case 'readfile':
           return service.readFile({ repo: args.repoDir, path: args.file })
+        case 'definition':
+          return service.findDefinition({
+            repo: args.repoDir,
+            path: args.file,
+            line: args.line,
+            word: args.word,
+          })
         case 'ignore':
           return service.ignore({
             repo: args.repoDir,
@@ -259,6 +268,16 @@ export function apply(ctx, config = {}) {
   route('/file', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.readFile({ repo: body.repo, path: body.path }))
+  })
+
+  route('/definition', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.findDefinition({
+      repo: body.repo,
+      path: body.path,
+      line: body.line,
+      word: body.word,
+    }))
   })
 
   route('/ignore', 'POST', async request => {
