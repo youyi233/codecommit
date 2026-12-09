@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-09
+
+### Fixed
+
+- Git merge commits now commit the whole index when Git refuses a
+  pathspec-limited commit during a merge, cherry-pick, or revert. The UI says
+  when the whole staged result was included.
+- The push button is available when a repository has local commits but no
+  upstream yet, so the first push can set the upstream from the panel.
+- A very large selection is committed through Git's pathspec file instead of
+  the Windows command line.
+- Unresolved conflict files are rejected by the Host service even if an agent
+  asks to commit them, and symlinked conflict files are never read or written.
+
+### Changed
+
+- Large repositories render the file list progressively with a filename
+  filter, and small repositories select all committable files by default while
+  large ones start unselected.
+- Duplicate scan warnings are collapsed.
+
 ## [1.0.0] - 2026-12-09
 
 ### Added

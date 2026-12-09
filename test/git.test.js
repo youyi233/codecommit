@@ -116,3 +116,22 @@ test('pushes a branch to a local bare remote and creates upstream', async () => 
     await rm(remote, { recursive: true, force: true })
   }
 })
+
+test('commits a large selection through the pathspec file', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-many-'))
+  try {
+    await makeRepo(root)
+    const paths = []
+    for (let index = 0; index < 120; index += 1) {
+      const path = `bulk/file-${String(index).padStart(3, '0')}.txt`
+      await mkdir(join(root, 'bulk'), { recursive: true })
+      await writeFile(join(root, path), `content ${index}\n`, 'utf8')
+      paths.push(path)
+    }
+    await gitCommit(root, paths, 'add bulk files')
+    const status = await gitStatus(root)
+    assert.equal(status.files.some(file => file.path.startsWith('bulk/')), false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

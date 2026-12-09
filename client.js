@@ -255,7 +255,8 @@ window.__ModuleLoader__.load({
         }
         if (selectionRepo.current !== repo.path) {
           selectionRepo.current = repo.path
-          setSelectedPaths(new Set(files.filter(file => !file.conflicted).map(file => file.path)))
+          const candidates = files.filter(file => !file.conflicted)
+          setSelectedPaths(new Set(candidates.length <= 30 ? candidates.map(file => file.path) : []))
           setTab(files.some(file => file.conflicted) ? 'conflicts' : 'changes')
           setMessage('')
           setConflictState(null)
@@ -505,7 +506,7 @@ window.__ModuleLoader__.load({
         return true
       })
 
-      const canPush = repo?.kind === 'git' && (repo?.ahead || 0) > 0
+      const canPush = repo?.kind === 'git' && ((repo?.ahead || 0) > 0 || (!repo?.upstream && repo?.hasCommits))
 
       return h('div', { className: 'cc-root' },
         h('div', { className: 'cc-app' },
@@ -579,6 +580,9 @@ window.__ModuleLoader__.load({
                   h('span', { className: 'cc-repo-meta' },
                     h(Icon, { name: item.kind === 'git' ? 'branch' : 'svn', size: 12 }),
                     h('span', { className: 'cc-ellipsis' }, item.branch || (item.ok ? '未识别分支' : '不可用')),
+                    item.kind === 'git' && ((item.ahead || 0) > 0 || (!item.upstream && item.hasCommits))
+                      ? h('span', { className: 'cc-repo-push', title: '还有提交没有推送到远程' }, item.ahead > 0 ? `↑${item.ahead}` : '未推送')
+                      : null,
                     (item.counts?.changed || 0) > 0 ? h('span', { className: 'cc-repo-count' }, item.counts.changed) : null),
                   !item.ok ? h('span', { className: 'cc-repo-error' }, item.error) : null)))),
 
@@ -680,6 +684,15 @@ window.__ModuleLoader__.load({
       repo, files, filter, setFilter, selectedPaths, selectedCount, allCommittable, message, setMessage,
       busy, canPush, onToggle, onToggleAll, onDiff, onCommit, onCommitPush, onPush,
     }) {
+      const [query, setQuery] = useState('')
+      const [visible, setVisible] = useState(240)
+      useEffect(() => setVisible(240), [filter, query])
+      const sorted = useMemo(() => [...files].sort((left, right) => {
+        if (left.conflicted !== right.conflicted) return left.conflicted ? -1 : 1
+        return left.path.localeCompare(right.path)
+      }), [files])
+      const matched = sorted.filter(file => !query.trim() || file.path.toLowerCase().includes(query.trim().toLowerCase()))
+      const visibleFiles = matched.slice(0, visible)
       return h('div', { className: 'cc-pane' },
         h('div', { className: 'cc-pane-toolbar' },
           h('div', { className: 'cc-filters' },
@@ -691,11 +704,21 @@ window.__ModuleLoader__.load({
                 onClick: () => setFilter(key),
               }, label))),
           h('div', { className: 'cc-toolbar-right' },
+            h('label', { className: 'cc-file-search' },
+              h(Icon, { name: 'search', size: 13 }),
+              h('input', {
+                value: query,
+                onChange: event => setQuery(event.target.value),
+                placeholder: '筛选文件',
+                'aria-label': '筛选文件',
+              })),
             h(Button, { size: 'sm', onClick: onToggleAll, disabled: allCommittable === 0 }, selectedCount === allCommittable ? '取消全选' : `全选 ${allCommittable}`))),
-        files.length === 0
+        sorted.length === 0
           ? h(Empty, { icon: 'check', title: repo.clean ? '工作区是干净的' : '这个筛选下没有文件', children: repo.clean ? '没有未提交的修改。' : '切换筛选条件看看。' })
+          : matched.length === 0
+            ? h(Empty, { icon: 'search', title: '没有匹配的文件', children: '换一个文件名片段试试。' })
           : h('div', { className: 'cc-files', role: 'list' },
-            files.map(file => h('div', {
+            visibleFiles.map(file => h('div', {
               key: file.path,
               className: 'cc-file-row' + (selectedPaths.has(file.path) ? ' is-selected' : '') + (file.conflicted ? ' is-conflict' : ''),
               role: 'listitem',
@@ -729,7 +752,14 @@ window.__ModuleLoader__.load({
               title: '查看差异',
               'aria-label': `查看 ${file.path} 的差异`,
               onClick: () => onDiff(file),
-            }, h(Icon, { name: 'diff', size: 15 }))))),
+            }, h(Icon, { name: 'diff', size: 15 })))),
+            matched.length > visibleFiles.length ? h('div', { className: 'cc-list-more' },
+              h(Button, {
+                size: 'sm',
+                onClick: () => setVisible(current => current + 240),
+              }, `再显示 240 个（还有 ${matched.length - visibleFiles.length} 个）`)) : null,
+            matched.length !== files.length
+              ? h('div', { className: 'cc-list-note' }, `筛选后 ${matched.length} 个，共 ${files.length} 个`) : null),
         h('div', { className: 'cc-commit-box' },
           h('textarea', {
             className: 'cc-message',
@@ -746,7 +776,9 @@ window.__ModuleLoader__.load({
                 icon: 'push',
                 onClick: onPush,
                 disabled: !canPush || Boolean(busy),
-                title: canPush ? `推送到远程（${repo.ahead} 个提交）` : '没有待推送的提交',
+                title: canPush
+                  ? (repo.ahead > 0 ? `推送到远程（${repo.ahead} 个提交）` : '首次推送并设置上游')
+                  : '没有待推送的提交',
               }, busy === 'push' ? '推送中…' : '推送'),
               h(Button, {
                 icon: 'commit',
@@ -1049,6 +1081,7 @@ window.__ModuleLoader__.load({
       .cc-repo-meta { display: flex; align-items: center; gap: 5px; color: var(--cc-muted); font-size: 11px; min-width: 0; }
       .cc-repo-meta > span.cc-ellipsis { flex: 1; }
       .cc-repo-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; background: var(--cc-warn-soft); color: var(--cc-warn); font-size: 10.5px; font-weight: 700; }
+      .cc-repo-push { flex: none; color: var(--cc-info); font-size: 10px; font-weight: 650; background: var(--cc-info-soft); border-radius: 4px; padding: 1px 5px; }
       .cc-repo-error { color: var(--cc-danger); font-size: 10.5px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
       .cc-main { min-width: 0; min-height: 0; overflow: auto; background: var(--cc-surface); }
       .cc-repo-view { display: flex; flex-direction: column; min-height: 100%; }
@@ -1067,10 +1100,16 @@ window.__ModuleLoader__.load({
       .cc-tab-count-danger { background: var(--cc-danger-soft); color: var(--cc-danger); }
       .cc-pane { padding: 14px 20px 22px; }
       .cc-pane-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 9px; }
+      .cc-toolbar-right { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
       .cc-filters { display: flex; gap: 4px; flex-wrap: wrap; }
       .cc-filter { border: 1px solid transparent; background: transparent; color: var(--cc-muted); padding: 4px 8px; border-radius: 6px; cursor: pointer; font-size: 11.5px; }
       .cc-filter:hover { color: var(--cc-ink); background: color-mix(in srgb, var(--cc-ink) 5%, transparent); }
       .cc-filter.is-active { color: var(--cc-ink); background: var(--cc-raised); border-color: var(--cc-line); font-weight: 600; }
+      .cc-file-search { display: flex; align-items: center; gap: 5px; height: 27px; padding: 0 7px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); color: var(--cc-muted); }
+      .cc-file-search input { width: 118px; border: 0; outline: none; background: transparent; color: var(--cc-ink); font-size: 11.5px; }
+      .cc-file-search input::placeholder { color: var(--cc-muted); }
+      .cc-list-more { display: flex; justify-content: center; padding: 9px; border-top: 1px solid var(--cc-line); background: var(--cc-raised); }
+      .cc-list-note { padding: 6px 2px 0; color: var(--cc-muted); font-size: 10.5px; text-align: right; }
       .cc-files { border: 1px solid var(--cc-line); border-radius: 10px; overflow: hidden; background: var(--cc-raised); }
       .cc-file-row { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 5px 8px 5px 10px; border-bottom: 1px solid var(--cc-line); }
       .cc-file-row:last-child { border-bottom: 0; }

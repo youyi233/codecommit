@@ -70,4 +70,5 @@ module that registers a sidebar entry and a keyed main panel.
 
 ## Release notes
 
+- [1.0.1](docs/releases/1.0.1.md)
 - [1.0.0](docs/releases/1.0.0.md)
