@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-09
+
+### Added
+
+- **Auto-detect Maven configuration** in the Settings view: scan the workspace
+  for `settings.xml` / `maven-settings.xml` and Maven Wrapper scripts, parse
+  the local repository, mirror URL, repository id, and `mirrorOf`, and apply a
+  candidate to the current workspace override.
+- **提交记录** tab for Git and SVN: recent commits with author, date, hash,
+  subject, changed files, and patch. Git history uses `git log`, SVN uses
+  `svn log --xml`.
+- **分支代码优选**: compare the current branch with another local/remote
+  branch, list commits unique to the target branch, select some or all, and
+  cherry-pick them onto the current branch. Conflicts route to the existing
+  conflict resolver.
+- Agent tool actions `history`, `commitdetail`, `compare`, `cherrypick`, and
+  `detectmaven`.
+
 ## [1.5.0] - 2026-12-09
 
 ### Added

@@ -31,6 +31,7 @@ window.__ModuleLoader__.load({
       package: 'M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zM12 12l8-4.5M12 12v9M12 12 4 7.5',
       settings: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z',
       cloud: 'M7 18h10a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.2 9 4.5 4.5 0 0 0 7 18z',
+      history: 'M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 2',
     }
 
     function Icon({ name, size = 16, className = '' }) {
@@ -280,6 +281,7 @@ window.__ModuleLoader__.load({
       const [batchFiles, setBatchFiles] = useState({})
       const [batchReport, setBatchReport] = useState(null)
       const [branchState, setBranchState] = useState(null)
+      const [compareState, setCompareState] = useState(null)
       const [mavenState, setMavenState] = useState(null)
       const [view, setView] = useState('search')
       const [tab, setTab] = useState('changes')
@@ -449,12 +451,13 @@ window.__ModuleLoader__.load({
           else if (aiState) setAiState(null)
           else if (batchReport) setBatchReport(null)
           else if (branchState) setBranchState(null)
+          else if (compareState) setCompareState(null)
           else if (mavenState) setMavenState(null)
           else if (diffState) setDiffState(null)
         }
         window.addEventListener('keydown', handler)
         return () => window.removeEventListener('keydown', handler)
-      }, [confirmState, aiState, batchReport, branchState, mavenState, diffState])
+      }, [confirmState, aiState, batchReport, branchState, compareState, mavenState, diffState])
 
       const summary = scan?.summary || { repos: 0, changed: 0, conflicted: 0, unpushed: 0, git: 0, svn: 0 }
       const batchRepos = repos.filter(item => batchRepoPaths.has(item.path))
@@ -747,6 +750,22 @@ window.__ModuleLoader__.load({
 
       function openMaven(repoPath) {
         setMavenState({ repo: repoPath })
+      }
+
+      function openCompare(repoPath) {
+        setCompareState({ repo: repoPath })
+      }
+
+      async function finishCompare(result, repoPath) {
+        setCompareState(null)
+        if (result?.conflicted) {
+          selectRepo(repoPath)
+          setTab('conflicts')
+          showToast('优选时发生冲突，请先解决冲突。', 'error')
+        } else {
+          showToast(`已优选 ${result?.picked?.length || 0} 个提交。`, 'success')
+        }
+        await refreshAfterAction()
       }
 
       function openIgnore(target, repoPath = repo?.path) {
@@ -1102,6 +1121,11 @@ window.__ModuleLoader__.load({
                       icon: 'branch',
                       onClick: () => openBranches(repo.path),
                     }, '分支') : null,
+                    repo.kind === 'git' ? h(Button, {
+                      size: 'sm',
+                      icon: 'sparkle',
+                      onClick: () => openCompare(repo.path),
+                    }, '优选') : null,
                     h(Button, {
                       size: 'sm',
                       icon: 'package',
@@ -1124,7 +1148,14 @@ window.__ModuleLoader__.load({
                     'aria-selected': tab === 'conflicts',
                     className: 'cc-tab' + (tab === 'conflicts' ? ' is-active' : ''),
                     onClick: () => setTab('conflicts'),
-                  }, '解决冲突', h('span', { className: 'cc-tab-count cc-tab-count-danger' }, conflictFiles.length))),
+                  }, '解决冲突', h('span', { className: 'cc-tab-count cc-tab-count-danger' }, conflictFiles.length)),
+                  h('button', {
+                    type: 'button',
+                    role: 'tab',
+                    'aria-selected': tab === 'history',
+                    className: 'cc-tab' + (tab === 'history' ? ' is-active' : ''),
+                    onClick: () => setTab('history'),
+                  }, '提交记录')),
                 tab === 'changes' ? h(ChangesPane, {
                   repo,
                   files: filteredFiles,
@@ -1152,7 +1183,7 @@ window.__ModuleLoader__.load({
                     confirmLabel: '推送',
                     onConfirm: () => { setConfirmState(null); void doPush() },
                   }),
-                }) : h(ConflictsPane, {
+                }) : tab === 'conflicts' ? h(ConflictsPane, {
                   repo,
                   conflictFiles,
                   conflictState,
@@ -1169,7 +1200,7 @@ window.__ModuleLoader__.load({
                     for (const block of conflictState?.data?.blocks || []) next[block.index] = { choice, text: '' }
                     setChoices(next)
                   },
-                })) : null))),
+                }) : h(HistoryPane, { repo })) : null))),
 
           diffState ? h(DiffOverlay, { state: diffState, onClose: () => setDiffState(null) }) : null,
           aiState ? h(AiOverlay, {
@@ -1192,6 +1223,11 @@ window.__ModuleLoader__.load({
             state: branchState,
             onClose: () => setBranchState(null),
             onCheckout: checkoutBranch,
+          }) : null,
+          compareState ? h(CompareDialog, {
+            repo: compareState.repo,
+            onClose: () => setCompareState(null),
+            onDone: finishCompare,
           }) : null,
           mavenState ? h(MavenDialog, {
             repo: mavenState.repo,
@@ -1229,6 +1265,9 @@ window.__ModuleLoader__.load({
       const [loading, setLoading] = useState(true)
       const [saving, setSaving] = useState(false)
       const [error, setError] = useState('')
+      const [detections, setDetections] = useState(null)
+      const [detecting, setDetecting] = useState(false)
+      const [notice, setNotice] = useState('')
 
       useEffect(() => {
         let active = true
@@ -1294,6 +1333,40 @@ window.__ModuleLoader__.load({
         }
       }
 
+      function applyDetection(candidate) {
+        const setter = workspace ? setOverrideField : setGlobalField
+        if (candidate.kind !== 'maven-wrapper') {
+          if (candidate.path) setter('mavenSettings', candidate.path)
+          if (candidate.localRepository) setter('localRepository', candidate.localRepository)
+          if (candidate.remoteRepository) setter('remoteRepository', candidate.remoteRepository)
+          if (candidate.repositoryId) setter('repositoryId', candidate.repositoryId)
+          if (candidate.mirrorAll) setter('mirrorAll', true)
+        }
+        if (candidate.mavenCommand) setter('mavenCommand', candidate.mavenCommand)
+        setNotice(`已识别 ${candidate.relativePath || candidate.path}，请保存配置。`)
+        setDetections(null)
+      }
+
+      async function detect() {
+        if (!workspace) {
+          setNotice('请先选择一个工作区，再自动识别 Maven 配置。')
+          return
+        }
+        setDetecting(true)
+        setNotice('')
+        try {
+          const result = await api('/maven/detect', { workspace })
+          const candidates = result.candidates || []
+          setDetections(candidates)
+          if (candidates.length === 1) applyDetection(candidates[0])
+          else if (candidates.length === 0) setNotice('没有找到 settings.xml 或 Maven Wrapper。')
+        } catch (detectError) {
+          setNotice(detectError.message)
+        } finally {
+          setDetecting(false)
+        }
+      }
+
       if (loading) return h('div', { className: 'cc-center' }, h(Spinner, { label: '读取 Maven 配置…' }))
       if (!data) {
         return h('div', { className: 'cc-config' },
@@ -1329,7 +1402,30 @@ window.__ModuleLoader__.load({
             h('span', { className: 'cc-search-kicker' }, 'Maven 配置'),
             h('h2', null, '构建参数与仓库地址'),
             h('p', { className: 'cc-muted' }, '默认配置对所有工作区生效；当前工作区可以覆盖。空白覆盖项表示继承默认。')),
-          h('span', { className: 'cc-config-path', title: data.configPath }, data.configPath)),
+          h('div', { className: 'cc-config-head-actions' },
+            h(Button, {
+              size: 'sm',
+              icon: 'search',
+              onClick: detect,
+              disabled: detecting || !workspace,
+            }, detecting ? '识别中…' : '自动识别 Maven 配置'),
+            h('span', { className: 'cc-config-path', title: data.configPath }, data.configPath))),
+        notice ? h('div', { className: 'cc-config-detect-note' }, h(Icon, { name: 'sparkle', size: 14 }), h('span', null, notice)) : null,
+        detections && detections.length > 1 ? h('div', { className: 'cc-config-detect' },
+          h('div', { className: 'cc-config-detect-head' },
+            h('strong', null, `找到 ${detections.length} 个可识别配置`),
+            h('button', { type: 'button', className: 'cc-link-button', onClick: () => setDetections(null) }, '关闭')),
+          detections.slice(0, 8).map(candidate => h('button', {
+            type: 'button',
+            key: `${candidate.path}:${candidate.kind || 'settings'}`,
+            className: 'cc-config-detect-row',
+            onClick: () => applyDetection(candidate),
+          },
+          h('span', { className: 'cc-config-detect-path' }, candidate.relativePath || candidate.path),
+          h('span', { className: 'cc-config-detect-meta' },
+            candidate.localRepository || '无本地仓库',
+            candidate.remoteRepository ? ` · ${candidate.remoteRepository}` : '',
+            candidate.kind === 'maven-wrapper' ? ' · Maven Wrapper' : '')))) : null,
         h('section', { className: 'cc-config-card' },
           h('div', { className: 'cc-config-section-head' },
             h('h3', null, '默认配置'),
@@ -1566,6 +1662,256 @@ window.__ModuleLoader__.load({
                 onClick: start,
                 disabled: starting || loading || Boolean(error && !plan),
               }, starting ? '启动中…' : job ? '重新运行' : '开始 install') : null))))
+    }
+
+    function HistoryPane({ repo }) {
+      const [data, setData] = useState(null)
+      const [selected, setSelected] = useState(null)
+      const [detail, setDetail] = useState(null)
+      const [loading, setLoading] = useState(true)
+      const [detailLoading, setDetailLoading] = useState(false)
+      const [error, setError] = useState('')
+      const [query, setQuery] = useState('')
+
+      useEffect(() => {
+        let active = true
+        setLoading(true)
+        setError('')
+        setData(null)
+        setSelected(null)
+        api('/history', { repo: repo.path, limit: 80 })
+          .then(result => {
+            if (!active) return
+            setData(result)
+            setSelected(result.commits?.[0] || null)
+          })
+          .catch(historyError => { if (active) setError(historyError.message) })
+          .finally(() => { if (active) setLoading(false) })
+        return () => { active = false }
+      }, [repo.path])
+
+      useEffect(() => {
+        if (!selected) {
+          setDetail(null)
+          return undefined
+        }
+        let active = true
+        setDetailLoading(true)
+        api('/commit-detail', {
+          repo: repo.path,
+          hash: selected.hash,
+          revision: selected.hash,
+        })
+          .then(result => { if (active) setDetail(result) })
+          .catch(detailError => { if (active) setError(detailError.message) })
+          .finally(() => { if (active) setDetailLoading(false) })
+        return () => { active = false }
+      }, [repo.path, selected?.hash])
+
+      const commits = (data?.commits || []).filter(commit => {
+        const keyword = query.trim().toLowerCase()
+        if (!keyword) return true
+        return `${commit.subject} ${commit.author} ${commit.hash}`.toLowerCase().includes(keyword)
+      })
+      const detailLines = String(detail?.diff || '').split('\n').slice(0, 2500)
+
+      return h('div', { className: 'cc-history' },
+        h('div', { className: 'cc-history-list' },
+          h('div', { className: 'cc-history-list-head' },
+            h('div', null,
+              h('strong', null, '提交记录'),
+              h('span', { className: 'cc-muted' }, data?.branch || '当前分支')),
+            h('span', { className: 'cc-muted' }, `${data?.commits?.length || 0} 条`)),
+          h('label', { className: 'cc-file-search cc-history-search' },
+            h(Icon, { name: 'search', size: 13 }),
+            h('input', {
+              value: query,
+              onChange: event => setQuery(event.target.value),
+              placeholder: '搜索提交说明、作者或哈希',
+              'aria-label': '搜索提交记录',
+            })),
+          loading ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取提交记录…' }))
+            : error ? h('div', { className: 'cc-config-empty' }, error)
+              : commits.length === 0 ? h('div', { className: 'cc-config-empty' }, '没有提交记录。')
+                : h('div', { className: 'cc-commit-list' },
+                  commits.map(commit => h('button', {
+                    type: 'button',
+                    key: commit.hash,
+                    className: 'cc-commit-row' + (selected?.hash === commit.hash ? ' is-active' : ''),
+                    onClick: () => setSelected(commit),
+                  },
+                  h('span', { className: 'cc-commit-subject' }, commit.subject || `r${commit.hash}`),
+                  h('span', { className: 'cc-commit-meta' },
+                    h('span', null, commit.author || '未知作者'),
+                    h('code', null, commit.shortHash || commit.hash),
+                    h('span', null, String(commit.date || '').slice(0, 10)))))),
+        ),
+        h('div', { className: 'cc-history-detail' },
+          !selected ? h(Empty, { icon: 'history', title: '选择一条提交查看详情' })
+            : detailLoading ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取提交详情…' }))
+              : detail ? h(React.Fragment, null,
+                h('div', { className: 'cc-commit-detail-head' },
+                  h('div', null,
+                    h('h3', null, detail.commit.subject || `提交 ${detail.commit.shortHash}`),
+                    h('p', null, `${detail.commit.author || '未知作者'} · ${detail.commit.date || ''}`),
+                    h('div', { className: 'cc-commit-refs' },
+                      h('code', null, detail.commit.shortHash || detail.commit.hash),
+                      ...(detail.commit.refs || []).map(ref => h('span', { key: ref }, ref)))),
+                  h('span', { className: 'cc-muted' }, `${detail.files?.length || 0} 个文件`)),
+                detail.files?.length ? h('div', { className: 'cc-commit-files' },
+                  detail.files.map(file => h('div', { className: 'cc-commit-file', key: `${file.status}:${file.path}` },
+                    h('span', { className: 'cc-commit-file-status' }, file.status),
+                    h('span', null, file.path)))) : null,
+                h('div', { className: 'cc-commit-diff' },
+                  detailLines.map((line, index) => {
+                    const kind = line.startsWith('+++') || line.startsWith('---') ? 'meta'
+                      : line.startsWith('@@') ? 'hunk'
+                        : line.startsWith('+') ? 'add'
+                          : line.startsWith('-') ? 'del' : 'ctx'
+                    return h('div', { className: `cc-diff-line cc-diff-${kind}`, key: index },
+                      h('span', { className: 'cc-diff-text' }, line || ' '))
+                  }))) : null))
+    }
+
+    function CompareDialog({ repo, onClose, onDone }) {
+      const [branches, setBranches] = useState(null)
+      const [target, setTarget] = useState('')
+      const [compare, setCompare] = useState(null)
+      const [selected, setSelected] = useState(() => new Set())
+      const [loading, setLoading] = useState(true)
+      const [comparing, setComparing] = useState(false)
+      const [picking, setPicking] = useState(false)
+      const [error, setError] = useState('')
+
+      useEffect(() => {
+        let active = true
+        api('/branches', { repo })
+          .then(result => {
+            if (!active) return
+            setBranches(result)
+            const current = result.current
+            const first = [...(result.local || []), ...(result.remote || [])]
+              .map(branch => branch.replace(/^origin\//, ''))
+              .find(branch => branch && branch !== current)
+            setTarget(first || '')
+          })
+          .catch(branchError => { if (active) setError(branchError.message) })
+          .finally(() => { if (active) setLoading(false) })
+        return () => { active = false }
+      }, [repo])
+
+      useEffect(() => {
+        if (!target) return undefined
+        let active = true
+        setComparing(true)
+        setError('')
+        api('/branch/compare', { repo, branch: target })
+          .then(result => {
+            if (!active) return
+            setCompare(result)
+            setSelected(new Set((result.commits || []).map(commit => commit.hash)))
+          })
+          .catch(compareError => { if (active) setError(compareError.message) })
+          .finally(() => { if (active) setComparing(false) })
+        return () => { active = false }
+      }, [repo, target])
+
+      const options = branches
+        ? [...new Set([...(branches.local || []), ...(branches.remote || [])]
+          .map(branch => branch.replace(/^origin\//, '')))]
+          .filter(branch => branch && branch !== branches.current)
+          .map(branch => ({ value: branch, label: branch, hint: '切换到该分支的提交进行优选' }))
+        : []
+
+      async function pick() {
+        if (!compare || selected.size === 0) return
+        setPicking(true)
+        setError('')
+        try {
+          const result = await api('/cherry-pick', {
+            repo,
+            commits: compare.commits.filter(commit => selected.has(commit.hash)).map(commit => commit.hash),
+          })
+          await onDone(result, repo)
+        } catch (pickError) {
+          setError(pickError.message)
+        } finally {
+          setPicking(false)
+        }
+      }
+
+      return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '分支代码优选' },
+        h('div', { className: 'cc-overlay-card cc-compare-card' },
+          h('div', { className: 'cc-overlay-head' },
+            h('div', null,
+              h('strong', null, '分支代码优选'),
+              h('p', null, '把目标分支独有的提交 cherry-pick 到当前分支')),
+            h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭优选对话框' },
+              h(Icon, { name: 'close', size: 17 }))),
+          h('div', { className: 'cc-compare-body' },
+            loading ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取分支…' }))
+              : error && !compare ? h('div', { className: 'cc-banner cc-banner-error' },
+                h(Icon, { name: 'alert', size: 16 }), h('span', null, error))
+                : h(React.Fragment, null,
+                  h('div', { className: 'cc-compare-select-row' },
+                    h('span', null, '目标分支'),
+                    h(SearchableSelect, {
+                      className: 'cc-compare-select',
+                      value: target,
+                      options,
+                      onChange: setTarget,
+                      icon: 'branch',
+                      placeholder: '选择目标分支',
+                      ariaLabel: '目标分支',
+                      searchPlaceholder: '搜索分支…',
+                      emptyText: '没有其他分支',
+                    })),
+                  compare ? h(React.Fragment, null,
+                    h('div', { className: 'cc-compare-summary' },
+                      h('span', null, `当前：${compare.current}`),
+                      h('span', null, `目标：${compare.target}`),
+                      h('span', { className: 'cc-compare-count' }, `目标领先 ${compare.behind} · 当前领先 ${compare.ahead}`)),
+                    compare.commits?.length === 0
+                      ? h('div', { className: 'cc-config-empty' }, '目标分支没有当前分支缺少的提交。')
+                      : h('div', { className: 'cc-compare-commits' },
+                        h('div', { className: 'cc-compare-commits-head' },
+                          h('strong', null, `目标分支独有提交（${compare.commits.length}）`),
+                          h('button', {
+                            type: 'button',
+                            className: 'cc-link-button',
+                            onClick: () => setSelected(current => current.size === compare.commits.length
+                              ? new Set()
+                              : new Set(compare.commits.map(commit => commit.hash))),
+                          }, selected.size === compare.commits.length ? '取消全选' : '全选')),
+                        compare.commits.map(commit => h('label', {
+                          key: commit.hash,
+                          className: 'cc-compare-commit' + (selected.has(commit.hash) ? ' is-selected' : ''),
+                        },
+                        h('input', {
+                          type: 'checkbox',
+                          checked: selected.has(commit.hash),
+                          onChange: () => setSelected(current => {
+                            const next = new Set(current)
+                            if (next.has(commit.hash)) next.delete(commit.hash)
+                            else next.add(commit.hash)
+                            return next
+                          }),
+                        }),
+                        h('span', { className: 'cc-compare-commit-main' },
+                          h('strong', null, commit.subject),
+                          h('small', null, `${commit.shortHash} · ${commit.author} · ${String(commit.date || '').slice(0, 10)}`)))))) : null,
+                  error ? h('div', { className: 'cc-banner cc-banner-error' },
+                    h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null)),
+          h('div', { className: 'cc-compare-footer' },
+            h('span', { className: 'cc-muted' }, comparing ? '正在对比…' : '优选会直接在当前分支上创建 cherry-pick 提交。'),
+            h('div', { className: 'cc-inline-actions' },
+              h(Button, { onClick: onClose }, '关闭'),
+              h(Button, {
+                tone: 'primary',
+                icon: 'sparkle',
+                onClick: pick,
+                disabled: picking || comparing || selected.size === 0,
+              }, picking ? '优选中…' : `优选 ${selected.size} 个提交`)))))
     }
 
     function BatchPanel({
@@ -2743,9 +3089,18 @@ window.__ModuleLoader__.load({
       .cc-batch-report-footer { display: flex; justify-content: flex-end; padding: 8px 14px 14px; }
       .cc-config { width: 100%; max-width: 1120px; margin: 0 auto; padding: 18px 22px 38px; display: flex; flex-direction: column; gap: 12px; }
       .cc-config-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+      .cc-config-head-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
       .cc-config-head h2 { margin: 5px 0 0; font-size: 22px; line-height: 1.25; letter-spacing: -.01em; }
       .cc-config-head p { margin: 4px 0 0; font-size: 11.8px; line-height: 1.55; }
       .cc-config-path { max-width: 100%; color: var(--cc-muted); font: 10.5px/1.4 Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-config-detect-note { display: flex; align-items: center; gap: 7px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--cc-accent) 30%, var(--cc-line)); border-radius: 8px; background: var(--cc-accent-soft); color: var(--cc-accent); font-size: 11.5px; }
+      .cc-config-detect { border: 1px solid var(--cc-line); border-radius: 9px; background: var(--cc-raised); padding: 8px; display: flex; flex-direction: column; gap: 3px; }
+      .cc-config-detect-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 4px 5px; font-size: 11.5px; }
+      .cc-config-detect-row { width: 100%; border: 1px solid transparent; border-radius: 7px; background: transparent; text-align: left; padding: 7px 8px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; color: var(--cc-ink); }
+      .cc-config-detect-row:hover { background: color-mix(in srgb, var(--cc-accent) 6%, transparent); border-color: var(--cc-line); }
+      .cc-config-detect-path { font: 11px/1.4 Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-config-detect-meta { color: var(--cc-muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-link-button { border: 0; background: transparent; color: var(--cc-accent); cursor: pointer; font-size: 11px; padding: 0; }
       .cc-config-card { border: 1px solid var(--cc-line); border-radius: 11px; background: var(--cc-raised); padding: 14px; display: flex; flex-direction: column; gap: 12px; }
       .cc-config-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
       .cc-config-section-head h3 { margin: 0; font-size: 14px; }
@@ -2781,6 +3136,47 @@ window.__ModuleLoader__.load({
       .cc-branch-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .cc-branch-row em { color: var(--cc-muted); font-size: 10px; font-style: normal; }
       .cc-branch-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 14px 14px; }
+      .cc-compare-card { width: min(760px, 95%); max-height: 88vh; }
+      .cc-compare-body { padding: 13px 15px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+      .cc-compare-select-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 11.5px; color: var(--cc-faint); }
+      .cc-compare-select { width: 280px; max-width: 55vw; }
+      .cc-compare-select .cc-select-trigger { width: 100%; max-width: none; }
+      .cc-compare-select .cc-select-pop { left: 0; right: auto; }
+      .cc-compare-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 9px; background: var(--cc-sunken); border-radius: 7px; color: var(--cc-faint); font-size: 11px; }
+      .cc-compare-count { margin-left: auto; color: var(--cc-accent); }
+      .cc-compare-commits { border: 1px solid var(--cc-line); border-radius: 8px; overflow: hidden; }
+      .cc-compare-commits-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; background: var(--cc-sunken); font-size: 11.5px; }
+      .cc-compare-commit { display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; border-top: 1px solid var(--cc-line); cursor: pointer; }
+      .cc-compare-commit.is-selected { background: color-mix(in srgb, var(--cc-accent) 5%, transparent); }
+      .cc-compare-commit input { margin-top: 2px; accent-color: var(--cc-accent); }
+      .cc-compare-commit-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+      .cc-compare-commit-main strong { font-size: 11.5px; font-weight: 550; }
+      .cc-compare-commit-main small { color: var(--cc-muted); font-size: 10px; }
+      .cc-compare-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 14px; }
+      .cc-history { display: grid; grid-template-columns: 330px minmax(0, 1fr); min-height: 540px; border-top: 1px solid var(--cc-line); }
+      .cc-history-list { border-right: 1px solid var(--cc-line); min-width: 0; display: flex; flex-direction: column; max-height: 70vh; }
+      .cc-history-list-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 11px 7px; }
+      .cc-history-list-head > div { display: flex; flex-direction: column; gap: 2px; }
+      .cc-history-list-head strong { font-size: 12.5px; }
+      .cc-history-list-head .cc-muted { font-size: 10px; }
+      .cc-history-search { margin: 0 10px 7px; }
+      .cc-commit-list { overflow: auto; }
+      .cc-commit-row { width: 100%; border: 0; border-top: 1px solid var(--cc-line); background: transparent; color: var(--cc-ink); text-align: left; padding: 9px 11px; display: flex; flex-direction: column; gap: 4px; cursor: pointer; }
+      .cc-commit-row:hover { background: color-mix(in srgb, var(--cc-ink) 4%, transparent); }
+      .cc-commit-row.is-active { background: var(--cc-accent-soft); border-left: 2px solid var(--cc-accent); }
+      .cc-commit-subject { font-size: 11.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-commit-meta { display: flex; align-items: center; gap: 6px; color: var(--cc-muted); font-size: 10px; }
+      .cc-commit-meta code { color: var(--cc-accent); font: 10px Consolas, monospace; }
+      .cc-history-detail { min-width: 0; overflow: auto; max-height: 70vh; }
+      .cc-commit-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 13px 15px 10px; border-bottom: 1px solid var(--cc-line); }
+      .cc-commit-detail-head h3 { margin: 0; font-size: 14px; }
+      .cc-commit-detail-head p { margin: 3px 0 0; color: var(--cc-muted); font-size: 10.5px; }
+      .cc-commit-refs { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
+      .cc-commit-refs code, .cc-commit-refs span { font: 10px Consolas, monospace; color: var(--cc-accent); background: var(--cc-accent-soft); border-radius: 4px; padding: 1px 5px; }
+      .cc-commit-files { padding: 8px 15px; border-bottom: 1px solid var(--cc-line); display: flex; flex-direction: column; gap: 3px; max-height: 140px; overflow: auto; }
+      .cc-commit-file { display: flex; align-items: center; gap: 7px; font: 11px Consolas, monospace; color: var(--cc-faint); }
+      .cc-commit-file-status { width: 18px; height: 18px; border-radius: 4px; background: var(--cc-warn-soft); color: var(--cc-warn); display: inline-flex; align-items: center; justify-content: center; font: 700 9px Consolas, monospace; }
+      .cc-commit-diff { padding: 6px 0 14px; font: 10.5px/1.55 Consolas, "Cascadia Code", monospace; overflow: auto; }
       .cc-maven-card { width: min(900px, 96%); height: min(82vh, 760px); }
       .cc-maven-head-actions { display: flex; align-items: center; gap: 6px; }
       .cc-maven-status { height: 21px; padding: 0 7px; border-radius: 5px; background: var(--cc-sunken); color: var(--cc-muted); display: inline-flex; align-items: center; font-size: 10.5px; font-weight: 650; }
@@ -2953,6 +3349,10 @@ window.__ModuleLoader__.load({
         .cc-config-grid { grid-template-columns: minmax(0, 1fr); }
         .cc-maven-grid { grid-template-columns: minmax(0, 1fr); }
         .cc-maven-card { width: 96%; height: 88vh; }
+        .cc-history { grid-template-columns: minmax(0, 1fr); }
+        .cc-history-list { border-right: 0; border-bottom: 1px solid var(--cc-line); max-height: 240px; }
+        .cc-history-detail { max-height: none; }
+        .cc-compare-select { width: 100%; max-width: none; }
       }
     `
 

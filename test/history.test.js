@@ -1,0 +1,85 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import {
+  gitBranchCompare,
+  gitCherryPick,
+  gitCommitDetail,
+  gitHistory,
+} from '../lib/history.js'
+import { detectMavenSettings } from '../lib/detect.js'
+
+function git(cwd, ...args) {
+  const result = spawnSync('git', ['-c', 'core.quotepath=false', ...args], { cwd, encoding: 'utf8' })
+  if (result.status !== 0) throw new Error(result.stderr || result.stdout)
+  return result.stdout.trim()
+}
+
+test('reads history, commit detail, branch comparison, and cherry-picks a commit', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-history-'))
+  try {
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'Code Commit Test')
+    git(root, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(root, 'a.txt'), 'one\n', 'utf8')
+    git(root, 'add', '--', 'a.txt')
+    git(root, 'commit', '-m', 'initial')
+    git(root, 'checkout', '-b', 'feature')
+    await writeFile(join(root, 'b.txt'), 'two\n', 'utf8')
+    git(root, 'add', '--', 'b.txt')
+    git(root, 'commit', '-m', 'feature commit')
+    const featureHash = git(root, 'rev-parse', 'HEAD')
+    git(root, 'checkout', 'main')
+
+    const history = await gitHistory(root, { limit: 10 })
+    assert.equal(history.commits.length, 1)
+    assert.equal(history.commits[0].subject, 'initial')
+
+    const detail = await gitCommitDetail(root, history.commits[0].hash)
+    assert.equal(detail.files[0].path, 'a.txt')
+    assert.match(detail.diff, /\+one/)
+
+    const compare = await gitBranchCompare(root, 'feature')
+    assert.equal(compare.current, 'main')
+    assert.equal(compare.target, 'feature')
+    assert.equal(compare.commits.length, 1)
+    assert.equal(compare.commits[0].hash, featureHash)
+
+    const picked = await gitCherryPick(root, [featureHash])
+    assert.equal(picked.ok, true)
+    assert.equal(picked.conflicted, false)
+    assert.equal(git(root, 'log', '-1', '--pretty=%s'), 'feature commit')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('detects nested Maven settings files and repository values', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-detect-'))
+  try {
+    await mkdir(join(root, '4.0', 'mall-git-tool'), { recursive: true })
+    await writeFile(join(root, '4.0', 'mall-git-tool', 'settings.xml'), [
+      '<settings>',
+      '  <localRepository>D:/m2/repository</localRepository>',
+      '  <mirrors>',
+      '    <mirror>',
+      '      <id>nexus</id>',
+      '      <mirrorOf>*</mirrorOf>',
+      '      <url>https://nexus.example.com/repository/maven-public/</url>',
+      '    </mirror>',
+      '  </mirrors>',
+      '</settings>',
+    ].join('\n'), 'utf8')
+    const result = await detectMavenSettings(root)
+    assert.equal(result.candidates.length, 1)
+    assert.equal(result.candidates[0].path, join(root, '4.0', 'mall-git-tool', 'settings.xml'))
+    assert.equal(result.candidates[0].localRepository, 'D:/m2/repository')
+    assert.equal(result.candidates[0].remoteRepository, 'https://nexus.example.com/repository/maven-public/')
+    assert.equal(result.candidates[0].mirrorAll, true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
