@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.2] - 2026-12-09
+
+### Changed
+
+- Expanded the README installation section with the same style of guide used
+  by other DSH plugins:
+  - DSH Desktop (Windows): **插件 → 添加插件 →
+    `github:youyi233/codecommit` → 安装 → 启用**.
+  - DSH Web command line:
+    `dsh plugin --profile web add github:youyi233/codecommit`.
+  - Local source directory and offline `.tgz` installation.
+  - Upgrade, uninstall, post-install checks, environment requirements, and
+    troubleshooting.
+- Added `docs/images/install-flow.svg`, a five-step installation diagram.
+
 ## [1.6.1] - 2026-12-09
 
 ### Fixed

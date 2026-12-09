@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="340" viewBox="0 0 1000 340" role="img" aria-label="DSH 插件安装流程示意图">
+  <defs>
+    <marker id="ia" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+    <filter id="ish" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+    <style>
+      .it { font: 700 23px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #0f172a; }
+      .is { font: 12.5px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #64748b; }
+      .ih { font: 700 13px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #0f172a; }
+      .ib { font: 11.5px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #475569; }
+      .ic { font: 10.5px Consolas, "Cascadia Code", monospace; fill: #1e293b; }
+      .in { font: 10.5px "Microsoft YaHei", "Segoe UI", sans-serif; fill: #64748b; }
+    </style>
+  </defs>
+  <rect width="1000" height="340" fill="#f8fafc"/>
+  <text x="34" y="44" class="it">安装插件：插件 → 添加插件 → GitHub 地址 → 启用</text>
+  <text x="34" y="68" class="is">DSH Desktop 只需这几步；DSH Web 也可以使用命令行安装。</text>
+
+  <g filter="url(#ish)">
+    <rect x="30" y="96" width="164" height="112" rx="12" fill="#ffffff" stroke="#dbe3ec"/>
+    <rect x="222" y="96" width="164" height="112" rx="12" fill="#ffffff" stroke="#dbe3ec"/>
+    <rect x="414" y="96" width="220" height="112" rx="12" fill="#ffffff" stroke="#dbe3ec"/>
+    <rect x="662" y="96" width="144" height="112" rx="12" fill="#ffffff" stroke="#dbe3ec"/>
+    <rect x="834" y="96" width="136" height="112" rx="12" fill="#ffffff" stroke="#dbe3ec"/>
+  </g>
+
+  <text x="48" y="124" class="ih">1. 左侧栏</text>
+  <text x="48" y="148" class="ib">打开「插件」</text>
+  <rect x="48" y="164" width="70" height="24" rx="5" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="58" y="180" class="in">插件</text>
+
+  <text x="240" y="124" class="ih">2. 添加插件</text>
+  <text x="240" y="148" class="ib">点击「添加插件」</text>
+  <rect x="240" y="164" width="128" height="24" rx="5" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="252" y="180" class="in">添加插件</text>
+
+  <text x="432" y="124" class="ih">3. 输入 GitHub 地址</text>
+  <text x="432" y="148" class="ib">DSH 会拉取并安装</text>
+  <rect x="432" y="158" width="184" height="34" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="442" y="180" class="ic">github:youyi233/codecommit</text>
+
+  <text x="680" y="124" class="ih">4. 启用</text>
+  <text x="680" y="148" class="ib">代码提交</text>
+  <rect x="680" y="164" width="108" height="24" rx="5" fill="#ecfdf5" stroke="#99f6e4"/>
+  <text x="692" y="180" class="in">启用 / 立即启用</text>
+
+  <text x="852" y="124" class="ih">5. 打开</text>
+  <text x="852" y="148" class="ib">左侧栏入口</text>
+  <rect x="852" y="164" width="100" height="24" rx="5" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="864" y="180" class="in">代码提交</text>
+
+  <path d="M194 152 L216 152" fill="none" stroke="#64748b" stroke-width="2" marker-end="url(#ia)"/>
+  <path d="M386 152 L408 152" fill="none" stroke="#64748b" stroke-width="2" marker-end="url(#ia)"/>
+  <path d="M634 152 L656 152" fill="none" stroke="#64748b" stroke-width="2" marker-end="url(#ia)"/>
+  <path d="M806 152 L828 152" fill="none" stroke="#64748b" stroke-width="2" marker-end="url(#ia)"/>
+
+  <rect x="30" y="236" width="940" height="70" rx="10" fill="#ffffff" stroke="#dbe3ec"/>
+  <text x="46" y="258" class="ih">DSH Web 命令行安装</text>
+  <text x="46" y="282" class="ic">dsh plugin --profile web add github:youyi233/codecommit</text>
+  <text x="46" y="299" class="in">安装后重启 dsh web，在左侧栏打开「代码提交」。</text>
+</svg>
