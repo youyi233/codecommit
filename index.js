@@ -1,0 +1,233 @@
+import { createCodeCommitService } from './lib/service.js'
+import { ScmError } from './lib/util.js'
+
+export const name = 'dsh-codecommit'
+export const inject = ['connection', 'workspaceRegistry']
+
+const API = '/api/codecommit'
+const MAX_BODY_BYTES = 4 * 1024 * 1024
+
+function json(body, status = 200) {
+  return Response.json(body, {
+    status,
+    headers: {
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
+}
+
+async function readJson(request) {
+  const declared = Number(request.headers.get('content-length') || 0)
+  if (declared > MAX_BODY_BYTES) {
+    throw new ScmError('请求内容过大。', 'BODY_TOO_LARGE', 413)
+  }
+  const text = await request.text()
+  if (text.length > MAX_BODY_BYTES) {
+    throw new ScmError('请求内容过大。', 'BODY_TOO_LARGE', 413)
+  }
+  if (!text.trim()) return {}
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new ScmError('请求内容不是有效的 JSON。', 'INVALID_JSON', 400)
+  }
+}
+
+function failure(error) {
+  const status = Number.isInteger(error?.status) ? error.status : 500
+  return json({
+    error: error?.message || '操作失败。',
+    code: error?.code || 'INTERNAL_ERROR',
+    detail: typeof error?.detail === 'string' ? error.detail.slice(0, 8_000) : undefined,
+  }, status)
+}
+
+function installTools(ctx, service) {
+  const output = {
+    schema: { type: 'object', additionalProperties: true },
+    render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+  }
+  const properties = {
+    action: {
+      type: 'string',
+      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve'],
+      description: 'scan: 扫描工作区；status: 仓库状态；diff: 文件差异；commit: 提交；push: 推送；conflicts: 冲突列表；conflict: 读取冲突详情；resolve: 应用解决结果。',
+    },
+    workspaceDir: { type: 'string', description: '工作区绝对目录，省略时使用当前会话工作目录。' },
+    repoDir: { type: 'string', description: 'Git 或 SVN 工作副本绝对目录。' },
+    paths: { type: 'array', items: { type: 'string' }, description: '要提交的仓库相对路径。' },
+    message: { type: 'string', description: '提交说明。' },
+    push: { type: 'boolean', description: '提交后是否立即推送。' },
+    file: { type: 'string', description: '仓库内文件相对路径。' },
+    side: { type: 'string', enum: ['ours', 'theirs'], description: '整文件采用当前或传入版本。' },
+    choices: {
+      type: 'array',
+      description: '逐冲突块的处理方式，每项 {index, choice: ours|theirs|both|custom, text?}。',
+      items: { type: 'object', additionalProperties: true },
+    },
+    content: { type: 'string', description: '已经解决好的完整文件内容。' },
+    stage: { type: 'boolean', description: '写入后是否标记为已解决。' },
+  }
+
+  ctx.effect(() => ctx.tools.register({
+    name: 'codecommit',
+    description: '查看和操作当前工作区内的 Git/SVN 仓库：扫描修改、读取差异和冲突、提交选定文件、推送，或应用冲突解决结果。提交和推送会直接修改本地仓库及远程分支。',
+    output,
+    parameters: {
+      type: 'object',
+      required: ['action'],
+      additionalProperties: false,
+      properties,
+    },
+    async execute(args = {}, exec = {}) {
+      const sessionWorkspace = exec.agent?.id ? await service.sessionWorkspace(exec.agent.id) : null
+      const workspace = args.workspaceDir || sessionWorkspace
+
+      switch (args.action) {
+        case 'scan':
+          return service.scan({ workspace, refresh: true })
+        case 'status':
+          return service.status({ repo: args.repoDir })
+        case 'diff':
+          return service.diff({ repo: args.repoDir, path: args.file })
+        case 'commit':
+          return service.commit({
+            repo: args.repoDir,
+            paths: args.paths,
+            message: args.message,
+            push: args.push === true,
+          })
+        case 'push':
+          return service.push({ repo: args.repoDir })
+        case 'conflicts':
+          return service.conflicts({ repo: args.repoDir })
+        case 'conflict':
+          return service.readConflict({ repo: args.repoDir, path: args.file })
+        case 'resolve': {
+          if (args.side) {
+            return service.resolveWhole({ repo: args.repoDir, path: args.file, side: args.side })
+          }
+          return service.resolveConflict({
+            repo: args.repoDir,
+            path: args.file,
+            choices: args.choices,
+            content: args.content,
+            stage: args.stage !== false,
+          })
+        }
+        default:
+          throw new ScmError(`未知操作：${args.action}`, 'UNKNOWN_ACTION')
+      }
+    },
+  }))
+}
+
+export function apply(ctx, config = {}) {
+  const service = createCodeCommitService({ ctx, options: config })
+
+  function route(path, methods, handler) {
+    ctx.effect(() => ctx.connection.fetch.register({
+      path: API + path,
+      methods: Array.isArray(methods) ? methods : [methods],
+      requestBody: 'buffered',
+      async fetch(request) {
+        try {
+          if (request.method !== 'GET' && request.headers.get('X-CodeCommit-Action') !== '1') {
+            return json({ error: '无效的操作请求。', code: 'ACTION_HEADER_REQUIRED' }, 403)
+          }
+          return await handler(request)
+        } catch (error) {
+          return failure(error)
+        }
+      },
+    }))
+  }
+
+  route('/health', 'GET', async () => json(await service.health()))
+
+  route('/workspaces', 'GET', async () => json({
+    workspaces: await service.listWorkspaces(),
+  }))
+
+  route('/scan', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.scan({
+      workspace: body.workspace,
+      refresh: body.refresh === true,
+    }))
+  })
+
+  route('/status', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.status({ repo: body.repo }))
+  })
+
+  route('/diff', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.diff({ repo: body.repo, path: body.path, staged: body.staged === true }))
+  })
+
+  route('/commit', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.commit({
+      repo: body.repo,
+      paths: body.paths,
+      message: body.message,
+      push: body.push === true,
+      remote: body.remote,
+    }))
+  })
+
+  route('/push', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.push({ repo: body.repo, remote: body.remote }))
+  })
+
+  route('/conflicts', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.conflicts({ repo: body.repo }))
+  })
+
+  route('/conflict', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.readConflict({ repo: body.repo, path: body.path }))
+  })
+
+  route('/resolve', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.resolveConflict({
+      repo: body.repo,
+      path: body.path,
+      choices: body.choices,
+      content: body.content,
+      stage: body.stage !== false,
+      allowMarkers: body.allowMarkers === true,
+    }))
+  })
+
+  route('/resolve-whole', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.resolveWhole({
+      repo: body.repo,
+      path: body.path,
+      side: body.side,
+    }))
+  })
+
+  route('/stage', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.stage({ repo: body.repo, path: body.path }))
+  })
+
+  route('/ai-resolve', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.aiResolve({ repo: body.repo, path: body.path }, request.signal))
+  })
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['tools'], toolCtx => installTools(toolCtx, service))
+  } else if (ctx.tools?.register) {
+    installTools(ctx, service)
+  }
+}

@@ -1,0 +1,4 @@
+- insert:
+    - id: codecommit
+      name: dsh-codecommit
+      config: {}

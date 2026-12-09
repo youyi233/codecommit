@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
+uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-12-09
+
+### Added
+
+- Workspace-wide discovery of every Git and SVN working copy, with a single
+  scan that reports modified, staged, untracked, deleted, and conflicted
+  files.
+- Repository cards with current branch, upstream, ahead/behind state, and
+  clear "not committed" / "waiting to push" indicators.
+- Per-file commit selection and commit message input. Git commits only the
+  selected paths and can set the upstream on the first push; SVN commits the
+  selected paths directly to the repository.
+- Unified diff viewer for tracked and untracked files.
+- Side-by-side conflict resolver: conflict blocks are highlighted, with
+  "use current", "use incoming", "keep both", and custom text choices for
+  every block, plus whole-file choices for binary or unparseable conflicts.
+- Optional AI conflict resolution using the model selected in DSH. The
+  suggestion is shown for review before a single click applies it and marks
+  the file resolved.
+- Agent tool `codecommit` so the same scan, status, commit, push, and
+  conflict operations are available from chat.
+- Chinese and English plugin metadata, an original icon, and a compact panel
+  that follows the host theme and works in light and dark mode.

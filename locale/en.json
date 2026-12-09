@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Code commit",
+    "description": "Review every Git and SVN working copy in a DSH workspace, see which files changed, staged, committed, or still need a push, then commit and push selected files. Conflicts open in a side-by-side resolver with per-block choices and an optional AI suggestion. Open it from the Git-branch icon in the left sidebar; all operations run locally with the Git or SVN client already installed on the host."
+  }
+}
