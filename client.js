@@ -148,6 +148,98 @@ window.__ModuleLoader__.load({
       }, icon ? h(Icon, { name: icon, size: size === 'sm' ? 14 : 16 }) : null, children)
     }
 
+    function SearchableSelect({
+      value, options, onChange, icon = 'folder', placeholder = '请选择',
+      ariaLabel = '选择', searchPlaceholder = '搜索…', emptyText = '没有匹配项',
+      className = '',
+    }) {
+      const [open, setOpen] = useState(false)
+      const [query, setQuery] = useState('')
+      const rootRef = useRef(null)
+      const inputRef = useRef(null)
+      const selected = options.find(option => option.value === value) || options[0] || null
+      const keyword = query.trim().toLowerCase()
+      const filtered = options.filter(option => {
+        if (!keyword) return true
+        return [option.label, option.hint, option.badge]
+          .filter(Boolean)
+          .some(text => String(text).toLowerCase().includes(keyword))
+      })
+
+      useEffect(() => {
+        if (!open) return undefined
+        setQuery('')
+        const focusTimer = setTimeout(() => inputRef.current?.focus(), 0)
+        const onPointerDown = event => {
+          if (!rootRef.current?.contains(event.target)) setOpen(false)
+        }
+        const onKeyDown = event => {
+          if (event.key === 'Escape') setOpen(false)
+        }
+        document.addEventListener('mousedown', onPointerDown)
+        document.addEventListener('keydown', onKeyDown)
+        return () => {
+          clearTimeout(focusTimer)
+          document.removeEventListener('mousedown', onPointerDown)
+          document.removeEventListener('keydown', onKeyDown)
+        }
+      }, [open])
+
+      function choose(option) {
+        onChange(option.value)
+        setOpen(false)
+      }
+
+      return h('div', {
+        className: `cc-select ${className}${open ? ' is-open' : ''}`,
+        ref: rootRef,
+      },
+      h('button', {
+        type: 'button',
+        className: 'cc-select-trigger',
+        onClick: () => setOpen(current => !current),
+        'aria-haspopup': 'listbox',
+        'aria-expanded': open,
+        'aria-label': ariaLabel,
+        title: selected?.hint || selected?.label || placeholder,
+      },
+      h(Icon, { name: icon, size: 14 }),
+      h('span', { className: 'cc-select-value' }, selected?.label || placeholder),
+      h(Icon, { name: 'chevron', size: 12, className: 'cc-select-chevron' })),
+      open ? h('div', { className: 'cc-select-pop', role: 'listbox', 'aria-label': ariaLabel },
+        h('div', { className: 'cc-select-search' },
+          h(Icon, { name: 'search', size: 13 }),
+          h('input', {
+            ref: inputRef,
+            value: query,
+            onChange: event => setQuery(event.target.value),
+            onKeyDown: event => {
+              if (event.key === 'Enter' && filtered[0]) {
+                event.preventDefault()
+                choose(filtered[0])
+              }
+            },
+            placeholder: searchPlaceholder,
+            'aria-label': searchPlaceholder,
+          })),
+        h('div', { className: 'cc-select-list' },
+          filtered.length > 0
+            ? filtered.map(option => h('button', {
+              type: 'button',
+              key: option.value || '__all__',
+              className: 'cc-select-option' + (option.value === value ? ' is-active' : ''),
+              role: 'option',
+              'aria-selected': option.value === value,
+              onClick: () => choose(option),
+            },
+            h('span', { className: 'cc-select-option-main' },
+              h('strong', null, option.label),
+              option.hint ? h('small', null, option.hint) : null),
+            option.badge ? h('span', { className: 'cc-select-badge' }, option.badge) : null,
+            option.value === value ? h(Icon, { name: 'check', size: 14 }) : null))
+            : h('div', { className: 'cc-select-empty' }, emptyText))) : null)
+    }
+
     function Spinner({ label }) {
       return h('span', { className: 'cc-loading', role: 'status' },
         h('span', { className: 'cc-spinner', 'aria-hidden': true }), label ? h('span', null, label) : null)
@@ -598,16 +690,21 @@ window.__ModuleLoader__.load({
                 onClick: () => setView('changes'),
               }, h(Icon, { name: 'commit', size: 14 }), '变更提交')),
             h('div', { className: 'cc-header-actions' },
-              h('label', { className: 'cc-workspace' },
-                h(Icon, { name: 'folder', size: 15 }),
-                h('select', {
-                  value: workspace,
-                  onChange: event => setWorkspace(event.target.value),
-                  'aria-label': '选择工作区',
-                },
-                workspaces.length === 0 ? h('option', { value: '' }, '没有可用工作区') : null,
-                workspaces.map(item => h('option', { key: item.path, value: item.path }, item.title))),
-                h(Icon, { name: 'chevron', size: 13, className: 'cc-workspace-chevron' })),
+              h(SearchableSelect, {
+                className: 'cc-workspace-select',
+                value: workspace,
+                options: workspaces.map(item => ({
+                  value: item.path,
+                  label: item.title,
+                  hint: item.path,
+                })),
+                onChange: setWorkspace,
+                icon: 'folder',
+                placeholder: workspaces.length ? '选择工作区' : '没有可用工作区',
+                ariaLabel: '选择工作区',
+                searchPlaceholder: '搜索工作区…',
+                emptyText: '没有匹配的工作区',
+              }),
               h(Button, {
                 icon: 'refresh',
                 size: 'sm',
@@ -807,6 +904,12 @@ window.__ModuleLoader__.load({
       }, [workspace])
 
       useEffect(() => {
+        if (repoFilter && !repos.some(repo => repo.path === repoFilter)) {
+          setRepoFilter('')
+        }
+      }, [repos, repoFilter])
+
+      useEffect(() => {
         const text = query.trim()
         if (!text) {
           setData(null)
@@ -897,15 +1000,24 @@ window.__ModuleLoader__.load({
                 onClick: () => setMode('content'),
               }, h(Icon, { name: 'search', size: 13 }), '内容'))),
           h('div', { className: 'cc-search-options' },
-            h('label', { className: 'cc-search-scope' },
-              h(Icon, { name: 'folder', size: 13 }),
-              h('select', {
-                value: repoFilter,
-                onChange: event => setRepoFilter(event.target.value),
-                'aria-label': '搜索范围',
-              },
-              h('option', { value: '' }, `全部仓库（${repos.length}）`),
-              repos.map(item => h('option', { key: item.path, value: item.path }, item.name)))),
+            h(SearchableSelect, {
+              className: 'cc-scope-select',
+              value: repoFilter,
+              options: [
+                { value: '', label: `全部仓库（${repos.length}）`, hint: '在全部仓库中搜索' },
+                ...repos.map(item => ({
+                  value: item.path,
+                  label: item.name,
+                  hint: item.path,
+                  badge: item.kind === 'git' ? 'GIT' : 'SVN',
+                })),
+              ],
+              onChange: setRepoFilter,
+              icon: 'folder',
+              ariaLabel: '搜索范围',
+              searchPlaceholder: '搜索仓库…',
+              emptyText: '没有匹配的仓库',
+            }),
             h('span', { className: 'cc-muted' },
               scanning ? '正在扫描仓库…' : `${repos.length} 个仓库可搜索`))),
         h('div', { className: 'cc-search-body' },
@@ -1540,7 +1652,7 @@ window.__ModuleLoader__.load({
       }
       .cc-root button, .cc-root input, .cc-root textarea, .cc-root select { font: inherit; }
       .cc-app { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
-      .cc-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-bottom: 1px solid var(--cc-line); background: var(--cc-raised); flex: 0 0 auto; }
+      .cc-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-bottom: 1px solid var(--cc-line); background: var(--cc-raised); flex: 0 0 auto; position: relative; z-index: 30; }
       .cc-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
       .cc-title-mark { width: 34px; height: 34px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; color: #fff; background: linear-gradient(135deg, #2563eb, #0f766e); flex: none; }
       .cc-title h1 { font-size: 15px; line-height: 1.2; margin: 0; font-weight: 700; letter-spacing: .01em; }
@@ -1553,6 +1665,31 @@ window.__ModuleLoader__.load({
       .cc-workspace { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 9px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); color: var(--cc-faint); }
       .cc-workspace select { appearance: none; border: 0; background: transparent; color: var(--cc-ink); max-width: 220px; padding: 0 17px 0 0; outline: none; cursor: pointer; font-size: 12.5px; }
       .cc-workspace-chevron { position: absolute; right: 7px; pointer-events: none; transform: rotate(90deg); }
+      .cc-select { position: relative; min-width: 0; }
+      .cc-select-trigger { display: flex; align-items: center; gap: 6px; height: 32px; max-width: 250px; padding: 0 9px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); color: var(--cc-muted); cursor: pointer; font-size: 12px; }
+      .cc-select-trigger:hover { border-color: var(--cc-line-strong); background: color-mix(in srgb, var(--cc-ink) 3%, var(--cc-surface)); }
+      .cc-select-trigger:focus-visible { outline: 2px solid var(--cc-accent); outline-offset: 1px; }
+      .cc-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; color: var(--cc-ink); font-size: 12.5px; }
+      .cc-select-chevron { flex: none; transform: rotate(90deg); transition: transform .14s ease; }
+      .cc-select.is-open .cc-select-chevron { transform: rotate(-90deg); }
+      .cc-select-pop { position: absolute; top: calc(100% + 7px); right: 0; width: 330px; max-width: min(360px, 86vw); background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 10px; box-shadow: 0 18px 48px rgba(15,23,42,.2); z-index: 90; overflow: hidden; display: flex; flex-direction: column; }
+      .cc-scope-select { width: 260px; max-width: 56vw; }
+      .cc-scope-select .cc-select-trigger { width: 100%; max-width: none; }
+      .cc-scope-select .cc-select-pop { left: 0; right: auto; }
+      .cc-select-search { display: flex; align-items: center; gap: 6px; margin: 7px; padding: 0 8px; height: 31px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); color: var(--cc-muted); flex: none; }
+      .cc-select-search:focus-within { border-color: var(--cc-accent); box-shadow: 0 0 0 2px var(--cc-accent-soft); }
+      .cc-select-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--cc-ink); font-size: 11.5px; }
+      .cc-select-search input::placeholder { color: var(--cc-muted); }
+      .cc-select-list { overflow: auto; max-height: 278px; padding: 4px; }
+      .cc-select-option { width: 100%; border: 0; border-radius: 7px; background: transparent; color: var(--cc-ink); display: flex; align-items: center; gap: 7px; padding: 7px 8px; text-align: left; cursor: pointer; }
+      .cc-select-option:hover { background: color-mix(in srgb, var(--cc-ink) 5%, transparent); }
+      .cc-select-option.is-active { background: var(--cc-accent-soft); }
+      .cc-select-option.is-active > svg { color: var(--cc-accent); }
+      .cc-select-option-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+      .cc-select-option-main strong { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-select-option-main small { color: var(--cc-muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-select-badge { flex: none; font-size: 9px; font-weight: 700; letter-spacing: .04em; color: var(--cc-muted); border: 1px solid var(--cc-line); border-radius: 4px; padding: 1px 4px; }
+      .cc-select-empty { padding: 14px 10px; color: var(--cc-muted); font-size: 11.5px; text-align: center; }
       .cc-summary { display: flex; align-items: center; gap: 20px; padding: 9px 18px; border-bottom: 1px solid var(--cc-line); background: var(--cc-surface); overflow-x: auto; flex: none; }
       .cc-summary-item { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
       .cc-summary-item strong { font-size: 15px; line-height: 1; font-weight: 700; }

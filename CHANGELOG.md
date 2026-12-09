@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-09
+
+### Changed
+
+- Replaced the native workspace `<select>` with a styled, searchable
+  dropdown. Workspaces can be filtered by title or path, and each option shows
+  its full path.
+- Replaced the native search-scope `<select>` with the same searchable
+  dropdown. Repositories can be filtered by name, path, or SCM kind, with
+  GIT/SVN badges and an active check mark.
+- The dropdown closes on outside click or Escape, and Enter selects the first
+  matching item. The selected value is truncated cleanly when the header is
+  narrow.
+
 ## [1.2.0] - 2026-12-09
 
 ### Added
