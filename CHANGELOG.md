@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] - 2026-12-10
+
+### Added
+
+- **分支优选支持筛选**。目标分支独有几十上百条提交时，翻找要优选的那几条很
+  费劲。面板上方新增筛选条：
+
+  - **优选状态** — 全部 / 未优选 / 已优选 / 疑似已优选 / 无需优选，每项带数量
+  - **提交人** — 可搜索下拉，按提交数量从多到少排列
+  - **提交时间** — 起止日期，任一端留空表示不限
+  - **关键词** — 搜索提交名称、hash 或提交人
+
+  筛选只影响显示范围和 `全选` 的作用域：按钮会变成 `全选可见未优选`，只勾选
+  当前筛选下真正需要优选的提交。已勾选的提交不会因为被筛掉而取消，底部会提
+  示「另有 N 个已勾选提交被筛选隐藏，仍会被优选」。切换目标分支或仓库时筛选
+  自动重置。
+
 ## [1.8.2] - 2026-12-10
 
 ### Fixed

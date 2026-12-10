@@ -1784,6 +1784,20 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState('')
       const [menu, setMenu] = useState(null)
       const [marking, setMarking] = useState('')
+      const [statusFilter, setStatusFilter] = useState('all')
+      const [authorFilter, setAuthorFilter] = useState('all')
+      const [nameQuery, setNameQuery] = useState('')
+      const [sinceDate, setSinceDate] = useState('')
+      const [untilDate, setUntilDate] = useState('')
+
+      // A new comparison makes the previous filters meaningless.
+      useEffect(() => {
+        setStatusFilter('all')
+        setAuthorFilter('all')
+        setNameQuery('')
+        setSinceDate('')
+        setUntilDate('')
+      }, [repo, target])
 
       useEffect(() => {
         if (!menu) return undefined
@@ -1894,6 +1908,72 @@ window.__ModuleLoader__.load({
       const skippedCount = commits.filter(commit => commit.skipped).length
       const menuCommit = menu ? commits.find(commit => commit.hash === menu.hash) : null
 
+      const authorOptions = useMemo(() => {
+        const counts = new Map()
+        for (const commit of commits) {
+          const author = String(commit.author || '').trim() || '（未知）'
+          counts.set(author, (counts.get(author) ?? 0) + 1)
+        }
+        const rows = [...counts.entries()].sort((left, right) => (
+          right[1] - left[1] || left[0].localeCompare(right[0])
+        ))
+        return [
+          { value: 'all', label: '全部提交人', hint: `${commits.length} 个提交` },
+          ...rows.map(([author, count]) => ({ value: author, label: author, badge: String(count) })),
+        ]
+      }, [commits])
+
+      const statusOptions = useMemo(() => ([
+        { value: 'all', label: '全部状态', hint: `${commits.length} 个提交` },
+        { value: 'unpicked', label: '未优选', hint: '需要优选的提交', badge: String(commits.filter(commit => !commit.picked && !commit.likelyPicked).length) },
+        { value: 'picked', label: '已优选', hint: '内容已在当前分支', badge: String(pickedCount) },
+        { value: 'likely', label: '疑似已优选', hint: '内容相近，可能有细微差异', badge: String(likelyCount) },
+        { value: 'skipped', label: '无需优选', hint: '已手动标记跳过', badge: String(skippedCount) },
+      ]), [commits.length, pickedCount, likelyCount, skippedCount])
+
+      const filteredCommits = useMemo(() => {
+        const keyword = nameQuery.trim().toLowerCase()
+        return commits.filter(commit => {
+          if (statusFilter === 'picked' && !commit.picked) return false
+          if (statusFilter === 'likely' && !(commit.likelyPicked && !commit.picked)) return false
+          if (statusFilter === 'unpicked' && (commit.picked || commit.likelyPicked)) return false
+          if (statusFilter === 'skipped' && !commit.skipped) return false
+          if (authorFilter !== 'all' && (String(commit.author || '').trim() || '（未知）') !== authorFilter) return false
+          const day = String(commit.date || '').slice(0, 10)
+          if (sinceDate && (!day || day < sinceDate)) return false
+          if (untilDate && (!day || day > untilDate)) return false
+          if (keyword) {
+            const haystack = `${commit.subject} ${commit.shortHash} ${commit.hash} ${commit.author}`
+            if (!haystack.toLowerCase().includes(keyword)) return false
+          }
+          return true
+        })
+      }, [commits, statusFilter, authorFilter, nameQuery, sinceDate, untilDate])
+
+      const filtersActive = statusFilter !== 'all' || authorFilter !== 'all'
+        || Boolean(nameQuery.trim()) || Boolean(sinceDate) || Boolean(untilDate)
+
+      function resetFilters() {
+        setStatusFilter('all')
+        setAuthorFilter('all')
+        setNameQuery('')
+        setSinceDate('')
+        setUntilDate('')
+      }
+
+      const pickableVisible = filteredCommits
+        .filter(commit => !commit.picked && !commit.likelyPicked && !commit.skipped)
+      const allPickableSelected = pickableVisible.length > 0
+        && pickableVisible.every(commit => selected.has(commit.hash))
+
+      // Selecting survives filtering, so point out picks the filter is hiding.
+      const hiddenSelectedCount = useMemo(() => {
+        const visible = new Set(filteredCommits.map(commit => commit.hash))
+        let count = 0
+        for (const hash of selected) if (!visible.has(hash)) count += 1
+        return count
+      }, [filteredCommits, selected])
+
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '分支代码优选' },
         menu ? h('div', {
           className: 'cc-context-menu',
@@ -1945,21 +2025,101 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'cc-compare-count' }, `目标领先 ${compare.behind} · 当前领先 ${compare.ahead}`)),
                     compare.commits?.length === 0
                       ? h('div', { className: 'cc-config-empty' }, '目标分支没有当前分支缺少的提交。')
-                      : h('div', { className: 'cc-compare-commits' },
-                        h('div', { className: 'cc-compare-commits-head' },
-                          h('strong', null, `目标分支独有提交（${compare.commits.length}）`),
-                          h('button', {
-                            type: 'button',
-                            className: 'cc-link-button',
-                            onClick: () => setSelected(current => {
-                              const pickable = compare.commits
-                                .filter(commit => !commit.picked && !commit.likelyPicked && !commit.skipped)
-                              if (pickable.length === 0) return current
-                              const allPicked = pickable.every(commit => current.has(commit.hash))
-                              return allPicked ? new Set() : new Set(pickable.map(commit => commit.hash))
+                      : h(React.Fragment, null,
+                        h('div', { className: 'cc-compare-filters' },
+                          h('div', { className: 'cc-filter-row' },
+                            h(SearchableSelect, {
+                              className: 'cc-filter-select cc-filter-status',
+                              value: statusFilter,
+                              options: statusOptions,
+                              onChange: setStatusFilter,
+                              icon: 'history',
+                              placeholder: '优选状态',
+                              ariaLabel: '优选状态',
+                              searchPlaceholder: '搜索状态…',
                             }),
-                          }, pickedCount + likelyCount + skippedCount > 0 ? '全选未优选' : '全选')),
-                        compare.commits.map(commit => h('label', {
+                            h(SearchableSelect, {
+                              className: 'cc-filter-select cc-filter-author',
+                              value: authorFilter,
+                              options: authorOptions,
+                              onChange: setAuthorFilter,
+                              icon: 'commit',
+                              placeholder: '全部提交人',
+                              ariaLabel: '提交人',
+                              searchPlaceholder: '搜索提交人…',
+                              emptyText: '没有匹配的提交人',
+                            }),
+                            h('div', { className: 'cc-filter-dates' },
+                              h('input', {
+                                type: 'date',
+                                className: 'cc-filter-date',
+                                value: sinceDate,
+                                max: untilDate || undefined,
+                                onChange: event => setSinceDate(event.target.value),
+                                'aria-label': '起始提交时间',
+                                title: '起始提交时间',
+                              }),
+                              h('span', { className: 'cc-filter-tilde' }, '~'),
+                              h('input', {
+                                type: 'date',
+                                className: 'cc-filter-date',
+                                value: untilDate,
+                                min: sinceDate || undefined,
+                                onChange: event => setUntilDate(event.target.value),
+                                'aria-label': '截止提交时间',
+                                title: '截止提交时间',
+                              })))),
+                        h('div', { className: 'cc-filter-search' },
+                          h(Icon, { name: 'search', size: 13 }),
+                          h('input', {
+                            type: 'text',
+                            value: nameQuery,
+                            placeholder: '搜索提交名称、哈希或提交人…',
+                            onChange: event => setNameQuery(event.target.value),
+                            'aria-label': '搜索提交名称',
+                          }),
+                          nameQuery
+                            ? h('button', {
+                              type: 'button',
+                              className: 'cc-filter-clear-input',
+                              onClick: () => setNameQuery(''),
+                              'aria-label': '清除搜索词',
+                            }, h(Icon, { name: 'close', size: 12 }))
+                            : null),
+                        filtersActive
+                          ? h('button', {
+                            type: 'button',
+                            className: 'cc-link-button cc-filter-reset',
+                            onClick: resetFilters,
+                          }, `清空筛选（显示 ${filteredCommits.length} / ${compare.commits.length}）`)
+                          : null,
+                        h('div', { className: 'cc-compare-commits' },
+                          h('div', { className: 'cc-compare-commits-head' },
+                            h('strong', null, filtersActive
+                              ? `筛选结果 ${filteredCommits.length} / ${compare.commits.length}`
+                              : `目标分支独有提交（${compare.commits.length}）`),
+                            h('button', {
+                              type: 'button',
+                              className: 'cc-link-button',
+                              disabled: pickableVisible.length === 0,
+                              onClick: () => setSelected(current => {
+                                if (pickableVisible.length === 0) return current
+                                const next = new Set(current)
+                                if (allPickableSelected) {
+                                  for (const commit of pickableVisible) next.delete(commit.hash)
+                                } else {
+                                  for (const commit of pickableVisible) next.add(commit.hash)
+                                }
+                                return next
+                              }),
+                            }, allPickableSelected
+                              ? '取消全选'
+                              : pickedCount + likelyCount + skippedCount > 0
+                                ? (filtersActive ? '全选可见未优选' : '全选未优选')
+                                : (filtersActive ? '全选可见' : '全选'))),
+                          filteredCommits.length === 0
+                            ? h('div', { className: 'cc-config-empty' }, '没有符合筛选条件的提交。')
+                            : filteredCommits.map(commit => h('label', {
                           key: commit.hash,
                           className: 'cc-compare-commit'
                             + (selected.has(commit.hash) ? ' is-selected' : '')
@@ -1996,21 +2156,25 @@ window.__ModuleLoader__.load({
                             commit.picked ? h('em', { className: 'cc-picked-tag' }, '已优选') : null,
                             !commit.picked && commit.likelyPicked
                               ? h('em', { className: 'cc-picked-tag cc-likely-tag' }, '疑似已优选') : null,
-                            commit.skipped ? h('em', { className: 'cc-picked-tag cc-skip-tag' }, '无需优选') : null)))))) : null,
+                            commit.skipped ? h('em', { className: 'cc-picked-tag cc-skip-tag' }, '无需优选') : null))))))) : null,
                   error ? h('div', { className: 'cc-banner cc-banner-error' },
                     h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null)),
           h('div', { className: 'cc-compare-footer' },
             h('span', { className: 'cc-muted' }, comparing
               ? '正在对比…'
-              : pickedCount + likelyCount + skippedCount > 0
-                ? `${
-                  [
-                    pickedCount ? `${pickedCount} 个已优选` : '',
-                    likelyCount ? `${likelyCount} 个疑似已优选` : '',
-                    skippedCount ? `${skippedCount} 个无需优选` : '',
-                  ].filter(Boolean).join(' · ')
-                }（灰色，仍可勾选）`
-                : '优选会直接在当前分支上创建 cherry-pick 提交。'),
+              : h(React.Fragment, null,
+                pickedCount + likelyCount + skippedCount > 0
+                  ? `${
+                    [
+                      pickedCount ? `${pickedCount} 个已优选` : '',
+                      likelyCount ? `${likelyCount} 个疑似已优选` : '',
+                      skippedCount ? `${skippedCount} 个无需优选` : '',
+                    ].filter(Boolean).join(' · ')
+                  }（灰色，仍可勾选）`
+                  : '优选会直接在当前分支上创建 cherry-pick 提交。',
+                hiddenSelectedCount > 0
+                  ? h('em', { className: 'cc-footer-note' }, `另有 ${hiddenSelectedCount} 个已勾选提交被筛选隐藏，仍会被优选。`)
+                  : null)),
             h('div', { className: 'cc-inline-actions' },
               h(Button, { onClick: onClose }, '关闭'),
               h(Button, {
@@ -3251,6 +3415,26 @@ window.__ModuleLoader__.load({
       .cc-compare-select .cc-select-pop { left: 0; right: auto; }
       .cc-compare-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 9px; background: var(--cc-sunken); border-radius: 7px; color: var(--cc-faint); font-size: 11px; }
       .cc-compare-count { margin-left: auto; color: var(--cc-accent); }
+      .cc-compare-filters { display: flex; flex-direction: column; gap: 7px; padding: 8px 9px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-sunken); }
+      .cc-filter-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+      .cc-filter-select { min-width: 0; }
+      .cc-filter-select .cc-select-trigger { width: 100%; max-width: none; height: 30px; }
+      .cc-filter-select .cc-select-pop { left: 0; right: auto; width: min(300px, 86vw); }
+      .cc-filter-status { flex: 0 1 142px; }
+      .cc-filter-author { flex: 1 1 150px; }
+      .cc-filter-dates { display: flex; align-items: center; gap: 5px; flex: 1 1 230px; min-width: 200px; }
+      .cc-filter-date { flex: 1 1 0; min-width: 0; height: 30px; padding: 0 6px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); color: var(--cc-ink); font-size: 11.5px; font-family: inherit; color-scheme: light dark; }
+      .cc-filter-date:focus-visible { outline: 2px solid var(--cc-accent); outline-offset: 1px; border-color: var(--cc-accent); }
+      .cc-filter-date::-webkit-calendar-picker-indicator { opacity: .55; cursor: pointer; }
+      .cc-filter-tilde { flex: none; color: var(--cc-faint); font-size: 11px; }
+      .cc-filter-search { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 8px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); color: var(--cc-muted); }
+      .cc-filter-search:focus-within { border-color: var(--cc-accent); box-shadow: 0 0 0 2px var(--cc-accent-soft); }
+      .cc-filter-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--cc-ink); font-size: 12px; }
+      .cc-filter-search input::placeholder { color: var(--cc-faint); }
+      .cc-filter-clear-input { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--cc-faint); cursor: pointer; }
+      .cc-filter-clear-input:hover { background: color-mix(in srgb, var(--cc-ink) 8%, transparent); color: var(--cc-muted); }
+      .cc-filter-reset { align-self: flex-start; font-size: 11px; }
+      .cc-footer-note { display: block; margin-top: 2px; color: var(--cc-accent); font-style: normal; }
       .cc-compare-commits { border: 1px solid var(--cc-line); border-radius: 8px; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
       .cc-compare-commits-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; background: var(--cc-sunken); font-size: 11.5px; position: sticky; top: 0; z-index: 1; flex: none; }
       .cc-compare-commit { display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; border-top: 1px solid var(--cc-line); cursor: pointer; }
@@ -3477,6 +3661,7 @@ window.__ModuleLoader__.load({
         .cc-history-list { border-right: 0; border-bottom: 1px solid var(--cc-line); max-height: 240px; }
         .cc-history-detail { max-height: none; }
         .cc-compare-select { width: 100%; max-width: none; }
+        .cc-filter-status, .cc-filter-author, .cc-filter-dates { flex: 1 1 100%; }
       }
     `
 
