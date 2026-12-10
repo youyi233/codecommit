@@ -134,6 +134,82 @@ test('does not mark a same-titled commit with different content as picked', asyn
   }
 })
 
+test('marks a pick that carries only part of the commit as likely picked', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-partial-'))
+  try {
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'louhuan')
+    git(root, 'config', 'user.email', 'louhuan@example.invalid')
+    await writeFile(join(root, 'a.txt'), 'base\n', 'utf8')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', 'base')
+
+    const subject = '【全流程问题处理20260925】 部分优选'
+    const block = Array.from({ length: 40 }, (_, index) => `cache line ${index}\n`).join('')
+    const rest = Array.from({ length: 400 }, (_, index) => `unrelated ${index}\n`).join('')
+    git(root, 'checkout', '-b', 'feature')
+    await writeFile(join(root, 'a.txt'), `base\n${block}`, 'utf8')
+    await writeFile(join(root, 'big.txt'), rest, 'utf8')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', subject)
+    const sourceHash = git(root, 'rev-parse', 'HEAD')
+
+    // Only the small file was picked, yet the shared block is identical.
+    git(root, 'checkout', 'main')
+    await writeFile(join(root, 'a.txt'), `base\n${block}`, 'utf8')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', subject)
+
+    const compare = await gitBranchCompare(root, 'feature')
+    const commit = compare.commits.find(item => item.hash === sourceHash)
+    assert.equal(commit.picked, false)
+    assert.equal(commit.likelyPicked, true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('marks content applied by a differently titled commit as likely picked', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-applied-'))
+  try {
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'louhuan')
+    git(root, 'config', 'user.email', 'louhuan@example.invalid')
+    await writeFile(join(root, 'a.txt'), 'base\n', 'utf8')
+    await writeFile(join(root, 'b.txt'), 'base\n', 'utf8')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', 'base')
+
+    git(root, 'checkout', '-b', 'feature')
+    await writeFile(join(root, 'a.txt'), 'base\nfix a\n', 'utf8')
+    await writeFile(join(root, 'b.txt'), 'base\nfix b\n', 'utf8')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', '【全流程问题处理】 商品发布退回问题处理3')
+    const sourceHash = git(root, 'rev-parse', 'HEAD')
+
+    // The two halves of the commit land on main as two commits with other
+    // messages, so the patch id never matches and a later commit edits a.txt
+    // again so the branch tip no longer equals the source post-image.
+    git(root, 'checkout', 'main')
+    await writeFile(join(root, 'a.txt'), 'base\nfix a\n', 'utf8')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', '【全流程问题处理】 其他调整')
+    await writeFile(join(root, 'b.txt'), 'base\nfix b\n', 'utf8')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', '【全流程问题处理】 福利商城发布刷新缓存和索引')
+    await writeFile(join(root, 'a.txt'), 'base\nfix one\nfix two\nlater\n', 'utf8')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', '【上线后功能调整】后续调整')
+
+    const compare = await gitBranchCompare(root, 'feature')
+    const commit = compare.commits.find(item => item.hash === sourceHash)
+    assert.equal(commit.picked, false)
+    assert.equal(commit.likelyPicked, true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('detects nested Maven settings files and repository values', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-detect-'))
   try {

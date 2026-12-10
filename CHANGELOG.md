@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0] - 2026-12-10
+
+### Fixed
+
+- **疑似已优选漏判：只优选了提交的一部分。** 实测 `7fa72f2`
+  （`【全流程问题处理20260925】 添加商品下架和变更流程、退货调整、电商对接改造5`，
+  louhuan）：源分支改 6 个文件，落到当前分支的 `d114e5af` 只带了其中 3 个，
+  另外 3 个（`EcmallFrameCacheController` / `EcmallSsoFrameCacheController` /
+  `EcmallFrameCacheService`）是 5 天后由 `168bf8d`（`【优选问题】 调试代码`）
+  带进来的。同作者同标题的候选本来是找到了，但「源提交至少 50% 改动落在共同
+  文件里」这道下限把它挡了——共同部分只占 35%（154 / 445 行）。
+  现在低覆盖率的候选不再直接否掉：共同部分仍有 **30 行以上且逐字相似度 ≥ 0.95**
+  时判为疑似已优选，两三条零星行巧合不再可能误判。
+- **疑似已优选漏判：内容是通过别的提交进到当前分支的。** 实测 `0943922`
+  （`【全流程问题处理】商品发布退回问题处理3`）：两个文件分别是 `1104cf3a` 和
+  `e0960fb7` 带进 `sh-mock` 的，标题、作者、提交粒度全对不上，标题配对永远
+  看不到。新增按**文件内容**的兜底：`git rev-list --objects` 取当前分支该路径
+  历史上出现过的全部 blob，再用 `git cat-file --batch-check` 批量解析源提交
+  每个文件的落地 blob，**每个文件都能对上**才判为疑似已优选。删除的文件、落地
+  后从未在该分支出现过的文件都不计入，所以不会误判。
+
+### Changed
+
+- 新增兜底只对前两轮都没认出来的提交跑，实测一次批量调用，`sh-mall` 385 个提交
+  的对比从 3.7s 变成 4.4s，`ztb-ecmall` 254 个提交 1.8s → 3.1s。
+
 ## [1.11.0] - 2026-12-10
 
 ### Added
