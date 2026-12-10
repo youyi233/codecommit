@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.18.2] - 2026-12-10
+
+### Fixed
+
+- **分支代码优选报 `spawn ENAMETOOLONG`。** 在提交量大的仓库（ztb-szcg：
+  `release-1.0.6` 对比 `sh-main` 有 15484 个提交）里，判断「是否已优选」时
+  会把前 200 个提交涉及的路径一次塞进 `git rev-list --objects` 的路径参数，
+  365 个长路径合起来 37562 字节，超过 Windows 命令行 32767 字节上限，进程
+  根本没启动，对话框只显示一句 `spawn ENAMETOOLONG`。
+- 现在 `git rev-list`、`git show`、`git cherry-pick` 三类调用都按参数字节数
+  分批（每批约 6 KB），结果合并；优选分批执行与一次执行的历史顺序完全一致，
+  中途出错即停止。
+- 即使再遇到启动失败，也不会把 `spawn ENAMETOOLONG` 原样抛给界面：命令行
+  过长 / 找不到可执行文件都会翻成中文说明，并且不再以异常形式中断请求。
+
 ## [1.18.1] - 2026-12-10
 
 ### Added

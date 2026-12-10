@@ -289,3 +289,43 @@ test('detects nested Maven settings files and repository values', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+/**
+ * `ztb-szcg` handed 365 pathspecs to one `git rev-list` — 37 KB of command line,
+ * past the Windows limit — so the process never started and the dialog showed a
+ * bare `spawn ENAMETOOLONG`. Wide commits have to be compared in chunks.
+ */
+test('compares a branch whose commits touch hundreds of long paths', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-wide-'))
+  try {
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'Code Commit Test')
+    git(root, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(root, 'seed.txt'), 'seed\n', 'utf8')
+    git(root, 'add', '--', 'seed.txt')
+    git(root, 'commit', '-m', 'initial')
+    git(root, 'checkout', '-b', 'release')
+
+    let pathspecBytes = 0
+    for (let moduleIndex = 0; moduleIndex < 10; moduleIndex += 1) {
+      const directory = join(root, 'src', 'main', 'java', 'com', 'shenhuo', 'fuli', `module${moduleIndex}`, 'processor', 'handler')
+      await mkdir(directory, { recursive: true })
+      for (let file = 0; file < 45; file += 1) {
+        // Long names on purpose: the point is the total argv size, not the count.
+        const name = `VeryLongComponentRequestHandlerNumber${file}.java`
+        await writeFile(join(directory, name), `// ${moduleIndex}-${file}\n`, 'utf8')
+        pathspecBytes += `src/main/java/com/shenhuo/fuli/module${moduleIndex}/processor/handler/${name}`.length + 1
+      }
+      git(root, 'add', '-A')
+      git(root, 'commit', '-m', `wide commit ${moduleIndex}`)
+    }
+    assert.ok(pathspecBytes > 32_767, `pathspec bytes ${pathspecBytes} must overflow a Windows command line`)
+
+    git(root, 'checkout', 'main')
+    const compare = await gitBranchCompare(root, 'release')
+    assert.equal(compare.commits.length, 10)
+    assert.equal(compare.commits.some(commit => commit.picked || commit.likelyPicked), false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
