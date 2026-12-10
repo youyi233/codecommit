@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-10
+
+### Added
+
+- **分支代码优选**现在会标出哪些提交的内容已经在当前分支里了。判断用
+  `git cherry <current> <target>`，它按 patch id 比对，所以 cherry-pick 过的
+  提交即使 hash 已经变了也能识别出来。
+  - 已优选的提交整条变灰，并带 **已优选** 徽章。
+  - 仍然可以手动勾选（只变灰，不屏蔽），hover 有说明。
+  - 默认不再预先勾选它们；**全选未优选** 只勾未被优选的提交，避免选中后
+    cherry-pick 出空提交。
+  - 底部提示会显示「N 个提交已在当前分支存在（灰色，仍可勾选）」。
+- 对比接口的返回里每个提交新增 `picked: boolean` 字段。
+
 ## [1.6.3] - 2026-12-10
 
 ### Fixed

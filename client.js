@@ -1809,7 +1809,7 @@ window.__ModuleLoader__.load({
           .then(result => {
             if (!active) return
             setCompare(result)
-            setSelected(new Set((result.commits || []).map(commit => commit.hash)))
+            setSelected(new Set((result.commits || []).filter(commit => !commit.picked).map(commit => commit.hash)))
           })
           .catch(compareError => { if (active) setError(compareError.message) })
           .finally(() => { if (active) setComparing(false) })
@@ -1879,13 +1879,19 @@ window.__ModuleLoader__.load({
                           h('button', {
                             type: 'button',
                             className: 'cc-link-button',
-                            onClick: () => setSelected(current => current.size === compare.commits.length
-                              ? new Set()
-                              : new Set(compare.commits.map(commit => commit.hash))),
-                          }, selected.size === compare.commits.length ? '取消全选' : '全选')),
+                            onClick: () => setSelected(current => {
+                              const pickable = compare.commits.filter(commit => !commit.picked)
+                              if (pickable.length === 0) return current
+                              const allPicked = pickable.every(commit => current.has(commit.hash))
+                              return allPicked ? new Set() : new Set(pickable.map(commit => commit.hash))
+                            }),
+                          }, compare.commits.some(commit => commit.picked) ? '全选未优选' : '全选')),
                         compare.commits.map(commit => h('label', {
                           key: commit.hash,
-                          className: 'cc-compare-commit' + (selected.has(commit.hash) ? ' is-selected' : ''),
+                          className: 'cc-compare-commit'
+                            + (selected.has(commit.hash) ? ' is-selected' : '')
+                            + (commit.picked ? ' is-picked' : ''),
+                          title: commit.picked ? '这个提交的内容已经在当前分支里了（按 patch 比对），仍可手动勾选。' : null,
                         },
                         h('input', {
                           type: 'checkbox',
@@ -1899,11 +1905,17 @@ window.__ModuleLoader__.load({
                         }),
                         h('span', { className: 'cc-compare-commit-main' },
                           h('strong', null, commit.subject),
-                          h('small', null, `${commit.shortHash} · ${commit.author} · ${String(commit.date || '').slice(0, 10)}`)))))) : null,
+                          h('small', null,
+                            `${commit.shortHash} · ${commit.author} · ${String(commit.date || '').slice(0, 10)}`,
+                            commit.picked ? h('em', { className: 'cc-picked-tag' }, '已优选') : null)))))) : null,
                   error ? h('div', { className: 'cc-banner cc-banner-error' },
                     h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null)),
           h('div', { className: 'cc-compare-footer' },
-            h('span', { className: 'cc-muted' }, comparing ? '正在对比…' : '优选会直接在当前分支上创建 cherry-pick 提交。'),
+            h('span', { className: 'cc-muted' }, comparing
+              ? '正在对比…'
+              : compare?.commits?.some(commit => commit.picked)
+                ? `${compare.commits.filter(commit => commit.picked).length} 个提交已在当前分支存在（灰色，仍可勾选）。`
+                : '优选会直接在当前分支上创建 cherry-pick 提交。'),
             h('div', { className: 'cc-inline-actions' },
               h(Button, { onClick: onClose }, '关闭'),
               h(Button, {
@@ -3148,6 +3160,10 @@ window.__ModuleLoader__.load({
       .cc-compare-commits-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; background: var(--cc-sunken); font-size: 11.5px; position: sticky; top: 0; z-index: 1; flex: none; }
       .cc-compare-commit { display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; border-top: 1px solid var(--cc-line); cursor: pointer; }
       .cc-compare-commit.is-selected { background: color-mix(in srgb, var(--cc-accent) 5%, transparent); }
+      .cc-compare-commit.is-picked { opacity: .5; }
+      .cc-compare-commit.is-picked.is-selected { opacity: .78; }
+      .cc-compare-commit.is-picked strong { color: var(--cc-muted); font-weight: 500; }
+      .cc-picked-tag { margin-left: 6px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--cc-line); color: var(--cc-muted); font-style: normal; font-size: 9.5px; }
       .cc-compare-commit input { margin-top: 2px; accent-color: var(--cc-accent); }
       .cc-compare-commit-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
       .cc-compare-commit-main strong { font-size: 11.5px; font-weight: 550; }
