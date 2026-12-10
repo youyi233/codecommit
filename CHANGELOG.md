@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.2] - 2026-12-10
+
+### Fixed
+
+- **疑似已优选漏判：优选时多带了一个无关文件。** 实测 `8ee3ff6`
+  （`【全流程问题处理20261012】 商品审核问题处理2`，louhuan）：源分支这个
+  提交改 2 个文件（+14 / -1），落到当前分支的 `69f8a6d` 改 3 个文件
+  （+17 / -4）——多带了 `EcmWelfareBeanWorkflowAction.java`（+3 / -3）。
+  两个共同改动的文件补丁逐字相同，却因为预筛拿**整个提交**的增删总量算差值
+  （`|14-17| + |1-4| = 6` > 阈值 `5.4`）被直接排除，压根没走到内容比对。
+  现在预筛只统计**双方共同改动**的文件，多带文件的 churn 不再影响判定。
+
+### Added
+
+- **弱证据下限**：要求源提交至少 **50%** 的改动落在双方共同改动的文件里。
+  没有这道下限，放宽 churn 之后「同标题 + 只碰巧改到同一个文件」就可能误判。
+- 两个回归测试：多带文件的优选要认出来（`likelyPicked = true`），同标题不同
+  内容的提交不能误判（`likelyPicked = false`）。
+
 ## [1.10.1] - 2026-12-10
 
 ### Fixed

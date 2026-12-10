@@ -57,6 +57,75 @@ test('reads history, commit detail, branch comparison, and cherry-picks a commit
   }
 })
 
+test('marks a pick that bundles an extra file as likely picked', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-likely-'))
+  try {
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'louhuan')
+    git(root, 'config', 'user.email', 'louhuan@example.invalid')
+    for (const name of ['a.txt', 'b.txt', 'c.txt']) {
+      await writeFile(join(root, name), 'base\n', 'utf8')
+    }
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', 'base')
+
+    const subject = '【全流程问题处理20261012】 商品审核问题处理2'
+    git(root, 'checkout', '-b', 'feature')
+    await writeFile(join(root, 'a.txt'), 'base\nfix\n', 'utf8')
+    await writeFile(join(root, 'b.txt'), 'base\nfix\n', 'utf8')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', subject)
+    const sourceHash = git(root, 'rev-parse', 'HEAD')
+
+    git(root, 'checkout', 'main')
+    // Same author, same subject, same two files, plus an unrelated third file.
+    await writeFile(join(root, 'a.txt'), 'base\nfix\n', 'utf8')
+    await writeFile(join(root, 'b.txt'), 'base\nfix\n', 'utf8')
+    await writeFile(join(root, 'c.txt'), 'base\nunrelated\n', 'utf8')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', subject)
+
+    const compare = await gitBranchCompare(root, 'feature')
+    const commit = compare.commits.find(item => item.hash === sourceHash)
+    assert.equal(commit.picked, false)
+    assert.equal(commit.likelyPicked, true)
+    assert.equal(commit.isMerge, false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('does not mark a same-titled commit with different content as picked', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-nolikely-'))
+  try {
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'louhuan')
+    git(root, 'config', 'user.email', 'louhuan@example.invalid')
+    await writeFile(join(root, 'a.txt'), 'base\n', 'utf8')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', 'base')
+
+    const subject = '同名提交'
+    git(root, 'checkout', '-b', 'feature')
+    await writeFile(join(root, 'a.txt'), 'base\n我改的内容\n', 'utf8')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', subject)
+    const sourceHash = git(root, 'rev-parse', 'HEAD')
+
+    git(root, 'checkout', 'main')
+    await writeFile(join(root, 'a.txt'), 'base\n完全不同的内容\n', 'utf8')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', subject)
+
+    const compare = await gitBranchCompare(root, 'feature')
+    const commit = compare.commits.find(item => item.hash === sourceHash)
+    assert.equal(commit.picked, false)
+    assert.equal(commit.likelyPicked, false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('detects nested Maven settings files and repository values', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-detect-'))
   try {
