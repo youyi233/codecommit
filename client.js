@@ -96,9 +96,152 @@ window.__ModuleLoader__.load({
       return data
     }
 
-    // Above this many changed files, base names start repeating and the path is
-    // what actually identifies a file.
-    const FULL_PATH_THRESHOLD = 100
+    // ---- change list as a directory tree ----------------------------------
+    // A flat feed of 6000 paths cannot express "this whole folder is build
+    // output": the user has to tick thousands of rows before they can ignore one
+    // directory. The tree gives every folder a checkbox, a count, and its own
+    // ignore button.
+    function buildFileTree(files) {
+      const root = { name: '', path: '', dirs: new Map(), files: [], depth: -1 }
+      for (const file of files) {
+        const parts = String(file.path || '').split('/')
+        const last = parts.length - 1
+        let node = root
+        for (let index = 0; index < last; index += 1) {
+          const name = parts[index]
+          if (!name) continue
+          let child = node.dirs.get(name)
+          if (!child) {
+            child = {
+              name,
+              path: parts.slice(0, index + 1).join('/'),
+              dirs: new Map(),
+              files: [],
+              depth: index,
+            }
+            node.dirs.set(name, child)
+          }
+          node = child
+        }
+        node.files.push(file)
+      }
+      return root
+    }
+
+    // Editors fold a chain of single-child folders into one row; Java sources sit
+    // ten levels deep and nobody wants ten rows of one folder each.
+    function foldDir(node) {
+      let label = node.name
+      let current = node
+      while (current.files.length === 0 && current.dirs.size === 1) {
+        current = [...current.dirs.values()][0]
+        label = `${label}/${current.name}`
+      }
+      return { label, node: current }
+    }
+
+    // Per-directory totals for checkboxes (all / partial / none) and for
+    // "ignore this folder", so a row never has to walk the tree again.
+    function measureTree(root, selectedPaths) {
+      const stats = new Map()
+      const walk = node => {
+        let count = node.files.length
+        let selectable = 0
+        let selected = 0
+        const selectablePaths = []
+        const allFiles = []
+        for (const file of node.files) {
+          allFiles.push(file)
+          if (file.conflicted) continue
+          selectable += 1
+          selectablePaths.push(file.path)
+          if (selectedPaths.has(file.path)) selected += 1
+        }
+        for (const child of node.dirs.values()) {
+          const nested = walk(child)
+          count += nested.count
+          selectable += nested.selectable
+          selected += nested.selected
+          // push(...nested) blows the argument limit once a directory holds
+          // tens of thousands of files; a plain loop has no such ceiling.
+          for (const path of nested.selectablePaths) selectablePaths.push(path)
+          for (const file of nested.allFiles) allFiles.push(file)
+        }
+        const result = { count, selectable, selected, selectablePaths, allFiles }
+        stats.set(node.path, result)
+        return result
+      }
+      walk(root)
+      return stats
+    }
+
+    function flattenTree(root, stats, collapsed) {
+      const rows = []
+      const walk = (node, depth) => {
+        for (const child of node.dirs.values()) {
+          const folded = foldDir(child)
+          rows.push({
+            kind: 'dir',
+            key: child.path,
+            label: folded.label,
+            path: folded.node.path,
+            depth,
+            stats: stats.get(folded.node.path),
+          })
+          if (!collapsed.has(child.path)) walk(folded.node, depth + 1)
+        }
+        for (const file of node.files) {
+          rows.push({ kind: 'file', key: file.path, file, depth })
+        }
+      }
+      walk(root, 0)
+      return rows
+    }
+
+    function filterFileTree(root, needle) {
+      const walk = node => {
+        const files = node.files.filter(file => file.path.toLowerCase().includes(needle))
+        const dirs = new Map()
+        for (const [name, child] of node.dirs) {
+          const kept = walk(child)
+          if (kept) dirs.set(name, kept)
+        }
+        if (files.length === 0 && dirs.size === 0) return null
+        return { name: node.name, path: node.path, depth: node.depth, files, dirs }
+      }
+      return walk(root)
+    }
+
+    // Small lists are easier to scan fully open; a 6000-file repo has to start
+    // folded or the tree is just a taller flat list.
+    function defaultCollapsed(root, fileCount) {
+      const collapsed = new Set()
+      if (fileCount <= 50) return collapsed
+      const walk = node => {
+        for (const child of node.dirs.values()) {
+          if (child.depth >= 3) collapsed.add(child.path)
+          walk(child)
+        }
+      }
+      walk(root)
+      return collapsed
+    }
+
+    function TreeCheck({ checked, partial, disabled, onChange, label }) {
+      const ref = useRef(null)
+      useEffect(() => {
+        if (ref.current) ref.current.indeterminate = Boolean(partial && !checked)
+      }, [partial, checked])
+      return h('input', {
+        ref,
+        type: 'checkbox',
+        className: 'cc-check',
+        checked,
+        disabled,
+        onChange,
+        'aria-label': label,
+      })
+    }
 
     function shortPath(path) {
       const parts = String(path || '').split(/[\\/]/)
@@ -984,6 +1127,20 @@ window.__ModuleLoader__.load({
         })
       }
 
+      // Selecting a folder has to be one state update, not N: a directory can
+      // hold thousands of files and firing a toggle per file would re-render the
+      // whole list each time.
+      function togglePaths(paths, select) {
+        setSelectedPaths(current => {
+          const next = new Set(current)
+          for (const path of paths) {
+            if (select) next.add(path)
+            else next.delete(path)
+          }
+          return next
+        })
+      }
+
       function setBlockChoice(index, choice) {
         setChoices(current => {
           const existing = current[index] || { choice: '', text: '' }
@@ -1258,6 +1415,7 @@ window.__ModuleLoader__.load({
                   busy,
                   canPush,
                   onToggle: togglePath,
+                  onToggleMany: togglePaths,
                   allCommittable: files.filter(file => !file.conflicted).length,
                   onToggleAll: () => {
                     if (selectedCount === files.filter(file => !file.conflicted).length) setSelectedPaths(new Set())
@@ -3073,21 +3231,20 @@ window.__ModuleLoader__.load({
 
     function ChangesPane({
       repo, files, filter, setFilter, selectedPaths, selectedCount, allCommittable, message, setMessage,
-      busy, canPush, onToggle, onToggleAll, onDiff, onIgnore, onIgnoreByExt, onCommit, onCommitPush, onPush,
+      busy, canPush, onToggle, onToggleMany, onToggleAll, onDiff, onIgnore, onIgnoreByExt, onCommit, onCommitPush, onPush,
     }) {
       const [query, setQuery] = useState('')
       const [visible, setVisible] = useState(240)
       const [pending, setPending] = useState(null)
       const [pendingOpen, setPendingOpen] = useState(false)
-      // A repo with hundreds of changed files always has duplicates of the same
-      // base name, so the path becomes the identifying part and is shown in full
-      // by default. Below the threshold it is just noise.
-      const [fullPath, setFullPath] = useState((repo.files || []).length > FULL_PATH_THRESHOLD)
+      // Folders are the unit people actually select and ignore, so the list is a
+      // tree by default; flat stays one click away for a quick scan.
+      const [tree, setTree] = useState(true)
+      const [collapsed, setCollapsed] = useState(() => new Set())
       useEffect(() => setVisible(240), [filter, query])
       useEffect(() => {
         setQuery('')
         setVisible(240)
-        setFullPath((repo.files || []).length > FULL_PATH_THRESHOLD)
         // A clean worktree is exactly the case where the user cannot see what a
         // push would send, so open the list by default.
         setPendingOpen(files.length === 0)
@@ -3113,8 +3270,46 @@ window.__ModuleLoader__.load({
         if (left.conflicted !== right.conflicted) return left.conflicted ? -1 : 1
         return left.path.localeCompare(right.path)
       }), [files])
-      const matched = sorted.filter(file => !query.trim() || file.path.toLowerCase().includes(query.trim().toLowerCase()))
-      const visibleFiles = matched.slice(0, visible)
+      const treeRoot = useMemo(() => buildFileTree(sorted), [sorted])
+      // Only a repo switch resets the folding; refreshing the status must not
+      // snap shut the folders the user just opened.
+      useEffect(() => {
+        setCollapsed(defaultCollapsed(buildFileTree(sorted), sorted.length))
+      }, [repo.path])
+      const needle = query.trim().toLowerCase()
+      const listState = useMemo(() => {
+        const root = needle ? filterFileTree(treeRoot, needle) : treeRoot
+        if (!root) return { rows: [], total: 0 }
+        const stats = measureTree(root, selectedPaths)
+        return {
+          rows: flattenTree(root, stats, needle ? new Set() : collapsed),
+          total: stats.get('')?.count || 0,
+        }
+      }, [treeRoot, needle, collapsed, selectedPaths])
+      const rows = listState.rows
+      const visibleRows = rows.slice(0, visible)
+      const toggleDir = key => setCollapsed(current => {
+        const next = new Set(current)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        return next
+      })
+      const toggleAllDirs = () => {
+        if (collapsed.size > 0) {
+          setCollapsed(new Set())
+          return
+        }
+        const next = new Set()
+        const walk = node => {
+          for (const child of node.dirs.values()) {
+            next.add(child.path)
+            walk(child)
+          }
+        }
+        walk(treeRoot)
+        setCollapsed(next)
+      }
+      const matchedCount = needle ? listState.total : files.length
       return h('div', { className: 'cc-pane' },
         h('div', { className: 'cc-pane-toolbar' },
           h('div', { className: 'cc-filters' },
@@ -3128,11 +3323,17 @@ window.__ModuleLoader__.load({
           h('div', { className: 'cc-toolbar-right' },
             h('button', {
               type: 'button',
-              className: 'cc-path-toggle' + (fullPath ? ' is-active' : ''),
-              onClick: () => setFullPath(current => !current),
-              title: fullPath ? '切换为只显示文件名' : '切换为显示完整文件路径',
-              'aria-pressed': fullPath ? 'true' : 'false',
-            }, fullPath ? '完整路径' : '文件名'),
+              className: 'cc-path-toggle' + (tree ? ' is-active' : ''),
+              onClick: () => setTree(current => !current),
+              title: tree ? '切换为平铺列表' : '切换为按目录层级展示',
+              'aria-pressed': tree ? 'true' : 'false',
+            }, tree ? '层级' : '平铺'),
+            tree ? h('button', {
+              type: 'button',
+              className: 'cc-path-toggle',
+              onClick: toggleAllDirs,
+              title: collapsed.size > 0 ? '展开所有目录' : '收起所有目录',
+            }, collapsed.size > 0 ? '全部展开' : '全部收起') : null,
             h('label', { className: 'cc-file-search' },
               h(Icon, { name: 'search', size: 13 }),
               h('input', {
@@ -3208,13 +3409,65 @@ window.__ModuleLoader__.load({
               ? (hasPending ? '没有未提交的修改，但还有提交没推到远程——上面可以直接推送。' : '没有未提交的修改。')
               : '切换筛选条件看看。',
           })
-          : matched.length === 0
+          : rows.length === 0
             ? h(Empty, { icon: 'search', title: '没有匹配的文件', children: '换一个文件名片段试试。' })
-          : h('div', { className: 'cc-files', role: 'list' },
-            visibleFiles.map(file => h('div', {
-              key: file.path,
+          : h('div', {
+            className: 'cc-files' + (tree ? ' cc-files-tree' : ''),
+            role: tree ? 'tree' : 'list',
+          },
+          visibleRows.map(row => {
+            if (row.kind === 'dir') {
+              const info = row.stats || { count: 0, selectable: 0, selected: 0, selectablePaths: [], allFiles: [] }
+              const open = Boolean(needle) || !collapsed.has(row.key)
+              const allSelected = info.selectable > 0 && info.selected === info.selectable
+              const partial = info.selected > 0 && info.selected < info.selectable
+              return h('div', {
+                key: `dir:${row.key}`,
+                className: 'cc-dir-row' + (allSelected ? ' is-selected' : (partial ? ' is-partial' : '')),
+                role: 'treeitem',
+                'aria-expanded': String(open),
+                style: { paddingLeft: `${10 + row.depth * 14}px` },
+              },
+              h('button', {
+                type: 'button',
+                className: 'cc-dir-toggle' + (open ? ' is-open' : ''),
+                onClick: () => toggleDir(row.key),
+                'aria-label': open ? `收起 ${row.path}` : `展开 ${row.path}`,
+              }, h(Icon, { name: 'chevron', size: 13 })),
+              h(TreeCheck, {
+                checked: allSelected,
+                partial,
+                disabled: info.selectable === 0,
+                onChange: () => onToggleMany(info.selectablePaths, !allSelected),
+                label: `选择 ${row.path} 下的 ${info.selectable} 个文件`,
+              }),
+              h('span', { className: 'cc-dir-icon' }, h(Icon, { name: 'folder', size: 14 })),
+              h('button', {
+                type: 'button',
+                className: 'cc-dir-name',
+                title: `${row.path} — 点击${open ? '收起' : '展开'}`,
+                onClick: () => toggleDir(row.key),
+              },
+              h('span', { className: 'cc-dir-label' }, row.label),
+              h('span', { className: 'cc-dir-count' }, `${formatCount(info.count)} 个文件`)),
+              info.selected > 0
+                ? h('span', { className: 'cc-dir-picked' }, `已选 ${formatCount(info.selected)}`)
+                : null,
+              h('button', {
+                type: 'button',
+                className: 'cc-icon-btn',
+                title: info.selectable === 0 ? `${row.path} 下只有冲突文件` : `忽略 ${row.path} 整个目录`,
+                'aria-label': `忽略 ${row.path}`,
+                disabled: info.selectable === 0,
+                onClick: () => onIgnore(info.allFiles),
+              }, h(Icon, { name: 'eyeOff', size: 15 })))
+            }
+            const file = row.file
+            return h('div', {
+              key: `file:${file.path}`,
               className: 'cc-file-row' + (selectedPaths.has(file.path) ? ' is-selected' : '') + (file.conflicted ? ' is-conflict' : ''),
-              role: 'listitem',
+              role: 'treeitem',
+              style: tree ? { paddingLeft: `${10 + row.depth * 14}px` } : undefined,
             },
             file.conflicted
               ? h('span', { className: 'cc-check cc-check-lock', title: '冲突文件请先在“解决冲突”中处理' }, h(Icon, { name: 'alert', size: 13 }))
@@ -3228,16 +3481,16 @@ window.__ModuleLoader__.load({
             h(StatusBadge, { file }),
             h('button', {
               type: 'button',
-              className: 'cc-file-name' + (fullPath ? ' is-full-path' : ''),
+              className: 'cc-file-name' + (tree ? '' : ' is-full-path'),
               onClick: () => (file.conflicted ? null : onDiff(file)),
               title: file.path,
             },
-            fullPath
-              ? h('span', { className: 'cc-file-dir cc-file-dir-lead' }, dirOf(file.path) ? `${dirOf(file.path)}/` : '')
-              : h('span', { className: 'cc-file-base' }, shortPath(file.path)),
-            fullPath
+            tree
               ? h('span', { className: 'cc-file-base' }, shortPath(file.path))
-              : h('span', { className: 'cc-file-dir' }, dirOf(file.path))),
+              : h('span', { className: 'cc-file-dir cc-file-dir-lead' }, dirOf(file.path) ? `${dirOf(file.path)}/` : ''),
+            tree
+              ? null
+              : h('span', { className: 'cc-file-base' }, shortPath(file.path))),
             h('span', { className: 'cc-file-flags' },
               file.conflicted ? h('span', { className: 'cc-flag cc-flag-danger' }, '冲突')
                 : file.untracked ? h('span', { className: 'cc-flag cc-flag-info' }, '未跟踪')
@@ -3256,14 +3509,18 @@ window.__ModuleLoader__.load({
               title: '查看差异',
               'aria-label': `查看 ${file.path} 的差异`,
               onClick: () => onDiff(file),
-            }, h(Icon, { name: 'diff', size: 15 })))),
-            matched.length > visibleFiles.length ? h('div', { className: 'cc-list-more' },
+            }, h(Icon, { name: 'diff', size: 15 })))
+          }),
+          rows.length > visibleRows.length
+            ? h('div', { className: 'cc-list-more' },
               h(Button, {
                 size: 'sm',
                 onClick: () => setVisible(current => current + 240),
-              }, `再显示 240 个（还有 ${matched.length - visibleFiles.length} 个）`)) : null,
-            matched.length !== files.length
-              ? h('div', { className: 'cc-list-note' }, `筛选后 ${matched.length} 个，共 ${files.length} 个`) : null),
+              }, `再显示 240 行（还有 ${rows.length - visibleRows.length} 行）`)) : null,
+          needle
+            ? h('div', { className: 'cc-list-note' },
+              `匹配 ${formatCount(matchedCount)} 个文件，共 ${formatCount(files.length)} 个`)
+            : null),
         h('div', { className: 'cc-commit-box' },
           h('textarea', {
             className: 'cc-message',
@@ -3657,6 +3914,20 @@ window.__ModuleLoader__.load({
       .cc-file-row:hover { background: color-mix(in srgb, var(--cc-ink) 3.5%, transparent); }
       .cc-file-row.is-selected { background: color-mix(in srgb, var(--cc-accent) 5%, transparent); }
       .cc-file-row.is-conflict { background: color-mix(in srgb, var(--cc-danger) 4%, transparent); }
+      .cc-dir-row { display: flex; align-items: center; gap: 7px; min-height: 34px; padding: 4px 8px 4px 10px; border-bottom: 1px solid var(--cc-line); background: color-mix(in srgb, var(--cc-ink) 2.5%, var(--cc-raised)); }
+      .cc-dir-row:hover { background: color-mix(in srgb, var(--cc-ink) 5%, var(--cc-raised)); }
+      .cc-dir-row.is-selected { background: color-mix(in srgb, var(--cc-accent) 7%, transparent); }
+      .cc-dir-row.is-partial { background: color-mix(in srgb, var(--cc-accent) 3.5%, transparent); }
+      .cc-dir-toggle { width: 18px; height: 18px; flex: none; border: 0; background: transparent; color: var(--cc-faint); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; }
+      .cc-dir-toggle:hover { color: var(--cc-ink); background: color-mix(in srgb, var(--cc-ink) 7%, transparent); }
+      .cc-dir-toggle svg { transition: transform .12s ease; }
+      .cc-dir-toggle.is-open svg { transform: rotate(90deg); }
+      .cc-dir-icon { display: inline-flex; flex: none; color: color-mix(in srgb, var(--cc-warn) 86%, var(--cc-muted)); }
+      .cc-dir-name { border: 0; background: transparent; padding: 0; min-width: 0; flex: 1; display: flex; align-items: baseline; gap: 7px; text-align: left; cursor: pointer; color: var(--cc-ink); }
+      .cc-dir-name:hover .cc-dir-label { text-decoration: underline; }
+      .cc-dir-label { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-dir-count { color: var(--cc-muted); font-size: 10.5px; flex: none; }
+      .cc-dir-picked { color: var(--cc-accent); font-size: 10.5px; flex: none; }
       .cc-check { width: 15px; height: 15px; flex: none; accent-color: var(--cc-accent); cursor: pointer; }
       .cc-check-lock { display: inline-flex; align-items: center; justify-content: center; color: var(--cc-danger); }
       .cc-file-status { width: 20px; height: 20px; flex: none; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; font: 700 10.5px/1 Consolas, monospace; background: var(--cc-warn-soft); color: var(--cc-warn); }
@@ -3675,6 +3946,7 @@ window.__ModuleLoader__.load({
       .cc-flag-danger { background: var(--cc-danger-soft); color: var(--cc-danger); }
       .cc-icon-btn { width: 26px; height: 26px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--cc-muted); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
       .cc-icon-btn:hover { background: color-mix(in srgb, var(--cc-ink) 7%, transparent); color: var(--cc-ink); }
+      .cc-icon-btn:disabled { opacity: .35; cursor: default; background: transparent; color: var(--cc-muted); }
       .cc-commit-box { margin-top: 14px; border: 1px solid var(--cc-line); border-radius: 10px; background: var(--cc-raised); padding: 10px; }
       .cc-pending { margin-bottom: 10px; border: 1px solid color-mix(in srgb, var(--cc-info) 26%, var(--cc-line)); border-radius: 10px; background: color-mix(in srgb, var(--cc-info) 5%, var(--cc-raised)); }
       .cc-pending-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; flex-wrap: wrap; }
