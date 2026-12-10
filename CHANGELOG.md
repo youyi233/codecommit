@@ -4,6 +4,38 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.17.0] - 2026-12-10
+
+### Added
+
+- **多仓库批量优选。** 批量页头部新增「批量优选」：每个仓库一行，各带一个
+  源分支下拉（默认取所有仓库共有的分支，优先 `sh-main`/`master`/`main`/
+  `develop`/`dev`），点一次就对每个仓库读取源分支差异、只挑未优选的提交
+  cherry-pick 到各自当前分支。已优选、疑似已优选、标记无需优选和 merge 提交
+  都会跳过。仓库串行执行；任一仓库冲突立刻停下，后续仓库不再动。
+- **多仓库 Maven install + 一键打更新包。** 批量页头部新增「Maven 更新包」：
+  按顺序逐个跑 install，结束后把构建成功仓库的 `target` 产物收集成
+  `仓库名/模块/target/xxx.war` 结构，打成 **桌面\更新包\更新包-年月日-时分.rar**。
+  输出目录和文件名可以在对话框里改，生成后可一键打开所在文件夹。失败的仓库
+  不进包；一个都没成功则直接报错，不生成空包。
+- 后端新增 `lib/package.js`：扫描 `target` 产物（只收 jar/war/zip，跳过
+  `-sources`/`-javadoc`/`-tests`/`-shaded`/`*.original`）、复制到暂存目录、
+  调 WinRAR 的 `Rar.exe` 归档；`Rar.exe` 自动在常见安装目录和 `PATH` 里查找，
+  支持 `DSH_CODE_COMMIT_RAR` 覆盖。
+- 新接口 `POST /artifacts`（列某仓库产物）、`POST /package`（多仓库打包）、
+  `POST /reveal`（在文件管理器里定位 rar）；工具动作新增 `package`
+  （`repoDirs` + `packageName` + `packageDir`）。
+
+### Changed
+
+- 7-Zip 能读 rar 但不能写 rar，所以生成更新包依赖 WinRAR；检测不到时返回明确
+  提示而不是生成 `.zip` 冒充。
+
+### Tests
+
+- 45 → **49 个用例**：产物扫描会跳过伴生 jar、真实打成 `.rar` 并校验归档路径、
+  没有产物时抛 `PACKAGE_EMPTY`、归档内保持模块层级。
+
 ## [1.16.2] - 2026-12-10
 
 ### Fixed

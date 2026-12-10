@@ -439,6 +439,8 @@ window.__ModuleLoader__.load({
       const [branchState, setBranchState] = useState(null)
       const [compareState, setCompareState] = useState(null)
       const [mavenState, setMavenState] = useState(null)
+      const [batchPick, setBatchPick] = useState(null)
+      const [batchMaven, setBatchMaven] = useState(null)
       const [view, setView] = useState('search')
       const [tab, setTab] = useState('changes')
       const [filter, setFilter] = useState('all')
@@ -626,11 +628,13 @@ window.__ModuleLoader__.load({
           else if (branchState) setBranchState(null)
           else if (compareState) setCompareState(null)
           else if (mavenState) setMavenState(null)
+          else if (batchPick) setBatchPick(null)
+          else if (batchMaven) setBatchMaven(null)
           else if (diffState) setDiffState(null)
         }
         window.addEventListener('keydown', handler)
         return () => window.removeEventListener('keydown', handler)
-      }, [confirmState, aiState, batchReport, branchState, compareState, mavenState, diffState])
+      }, [confirmState, aiState, batchReport, branchState, compareState, mavenState, batchPick, batchMaven, diffState])
 
       const summary = scan?.summary || { repos: 0, changed: 0, conflicted: 0, unpushed: 0, git: 0, svn: 0 }
       const batchRepos = repos.filter(item => batchRepoPaths.has(item.path))
@@ -1367,6 +1371,8 @@ window.__ModuleLoader__.load({
                     onCommitPush: () => doBatchCommit(true),
                     onPush: doBatchPush,
                     onClear: clearBatchSelection,
+                    onBatchPick: () => setBatchPick({ repos: batchRepos }),
+                    onBatchMaven: () => setBatchMaven({ repos: batchRepos }),
                   })
                   : h('div', { className: 'cc-changes-view' },
               !scan && scanning ? h('div', { className: 'cc-center' }, h(Spinner, { label: '正在扫描工作区…' })) : null,
@@ -1510,6 +1516,16 @@ window.__ModuleLoader__.load({
           mavenState ? h(MavenDialog, {
             repo: mavenState.repo,
             onClose: () => setMavenState(null),
+            onDone: refreshAfterAction,
+          }) : null,
+          batchPick ? h(BatchPickDialog, {
+            repos: batchPick.repos,
+            onClose: () => setBatchPick(null),
+            onDone: refreshAfterAction,
+          }) : null,
+          batchMaven ? h(BatchMavenDialog, {
+            repos: batchMaven.repos,
+            onClose: () => setBatchMaven(null),
             onDone: refreshAfterAction,
           }) : null,
           confirmState ? h(ConfirmOverlay, { state: confirmState, onClose: () => setConfirmState(null) }) : null,
@@ -2639,10 +2655,355 @@ window.__ModuleLoader__.load({
               }, picking ? '优选中…' : `优选 ${selected.size} 个提交`)))))
     }
 
+    // Multi-repo cherry-pick. Each repo keeps its own source branch, but the
+    // common branch names are picked up automatically so the usual "everyone
+    // follows sh-main" case needs no setup.
+    function BatchPickDialog({ repos, onClose, onDone }) {
+      const [rows, setRows] = useState(() => repos.map(repo => ({
+        path: repo.path,
+        name: repo.name,
+        current: repo.branch || '',
+        options: [],
+        source: '',
+        error: '',
+        status: 'idle',
+        note: '等待',
+      })))
+      const [loading, setLoading] = useState(true)
+      const [running, setRunning] = useState(false)
+      const [error, setError] = useState('')
+      const alive = useRef(true)
+      useEffect(() => () => { alive.current = false }, [])
+
+      useEffect(() => {
+        let active = true
+        const load = async () => {
+          const loaded = []
+          for (const repo of repos) {
+            try {
+              const data = await api('/branches', { repo: repo.path })
+              const names = [...new Set([...(data.local || []), ...(data.remote || [])]
+                .map(branch => branch.replace(/^origin\//, '')))]
+                .filter(branch => branch && branch !== data.current)
+              loaded.push({
+                path: repo.path,
+                name: repo.name,
+                current: data.current || repo.branch || '',
+                options: names,
+                source: '',
+                error: '',
+                status: 'idle',
+                note: '等待',
+              })
+            } catch (branchError) {
+              loaded.push({
+                path: repo.path,
+                name: repo.name,
+                current: repo.branch || '',
+                options: [],
+                source: '',
+                error: branchError.message,
+                status: 'idle',
+                note: '读取分支失败',
+              })
+            }
+          }
+          const usable = loaded.filter(row => row.options.length > 0)
+          const common = usable.length > 0
+            ? usable.reduce(
+              (acc, row) => acc.filter(branch => row.options.includes(branch)),
+              usable[0].options,
+            )
+            : []
+          const preferred = ['sh-main', 'master', 'main', 'develop', 'dev']
+            .find(branch => common.includes(branch)) || common[0] || ''
+          if (!active) return
+          setRows(loaded.map(row => ({
+            ...row,
+            source: row.options.includes(preferred) ? preferred : (row.options[0] || ''),
+          })))
+          setLoading(false)
+        }
+        void load()
+        return () => { active = false }
+      }, [])
+
+      const ready = rows.filter(row => row.source && !row.error)
+      const patch = (path, next) => setRows(current => current.map(row => (
+        row.path === path ? { ...row, ...next } : row
+      )))
+
+      async function start() {
+        setRunning(true)
+        setError('')
+        for (const row of rows) {
+          if (!alive.current) return
+          if (!row.source) {
+            patch(row.path, { status: 'failed', note: row.error || '没有可选的源分支' })
+            continue
+          }
+          patch(row.path, { status: 'running', note: `读取 ${row.source} 的未优选提交…` })
+          try {
+            const compare = await api('/branch/compare', { repo: row.path, branch: row.source })
+            const candidates = (compare.commits || []).filter(commit => (
+              !commit.picked && !commit.likelyPicked && !commit.skipped && !commit.isMerge
+            ))
+            if (candidates.length === 0) {
+              patch(row.path, { status: 'empty', note: '没有待优选的提交' })
+              continue
+            }
+            patch(row.path, { status: 'running', note: `优选中 ${candidates.length} 个提交…` })
+            const result = await api('/cherry-pick', {
+              repo: row.path,
+              commits: candidates.map(commit => commit.hash),
+            })
+            if (result?.conflicted || result?.ok === false) {
+              // A conflict leaves the repo mid-cherry-pick; running the next one
+              // would only spread the damage, so stop and hand control back.
+              patch(row.path, { status: 'failed', note: '优选中途冲突，已停止后续仓库' })
+              setError(`${row.name} 优选时发生冲突，请先在这个仓库解决冲突，再继续其它仓库。`)
+              break
+            }
+            patch(row.path, {
+              status: 'done',
+              note: `已优选 ${result?.picked?.length || candidates.length} 个提交`,
+            })
+          } catch (pickError) {
+            patch(row.path, { status: 'failed', note: pickError.message })
+            setError(`${row.name} 优选失败：${pickError.message}`)
+            break
+          }
+        }
+        if (!alive.current) return
+        setRunning(false)
+        onDone?.()
+      }
+
+      const statusText = status => status === 'done' ? '已优选'
+        : status === 'failed' ? '失败'
+          : status === 'empty' ? '无需优选'
+            : status === 'running' ? '进行中' : '等待'
+
+      return h('div', {
+        className: 'cc-overlay',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': '批量优选',
+      },
+      h('div', { className: 'cc-overlay-card cc-maven-card' },
+        h('div', { className: 'cc-overlay-head' },
+          h('div', null,
+            h('strong', null, '批量优选'),
+            h('p', null, `${rows.length} 个仓库，把各自源分支上未优选的提交 cherry-pick 到当前分支`)),
+          h('button', {
+            type: 'button',
+            className: 'cc-icon-btn',
+            onClick: onClose,
+            'aria-label': '关闭批量优选',
+          }, h(Icon, { name: 'close', size: 17 }))),
+        h('div', { className: 'cc-maven-body' },
+          error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
+            h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
+          loading
+            ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取各仓库的分支…' }))
+            : h('div', { className: 'cc-pick-list' },
+              rows.map(row => h('div', { key: row.path, className: 'cc-pick-row' },
+                h('div', { className: 'cc-pick-name' },
+                  h('b', null, row.name),
+                  h('small', { title: row.path }, row.error || `当前分支 ${row.current || '未知'}`)),
+                h('select', {
+                  className: 'cc-pick-source',
+                  value: row.source,
+                  disabled: running || !row.options.length,
+                  onChange: event => patch(row.path, { source: event.target.value }),
+                  'aria-label': `${row.name} 的源分支`,
+                },
+                row.options.length
+                  ? row.options.map(branch => h('option', { key: branch, value: branch }, branch))
+                  : h('option', { value: '' }, '无可用分支')),
+                h('span', {
+                  className: 'cc-pick-result',
+                  'data-status': row.status,
+                  title: row.note,
+                }, statusText(row.status))))),
+          h('p', { className: 'cc-muted cc-maven-note' },
+            '只挑「未优选」的提交，已优选、疑似已优选、标记无需优选的都会跳过。任一仓库冲突会立刻停下。')),
+        h('div', { className: 'cc-maven-footer' },
+          h('span', { className: 'cc-muted' }, `可执行 ${ready.length}/${rows.length} 个仓库`),
+          h('div', { className: 'cc-inline-actions' },
+            h(Button, { onClick: onClose }, '关闭'),
+            h(Button, {
+              tone: 'primary',
+              icon: 'sparkle',
+              onClick: start,
+              disabled: running || loading || ready.length === 0,
+            }, running ? '优选中…' : `开始优选 ${ready.length} 个仓库`)))))
+    }
+
+    // Sequential install across the selected repos, then one .rar update package
+    // built from every target folder that produced an artifact.
+    function BatchMavenDialog({ repos, onClose, onDone }) {
+      const [rows, setRows] = useState(() => repos.map(repo => ({
+        path: repo.path,
+        name: repo.name,
+        status: 'idle',
+        note: '等待',
+        log: '',
+      })))
+      const [packDir, setPackDir] = useState('')
+      const [packName, setPackName] = useState('')
+      const [packed, setPacked] = useState(null)
+      const [running, setRunning] = useState(false)
+      const [error, setError] = useState('')
+      const alive = useRef(true)
+      const logRef = useRef(null)
+      useEffect(() => () => { alive.current = false }, [])
+
+      const patch = (path, next) => setRows(current => current.map(row => (
+        row.path === path ? { ...row, ...next } : row
+      )))
+      const activeRow = rows.find(row => row.status === 'running')
+      const lastLog = activeRow?.log || [...rows].reverse().find(row => row.log)?.log || ''
+
+      useEffect(() => {
+        if (!logRef.current) return
+        logRef.current.scrollTop = logRef.current.scrollHeight
+      }, [lastLog])
+
+      async function run() {
+        setRunning(true)
+        setError('')
+        setPacked(null)
+        const succeeded = []
+        for (const row of rows) {
+          if (!alive.current) return
+          patch(row.path, { status: 'running', note: '启动 Maven…', log: '' })
+          try {
+            let job = (await api('/maven/start', { repo: row.path })).job
+            while (job.status === 'running') {
+              await new Promise(resolve => setTimeout(resolve, 1200))
+              if (!alive.current) return
+              job = await api('/maven/status', { job: job.id })
+              patch(row.path, { status: 'running', note: '构建中…', log: String(job.log || '') })
+            }
+            if (job.status === 'success') {
+              patch(row.path, { status: 'done', note: '构建成功', log: String(job.log || '') })
+              succeeded.push(row)
+            } else {
+              patch(row.path, { status: 'failed', note: job.error || '构建失败', log: String(job.log || '') })
+            }
+          } catch (runError) {
+            patch(row.path, { status: 'failed', note: runError.message })
+          }
+        }
+        if (!alive.current) return
+        if (succeeded.length > 0) {
+          try {
+            const result = await api('/package', {
+              repos: succeeded.map(row => ({ repo: row.path, name: row.name })),
+              directory: packDir.trim() || undefined,
+              name: packName.trim() || undefined,
+            })
+            if (alive.current) setPacked(result)
+          } catch (packError) {
+            if (alive.current) setError(`构建已完成，但打包失败：${packError.message}`)
+          }
+        } else {
+          setError('所有仓库都构建失败，没有可打包的产物。')
+        }
+        if (!alive.current) return
+        setRunning(false)
+        onDone?.()
+      }
+
+      const statusText = status => status === 'done' ? '成功'
+        : status === 'failed' ? '失败'
+          : status === 'running' ? '构建中' : '等待'
+
+      return h('div', {
+        className: 'cc-overlay',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': '批量 Maven install',
+      },
+      h('div', { className: 'cc-overlay-card cc-maven-card' },
+        h('div', { className: 'cc-overlay-head' },
+          h('div', null,
+            h('strong', null, '批量 Maven install'),
+            h('p', null, `${rows.length} 个仓库依次构建，结束后把 target 产物打成 .rar 更新包`)),
+          h('button', {
+            type: 'button',
+            className: 'cc-icon-btn',
+            onClick: onClose,
+            'aria-label': '关闭批量构建',
+          }, h(Icon, { name: 'close', size: 17 }))),
+        h('div', { className: 'cc-maven-body' },
+          error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
+            h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
+          h('div', { className: 'cc-pick-list' },
+            rows.map(row => h('div', { key: row.path, className: 'cc-pick-row' },
+              h('div', { className: 'cc-pick-name' },
+                h('b', null, row.name),
+                h('small', { title: row.path }, row.note)),
+              h('span', {
+                className: 'cc-maven-status',
+                'data-status': row.status === 'done' ? 'success' : row.status,
+              }, statusText(row.status))))),
+          h('div', { className: 'cc-pack-options' },
+            h('label', null,
+              h('span', null, '输出目录'),
+              h('input', {
+                value: packDir,
+                onChange: event => setPackDir(event.target.value),
+                placeholder: '留空 = 桌面\\更新包',
+                disabled: running,
+              })),
+            h('label', null,
+              h('span', null, '文件名'),
+              h('input', {
+                value: packName,
+                onChange: event => setPackName(event.target.value),
+                placeholder: '留空 = 更新包-年月日-时分',
+                disabled: running,
+              }))),
+          packed ? h('div', { className: 'cc-pack-result' },
+            h('div', null,
+              h('b', null, `已打包 ${packed.files.length} 个产物`),
+              packed.empty?.length
+                ? h('small', null, ` · ${packed.empty.length} 个仓库没有产物，已跳过`)
+                : null),
+            h('code', { title: packed.archive }, packed.archive),
+            h(Button, {
+              size: 'sm',
+              icon: 'folder',
+              onClick: () => api('/reveal', { path: packed.archive })
+                .then(result => {
+                  if (!result?.opened) setError(result?.reason || '无法打开文件夹。')
+                })
+                .catch(revealError => setError(revealError.message)),
+            }, '打开文件夹')) : null,
+          lastLog
+            ? h('pre', { className: 'cc-maven-log', ref: logRef },
+              lastLog.split('\n').slice(-300).join('\n'))
+            : null),
+        h('div', { className: 'cc-maven-footer' },
+          h('span', { className: 'cc-muted' },
+            running ? '关闭窗口不会终止构建。' : '失败的仓库不会进更新包，成功的照常打包。'),
+          h('div', { className: 'cc-inline-actions' },
+            h(Button, { onClick: onClose }, '关闭'),
+            h(Button, {
+              tone: 'primary',
+              icon: 'package',
+              onClick: run,
+              disabled: running,
+            }, running ? '构建中…' : '开始 install + 打包')))))
+    }
+
     function BatchPanel({
       repos, selection, message, setMessage, busy,
       onOpenRepo, onToggleRepo, onToggleAll, onToggleFile, onResolveConflict,
       onDiff, onIgnore, onCommit, onCommitPush, onPush, onClear,
+      onBatchPick, onBatchMaven,
     }) {
       const selectedCount = repos.reduce((sum, repo) => sum + (selection[repo.path]?.size || 0), 0)
       const conflictCount = repos.reduce((sum, repo) => sum + (repo.counts?.conflicted || 0), 0)
@@ -2660,6 +3021,20 @@ window.__ModuleLoader__.load({
             h('p', { className: 'cc-muted' },
               `已选择 ${selectedCount} 个文件${conflictCount ? ` · ${conflictCount} 处冲突待解决` : ''} · 所有仓库使用同一条提交说明`)),
           h('div', { className: 'cc-inline-actions' },
+            h(Button, {
+              size: 'sm',
+              icon: 'sparkle',
+              onClick: onBatchPick,
+              disabled: Boolean(busy),
+              title: '把这些仓库的未优选提交一起 cherry-pick 到各自当前分支',
+            }, '批量优选'),
+            h(Button, {
+              size: 'sm',
+              icon: 'package',
+              onClick: onBatchMaven,
+              disabled: Boolean(busy),
+              title: '依次 install，构建结束后打成一个 .rar 更新包',
+            }, 'Maven 更新包'),
             h(Button, { size: 'sm', onClick: onClear }, '清除多选'))),
         conflictCount > 0 ? h('div', { className: 'cc-banner cc-banner-warn' },
           h(Icon, { name: 'alert', size: 16 }),
@@ -4299,6 +4674,25 @@ window.__ModuleLoader__.load({
       .cc-maven-note { margin: 0; font-size: 10.8px; line-height: 1.5; }
       .cc-maven-log { margin: 0; padding: 9px 10px; border-radius: 8px; background: #0b1220; color: #cbd5e1; min-height: 180px; max-height: 34vh; overflow: auto; font: 10.5px/1.55 Consolas, "Cascadia Code", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
       .cc-maven-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 14px; flex: none; }
+      .cc-pick-list { display: flex; flex-direction: column; gap: 6px; max-height: 34vh; overflow: auto; }
+      .cc-pick-row { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); }
+      .cc-pick-name { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+      .cc-pick-name b { font-size: 12.5px; }
+      .cc-pick-name small { color: var(--cc-muted); font-size: 10.2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-pick-source { height: 27px; max-width: 200px; border: 1px solid var(--cc-line); border-radius: 6px; background: var(--cc-raised); color: var(--cc-ink); font-size: 11.5px; padding: 0 6px; flex: none; }
+      .cc-pick-result { flex: none; max-width: 34%; text-align: right; font-size: 10.5px; color: var(--cc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-pick-result[data-status=done] { color: var(--cc-ok); }
+      .cc-pick-result[data-status=failed] { color: var(--cc-danger); }
+      .cc-pick-result[data-status=running] { color: var(--cc-accent); }
+      .cc-pack-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
+      .cc-pack-options label { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+      .cc-pack-options span { color: var(--cc-muted); font-size: 10.5px; }
+      .cc-pack-options input { height: 30px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); color: var(--cc-ink); font-size: 11.5px; padding: 0 8px; outline: none; }
+      .cc-pack-options input:focus { border-color: var(--cc-accent); box-shadow: 0 0 0 2px var(--cc-accent-soft); }
+      .cc-pack-result { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 10px; border: 1px solid color-mix(in srgb, var(--cc-ok) 30%, var(--cc-line)); border-radius: 8px; background: var(--cc-ok-soft); }
+      .cc-pack-result b { font-size: 12px; color: var(--cc-ink); }
+      .cc-pack-result small { color: var(--cc-muted); font-size: 10.5px; }
+      .cc-pack-result code { flex: 1 1 260px; min-width: 0; font: 10.5px Consolas, monospace; color: var(--cc-ink); overflow-wrap: anywhere; }
       .cc-conflicts { display: grid; grid-template-columns: 218px minmax(0, 1fr); min-height: 0; flex: 1; }
       .cc-conflict-list { border-right: 1px solid var(--cc-line); background: var(--cc-sunken); min-height: 0; overflow: auto; padding: 8px; }
       .cc-conflict-list-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 4px 8px; color: var(--cc-faint); font-size: 11.5px; }
