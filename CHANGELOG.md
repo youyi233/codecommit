@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.21.0] - 2026-12-10
+
+### Added
+
+- **差异视图改成 IDEA 式并排。** 单栏 unified patch 换成一左一右两栏：每行是一个
+  行对，两侧各有行号，删除行只占左栏、新增行只占右栏、改写行左右并排（配对的是
+  同一段被替换的代码），中间 gutter 用红色/绿色/蓝色块标出这一行的结果。两栏滚动
+  同步，行号列横向滚动时固定；没有对应行的一侧用灰底表示，不会把两栏错位。
+- **并排 / 单栏随时切换。** 变更文件差异、提交详情、AI 冲突预览共用同一套视图和
+  同一个切换：并排看清「改了什么」，单栏在窄窗口里更省宽度。
+- **差异跳转。** 每个文件标题右侧有 `↑ / ↓`，在改动之间跳，大文件不必手动找。
+- **`parsePatch`：unified patch 转行对模型。** 支持多文件（提交详情一次十几个文件）、
+  新增/删除文件、重命名、`\ No newline at end of file`、以及被字节上限截断的补丁；
+  hunk 之间没显示的行折成「省略 N 行未改动」。
+
+### Changed
+
+- AI 冲突预览从单栏逐行着色改成左右两栏：左栏是冲突原文（含 `<<<<<<<` 标记），
+  右栏是 AI 合并结果，「只看改动」保留。
+- 工具 `diff` / `commitdetail` 不再把行对模型塞进返回值，只给 `diff` 文本和
+  `changes` 统计，避免模型收到几 MB 的结构体。
+
+### Fixed
+
+- 提交详情原来只渲染 patch 的前 2500 行且没有行号，现在按文件分卡片，各自带行号
+  和统计。
+
 ## [1.20.0] - 2026-12-10
 
 ### Added

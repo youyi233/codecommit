@@ -728,12 +728,20 @@ window.__ModuleLoader__.load({
 
       async function openDiff(file, repoPath = repo?.path) {
         if (!repoPath) return
-        setDiffState({ repo: repoPath, path: file.path, loading: true, error: '', diff: '', binary: false })
+        setDiffState({ repo: repoPath, path: file.path, loading: true, error: '', diff: '', patch: null, binary: false })
         try {
           const data = await api('/diff', { repo: repoPath, path: file.path })
-          setDiffState({ repo: repoPath, path: file.path, loading: false, error: '', diff: data.diff, binary: data.binary })
+          setDiffState({
+            repo: repoPath,
+            path: file.path,
+            loading: false,
+            error: '',
+            diff: data.diff,
+            patch: data.patch || null,
+            binary: data.binary,
+          })
         } catch (diffError) {
-          setDiffState({ repo: repoPath, path: file.path, loading: false, error: diffError.message, diff: '', binary: false })
+          setDiffState({ repo: repoPath, path: file.path, loading: false, error: diffError.message, diff: '', patch: null, binary: false })
         }
       }
 
@@ -2276,6 +2284,7 @@ window.__ModuleLoader__.load({
       const [data, setData] = useState(null)
       const [selected, setSelected] = useState(null)
       const [detail, setDetail] = useState(null)
+      const [diffMode, setDiffMode] = useState('split')
       const [loading, setLoading] = useState(true)
       const [detailLoading, setDetailLoading] = useState(false)
       const [error, setError] = useState('')
@@ -2321,7 +2330,6 @@ window.__ModuleLoader__.load({
         if (!keyword) return true
         return `${commit.subject} ${commit.author} ${commit.hash}`.toLowerCase().includes(keyword)
       })
-      const detailLines = String(detail?.diff || '').split('\n').slice(0, 2500)
 
       return h('div', { className: 'cc-history' },
         h('div', { className: 'cc-history-list' },
@@ -2365,19 +2373,29 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'cc-commit-refs' },
                       h('code', null, detail.commit.shortHash || detail.commit.hash),
                       ...(detail.commit.refs || []).map(ref => h('span', { key: ref }, ref)))),
-                  h('span', { className: 'cc-muted' }, `${detail.files?.length || 0} 个文件`)),
+                  h('div', { className: 'cc-commit-detail-tools' },
+                    h('span', { className: 'cc-muted' }, `${detail.files?.length || 0} 个文件`),
+                    h('div', { className: 'cc-view-switch' },
+                      h('button', {
+                        type: 'button', className: diffMode === 'split' ? 'is-active' : '',
+                        onClick: () => setDiffMode('split'),
+                      }, '并排'),
+                      h('button', {
+                        type: 'button', className: diffMode === 'unified' ? 'is-active' : '',
+                        onClick: () => setDiffMode('unified'),
+                      }, '单栏')))),
                 detail.files?.length ? h('div', { className: 'cc-commit-files' },
                   detail.files.map(file => h('div', { className: 'cc-commit-file', key: `${file.status}:${file.path}` },
                     h('span', { className: 'cc-commit-file-status' }, file.status),
                     h('span', null, file.path)))) : null,
                 h('div', { className: 'cc-commit-diff' },
-                  detailLines.map((line, index) => {
-                    const kind = line.startsWith('+++') || line.startsWith('---') ? 'meta'
-                      : line.startsWith('@@') ? 'hunk'
-                        : line.startsWith('+') ? 'add'
-                          : line.startsWith('-') ? 'del' : 'ctx'
-                    return h('div', { className: `cc-diff-line cc-diff-${kind}`, key: index },
-                      h('span', { className: 'cc-diff-text' }, line || ' '))
+                  h(PatchDiff, {
+                    patch: detail.patch,
+                    mode: diffMode,
+                    leftLabel: '父提交',
+                    rightLabel: '本次提交',
+                    emptyText: '这次提交没有文本改动。',
+                    compact: true,
                   }))) : null))
     }
 
@@ -4683,35 +4701,219 @@ window.__ModuleLoader__.load({
             h('span', { className: 'cc-line-text' }, line || ' ')))))
     }
 
+    // ---------------------------------------------------------------------
+    // IDEA-style diff. Two columns, one fixed-height row per line pair, a line
+    // number on each side, and a gutter that marks what happened to that row.
+    // The panel used to print a unified patch, which forced the reader to
+    // reconstruct the other side in their head. Unified mode stays one toggle
+    // away because a narrow panel reads better as a single column.
+    const SBS_ROW = 18
+    const PATCH_STATUS = { added: '新增', deleted: '删除', renamed: '重命名', modified: '修改' }
+
+    function unifiedFromRows(rows) {
+      const out = []
+      for (const row of rows) {
+        if (row.kind === 'skip') {
+          out.push({ kind: 'skip', text: `省略 ${row.count} 行未改动`, no: null })
+        } else if (row.kind === 'ctx') {
+          out.push({ kind: 'ctx', text: row.left?.text ?? '', no: row.right?.no ?? row.left?.no ?? null })
+        } else if (row.kind === 'change') {
+          out.push({ kind: 'del', text: row.left?.text ?? '', no: row.left?.no ?? null })
+          out.push({ kind: 'add', text: row.right?.text ?? '', no: row.right?.no ?? null })
+        } else if (row.kind === 'del') {
+          out.push({ kind: 'del', text: row.left?.text ?? '', no: row.left?.no ?? null })
+        } else {
+          out.push({ kind: 'add', text: row.right?.text ?? '', no: row.right?.no ?? null })
+        }
+      }
+      return out
+    }
+
+    function SbsBody({ rows, leftLabel, rightLabel, maxHeight = 520, renderTools }) {
+      const leftRef = useRef(null)
+      const rightRef = useRef(null)
+      const gutterRef = useRef(null)
+      const height = Math.min(Math.max(rows.length * SBS_ROW + 4, SBS_ROW * 3), maxHeight)
+
+      const changes = useMemo(() => {
+        const list = []
+        rows.forEach((row, index) => {
+          if (row.kind === 'change' || row.kind === 'del' || row.kind === 'add') list.push(index)
+        })
+        return list
+      }, [rows])
+
+      const follow = useCallback(source => {
+        const from = source === 'left' ? leftRef.current : rightRef.current
+        const to = source === 'left' ? rightRef.current : leftRef.current
+        if (!from || !to) return
+        // Assigning an identical value does not fire a scroll event, so the two
+        // panes cannot ping-pong each other.
+        if (to.scrollTop !== from.scrollTop) to.scrollTop = from.scrollTop
+        if (to.scrollLeft !== from.scrollLeft) to.scrollLeft = from.scrollLeft
+        if (gutterRef.current) gutterRef.current.style.transform = `translateY(${-from.scrollTop}px)`
+      }, [])
+      const onLeftScroll = useCallback(() => follow('left'), [follow])
+      const onRightScroll = useCallback(() => follow('right'), [follow])
+
+      // Park the target row a third of the way down, the way an editor jumps.
+      function jump(direction) {
+        const pane = leftRef.current
+        if (!pane || changes.length === 0) return
+        const line = Math.floor(pane.scrollTop / SBS_ROW)
+        const next = direction > 0
+          ? changes.find(index => index > line)
+          : [...changes].reverse().find(index => index < line)
+        if (next === undefined) return
+        pane.scrollTop = Math.max(0, next * SBS_ROW - Math.round(pane.clientHeight / 3))
+        follow('left')
+      }
+
+      const column = (side, ref, handler) => h('div', {
+        className: `cc-sbs-col is-${side}`,
+        ref,
+        onScroll: handler,
+        style: { height },
+      }, rows.map((row, index) => {
+        const cell = side === 'left' ? row.left : row.right
+        if (row.kind === 'skip') {
+          return h('div', { className: 'cc-sbs-line is-skip', key: `${side}:${index}` },
+            h('span', { className: 'cc-sbs-no' }, ''),
+            h('span', { className: 'cc-sbs-text' }, side === 'left' ? `⋯ 省略 ${row.count} 行未改动` : ''))
+        }
+        return h('div', {
+          className: `cc-sbs-line is-${side} is-${row.kind}${cell ? '' : ' is-void'}`,
+          key: `${side}:${index}`,
+        },
+        h('span', { className: 'cc-sbs-no' }, cell ? cell.no : ''),
+        h('span', { className: 'cc-sbs-text' }, cell ? cell.text : ''))
+      }))
+
+      return h('div', { className: 'cc-sbs-wrap' },
+        h('div', { className: 'cc-sbs-bar' },
+          h('div', { className: 'cc-sbs-heads' },
+            h('span', { className: 'cc-sbs-tag is-old' }, leftLabel || '原版本'),
+            h('span', { className: 'cc-sbs-gap' }),
+            h('span', { className: 'cc-sbs-tag is-new' }, rightLabel || '新版本')),
+          renderTools ? renderTools({ jump, changes: changes.length }) : null),
+        h('div', { className: 'cc-sbs' },
+          column('left', leftRef, onLeftScroll),
+          h('div', { className: 'cc-sbs-gutter' },
+            h('div', {
+              className: 'cc-sbs-marks',
+              ref: gutterRef,
+              style: { height: rows.length * SBS_ROW },
+            }, rows.map((row, index) => h('span', { key: index, className: `cc-sbs-mark is-${row.kind}` })))),
+          column('right', rightRef, onRightScroll)))
+    }
+
+    function FileDiff({ file, mode, leftLabel, rightLabel, compact }) {
+      const rows = file?.rows || []
+      const path = file?.newPath || file?.oldPath || '未知路径'
+      const added = file?.added ?? 0
+      const removed = file?.removed ?? 0
+      const tools = ({ jump, changes }) => h('div', { className: 'cc-fd-tools' },
+        h('span', { className: 'cc-fd-stat' },
+          h('b', { className: 'is-add' }, `+${added}`),
+          h('b', { className: 'is-del' }, `-${removed}`)),
+        h('button', {
+          type: 'button', className: 'cc-mini-btn', title: '上一个差异',
+          disabled: changes === 0, onClick: () => jump(-1),
+        }, '↑'),
+        h('button', {
+          type: 'button', className: 'cc-mini-btn', title: '下一个差异',
+          disabled: changes === 0, onClick: () => jump(1),
+        }, '↓'))
+
+      const body = file?.binary
+        ? h('div', { className: 'cc-fd-note' }, '二进制文件，这里不显示内容。')
+        : rows.length === 0
+          ? h('div', { className: 'cc-fd-note' }, (file?.meta || []).join(' · ') || '这个文件没有文本改动。')
+          : mode === 'unified'
+            ? h('div', { className: 'cc-uni' },
+              unifiedFromRows(rows).map((row, index) => h('div', {
+                className: `cc-uni-line is-${row.kind}`,
+                key: index,
+              },
+              h('span', { className: 'cc-uni-no' }, row.no ?? ''),
+              h('span', { className: 'cc-uni-sign' }, row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : row.kind === 'skip' ? '⋯' : ' '),
+              h('span', { className: 'cc-uni-text' }, row.text || ' '))))
+            : h(SbsBody, {
+              rows,
+              leftLabel: leftLabel || (file?.oldPath ? shortPath(file.oldPath) : '（新文件）'),
+              rightLabel: rightLabel || (file?.newPath ? shortPath(file.newPath) : '（已删除）'),
+              maxHeight: compact ? 330 : Math.round((window.innerHeight || 900) * 0.52),
+              renderTools: tools,
+            })
+
+      return h('div', { className: 'cc-fd' },
+        h('div', { className: 'cc-fd-head' },
+          h('span', { className: `cc-fd-status is-${file?.status || 'modified'}` }, PATCH_STATUS[file?.status] || '修改'),
+          h('span', { className: 'cc-fd-path', title: path }, path),
+          file?.status === 'renamed' && file?.oldPath
+            ? h('span', { className: 'cc-fd-rename' }, `← ${file.oldPath}`) : null),
+        body)
+    }
+
+    function PatchDiff({ patch, mode, leftLabel, rightLabel, emptyText, compact }) {
+      const files = (patch?.files || []).filter(file => file.rows?.length > 0 || file.binary)
+      if (files.length === 0) {
+        return h('div', { className: 'cc-fd-note' },
+          emptyText || (patch && patch.files?.length ? '只有文件属性变化，没有内容改动。' : '这个文件与目标版本内容一致。'))
+      }
+      return h('div', { className: 'cc-patch' },
+        files.map((file, index) => h(FileDiff, {
+          key: `${file.oldPath || ''}>${file.newPath || ''}#${index}`,
+          file,
+          mode,
+          compact,
+          leftLabel,
+          rightLabel,
+        })),
+        patch?.truncated ? h('div', { className: 'cc-fd-note' }, '差异太长，已截断显示。') : null)
+    }
+
     function DiffOverlay({ state, onClose }) {
-      const lines = String(state.diff || '').split('\n')
+      const [mode, setMode] = useState('split')
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '文件差异' },
         h('div', { className: 'cc-overlay-card cc-diff-card' },
           h('div', { className: 'cc-overlay-head' },
             h('div', null, h('strong', null, shortPath(state.path)), h('p', null, state.path)),
-            h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭差异' }, h(Icon, { name: 'close', size: 17 }))),
+            h('div', { className: 'cc-overlay-tools' },
+              h('div', { className: 'cc-view-switch' },
+                h('button', {
+                  type: 'button', className: mode === 'split' ? 'is-active' : '',
+                  onClick: () => setMode('split'),
+                }, '并排'),
+                h('button', {
+                  type: 'button', className: mode === 'unified' ? 'is-active' : '',
+                  onClick: () => setMode('unified'),
+                }, '单栏')),
+              h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭差异' }, h(Icon, { name: 'close', size: 17 })))),
           state.loading ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取差异…' }))
             : state.error ? h('div', { className: 'cc-banner cc-banner-error' }, h(Icon, { name: 'alert', size: 16 }), h('span', null, state.error))
               : state.binary ? h(Empty, { icon: 'file', title: '二进制文件', children: '这里不显示二进制内容。' })
                 : h('div', { className: 'cc-diff-body' },
-                  lines.map((line, index) => {
-                    const kind = line.startsWith('+++') || line.startsWith('---') ? 'meta'
-                      : line.startsWith('@@') ? 'hunk'
-                        : line.startsWith('+') ? 'add'
-                          : line.startsWith('-') ? 'del'
-                            : 'ctx'
-                    return h('div', { className: `cc-diff-line cc-diff-${kind}`, key: index },
-                      h('span', { className: 'cc-diff-gutter' }, index + 1),
-                      h('span', { className: 'cc-diff-text' }, line || ' '))
-                  }))))
+                  state.patch
+                    ? h(PatchDiff, {
+                      patch: state.patch,
+                      mode,
+                      leftLabel: '暂存区',
+                      rightLabel: '工作区',
+                      emptyText: '这个文件和暂存区内容一致。',
+                    })
+                    // A host that has not been restarted yet sends no row model;
+                    // show the raw patch rather than an empty "no changes".
+                    : h('pre', { className: 'cc-ai-preview' }, state.diff || '没有差异。'))))
     }
 
     function AiOverlay({ state, onClose, onApply, busy }) {
       const [onlyChanges, setOnlyChanges] = useState(false)
       const diff = state.data?.diff || null
-      const rows = diff && onlyChanges
-        ? collapseRows(diff.rows)
-        : diff?.rows || []
+      const side = state.data?.side || null
+      // Same row model as every other diff: the left column is the conflict file
+      // with its markers intact, so the red rows show what the model replaced.
+      const rows = side ? (onlyChanges ? collapseRows(side) : side) : []
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'AI 冲突解决' },
         h('div', { className: 'cc-overlay-card cc-ai-card' },
           h('div', { className: 'cc-overlay-head' },
@@ -4729,10 +4931,10 @@ window.__ModuleLoader__.load({
               h(Icon, { name: 'sparkle', size: 15 }),
               h('p', null, state.data.summary),
               h('span', { className: 'cc-chip' }, state.data.model)),
-            diff ? h('div', { className: 'cc-ai-diffhead' },
+            side ? h('div', { className: 'cc-ai-diffhead' },
               h('span', { className: 'cc-ai-stat' },
-                h('b', { className: 'is-add' }, `+${diff.added}`),
-                h('b', { className: 'is-del' }, `-${diff.removed}`),
+                h('b', { className: 'is-add' }, `+${diff?.added ?? 0}`),
+                h('b', { className: 'is-del' }, `-${diff?.removed ?? 0}`),
                 h('span', null, '行相对原冲突文件')),
               h('div', { className: 'cc-inline-actions' },
                 h('button', {
@@ -4740,16 +4942,14 @@ window.__ModuleLoader__.load({
                   className: 'cc-side-btn' + (onlyChanges ? ' is-active' : ''),
                   onClick: () => setOnlyChanges(value => !value),
                 }, onlyChanges ? '显示全文' : '只看改动'))) : null,
-            diff
+            side && side.length > 0
               ? h('div', { className: 'cc-ai-diff' },
-                rows.map((row, index) => (row.kind === 'skip'
-                  ? h('div', { className: 'cc-ai-line is-skip', key: `skip-${index}` },
-                    h('span', { className: 'cc-ai-gutter' }, '…'),
-                    h('span', { className: 'cc-ai-text' }, `省略 ${row.count} 行未改动`))
-                  : h('div', { className: 'cc-ai-line is-' + row.kind, key: index },
-                    h('span', { className: 'cc-ai-gutter' }, row.line ?? ''),
-                    h('span', { className: 'cc-ai-sign' }, row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '),
-                    h('span', { className: 'cc-ai-text' }, row.text || ' ')))))
+                h(SbsBody, {
+                  rows,
+                  leftLabel: '冲突原文',
+                  rightLabel: 'AI 合并结果',
+                  maxHeight: Math.round((window.innerHeight || 900) * 0.44),
+                }))
               : h('pre', { className: 'cc-ai-preview' }, state.data.content),
             h('div', { className: 'cc-ai-footer' },
               h('span', { className: 'cc-muted' }, '请检查合并逻辑，尤其是删除、重命名和配置项。'),
@@ -4760,6 +4960,8 @@ window.__ModuleLoader__.load({
 
     // Only keep the changed rows plus a couple of neighbours; long stretches of
     // untouched code become one "省略 N 行" row so the decision stands out.
+    // Works for both row shapes - a side row counts as untouched when its kind
+    // is `ctx`.
     function collapseRows(rows, context = 2) {
       const keep = new Set()
       rows.forEach((row, index) => {
@@ -5246,7 +5448,8 @@ window.__ModuleLoader__.load({
       .cc-commit-files { padding: 8px 15px; border-bottom: 1px solid var(--cc-line); display: flex; flex-direction: column; gap: 3px; max-height: 140px; overflow: auto; }
       .cc-commit-file { display: flex; align-items: center; gap: 7px; font: 11px Consolas, monospace; color: var(--cc-faint); }
       .cc-commit-file-status { width: 18px; height: 18px; border-radius: 4px; background: var(--cc-warn-soft); color: var(--cc-warn); display: inline-flex; align-items: center; justify-content: center; font: 700 9px Consolas, monospace; }
-      .cc-commit-diff { padding: 6px 0 14px; font: 10.5px/1.55 Consolas, "Cascadia Code", monospace; overflow: auto; }
+      .cc-commit-diff { padding: 10px 12px 14px; }
+      .cc-commit-detail-tools { display: flex; align-items: center; gap: 8px; flex: none; }
       .cc-maven-card { width: min(900px, 96%); height: min(82vh, 760px); }
       .cc-maven-head-actions { display: flex; align-items: center; gap: 6px; }
       .cc-maven-status { height: 21px; padding: 0 7px; border-radius: 5px; background: var(--cc-sunken); color: var(--cc-muted); display: inline-flex; align-items: center; font-size: 10.5px; font-weight: 650; }
@@ -5339,7 +5542,76 @@ window.__ModuleLoader__.load({
       .cc-overlay { position: absolute; inset: 0; z-index: 50; background: rgba(15,23,42,.32); display: flex; align-items: center; justify-content: center; padding: 22px; }
       .cc-root { position: relative; }
       .cc-overlay-card { background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 13px; box-shadow: var(--cc-shadow); width: min(900px, 94%); max-height: 88%; display: flex; flex-direction: column; overflow: hidden; }
-      .cc-diff-card { width: min(1000px, 96%); }
+      .cc-diff-card { width: min(1280px, 97%); }
+      .cc-overlay-tools { display: flex; align-items: center; gap: 9px; flex: none; }
+      .cc-view-switch { display: inline-flex; padding: 2px; gap: 1px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-sunken); }
+      .cc-view-switch button { border: 0; background: transparent; color: var(--cc-muted); font: inherit; font-size: 11px; line-height: 1; padding: 4px 10px; border-radius: 5px; cursor: pointer; }
+      .cc-view-switch button:hover { color: var(--cc-ink); }
+      .cc-view-switch button.is-active { background: var(--cc-raised); color: var(--cc-ink); box-shadow: 0 1px 2px rgba(15, 23, 42, .14); }
+
+      /* One file card: status, path, counters, and the two columns. */
+      .cc-patch { display: flex; flex-direction: column; gap: 14px; }
+      .cc-fd { border: 1px solid var(--cc-line); border-radius: 9px; overflow: hidden; background: var(--cc-raised); }
+      .cc-fd-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--cc-line); background: color-mix(in srgb, var(--cc-ink) 2.5%, var(--cc-raised)); }
+      .cc-fd-status { flex: none; font-size: 10px; font-weight: 650; padding: 1px 6px; border-radius: 4px; background: var(--cc-accent-soft); color: var(--cc-accent); }
+      .cc-fd-status.is-added { background: var(--cc-ok-soft); color: var(--cc-ok); }
+      .cc-fd-status.is-deleted { background: var(--cc-danger-soft); color: var(--cc-danger); }
+      .cc-fd-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11.5px/1.4 "Cascadia Code", Consolas, monospace; }
+      .cc-fd-rename { flex: none; color: var(--cc-muted); font-size: 10.5px; }
+      .cc-fd-note { padding: 10px 12px; color: var(--cc-muted); font-size: 11.5px; }
+      .cc-fd-tools { display: flex; align-items: center; gap: 6px; flex: none; }
+      .cc-fd-stat { display: inline-flex; gap: 7px; margin-right: 2px; }
+      .cc-fd-stat b { font: 700 10.5px/1 "Cascadia Code", Consolas, monospace; }
+      .cc-fd-stat .is-add { color: var(--cc-ok); }
+      .cc-fd-stat .is-del { color: var(--cc-danger); }
+      .cc-mini-btn { width: 20px; height: 20px; border: 1px solid var(--cc-line); border-radius: 5px; background: var(--cc-raised); color: var(--cc-muted); font: 11px/1 "Cascadia Code", monospace; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+      .cc-mini-btn:hover:not(:disabled) { color: var(--cc-ink); border-color: var(--cc-accent); }
+      .cc-mini-btn:disabled { opacity: .45; cursor: default; }
+
+      /* Side-by-side: fixed row height keeps the two panes on the same line. */
+      .cc-sbs-wrap { display: flex; flex-direction: column; min-height: 0; }
+      .cc-sbs-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 10px; border-bottom: 1px solid var(--cc-line); background: var(--cc-sunken); }
+      .cc-sbs-heads { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; }
+      .cc-sbs-tag { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--cc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-sbs-tag.is-old::before, .cc-sbs-tag.is-new::before { content: ''; width: 6px; height: 6px; border-radius: 50%; flex: none; }
+      .cc-sbs-tag.is-old::before { background: var(--cc-danger); }
+      .cc-sbs-tag.is-new::before { background: var(--cc-ok); }
+      .cc-sbs-gap { flex: none; width: 20px; }
+      .cc-sbs { display: flex; align-items: stretch; background: var(--cc-raised); }
+      .cc-sbs-col { flex: 1 1 0; min-width: 0; overflow: auto; padding: 4px 0 0; tab-size: 2; }
+      .cc-sbs-line { display: flex; align-items: stretch; height: 18px; min-width: max-content; font: 11.5px/18px "Cascadia Code", Consolas, "Microsoft YaHei", monospace; background: var(--cc-row-bg, transparent); }
+      .cc-sbs-col.is-left .cc-sbs-line.is-change { --cc-row-bg: color-mix(in srgb, var(--cc-danger) 13%, var(--cc-raised)); }
+      .cc-sbs-col.is-left .cc-sbs-line.is-del { --cc-row-bg: color-mix(in srgb, var(--cc-danger) 16%, var(--cc-raised)); }
+      .cc-sbs-col.is-right .cc-sbs-line.is-change { --cc-row-bg: color-mix(in srgb, var(--cc-ok) 15%, var(--cc-raised)); }
+      .cc-sbs-col.is-right .cc-sbs-line.is-add { --cc-row-bg: color-mix(in srgb, var(--cc-ok) 18%, var(--cc-raised)); }
+      .cc-sbs-line.is-void { --cc-row-bg: color-mix(in srgb, var(--cc-ink) 8%, var(--cc-raised)); }
+      .cc-sbs-line.is-skip { --cc-row-bg: color-mix(in srgb, var(--cc-ink) 3.5%, var(--cc-raised)); color: var(--cc-faint); font-size: 10.5px; }
+      .cc-sbs-no { position: sticky; left: 0; z-index: 1; flex: none; width: 46px; padding-right: 8px; text-align: right; color: var(--cc-muted); opacity: .65; font-size: 10px; user-select: none; background: var(--cc-row-bg, var(--cc-raised)); }
+      .cc-sbs-line.is-void .cc-sbs-no { opacity: .3; }
+      .cc-sbs-text { white-space: pre; padding-right: 16px; }
+      .cc-sbs-line.is-change .cc-sbs-text, .cc-sbs-line.is-del .cc-sbs-text, .cc-sbs-line.is-add .cc-sbs-text { color: var(--cc-ink); }
+      .cc-sbs-gutter { flex: none; width: 20px; overflow: hidden; background: var(--cc-sunken); border-left: 1px solid var(--cc-line); border-right: 1px solid var(--cc-line); }
+      .cc-sbs-marks { position: relative; top: 4px; will-change: transform; }
+      .cc-sbs-mark { display: block; height: 18px; position: relative; }
+      .cc-sbs-mark.is-change::before, .cc-sbs-mark.is-del::before, .cc-sbs-mark.is-add::before {
+        content: ''; position: absolute; top: 6px; left: 3px; right: 3px; height: 6px; border-radius: 3px;
+      }
+      .cc-sbs-mark.is-change::before { background: color-mix(in srgb, var(--cc-accent) 70%, transparent); }
+      .cc-sbs-mark.is-del::before { background: color-mix(in srgb, var(--cc-danger) 70%, transparent); }
+      .cc-sbs-mark.is-add::before { background: color-mix(in srgb, var(--cc-ok) 70%, transparent); }
+      .cc-sbs-mark.is-skip::before { content: ''; position: absolute; top: 8px; left: 4px; right: 4px; height: 1px; background: var(--cc-line); }
+
+      /* Unified fallback: one column, same row rhythm. */
+      .cc-uni { max-height: 62vh; overflow: auto; padding: 4px 0; tab-size: 2; }
+      .cc-uni-line { display: flex; align-items: stretch; height: 18px; min-width: max-content; font: 11.5px/18px "Cascadia Code", Consolas, "Microsoft YaHei", monospace; }
+      .cc-uni-no { flex: none; width: 46px; padding-right: 8px; text-align: right; color: var(--cc-muted); opacity: .65; font-size: 10px; user-select: none; }
+      .cc-uni-sign { flex: none; width: 14px; text-align: center; color: var(--cc-muted); }
+      .cc-uni-text { white-space: pre; padding-right: 16px; }
+      .cc-uni-line.is-add { background: color-mix(in srgb, var(--cc-ok) 18%, var(--cc-raised)); color: var(--cc-ink); }
+      .cc-uni-line.is-add .cc-uni-sign { color: var(--cc-ok); }
+      .cc-uni-line.is-del { background: color-mix(in srgb, var(--cc-danger) 16%, var(--cc-raised)); color: var(--cc-ink); }
+      .cc-uni-line.is-del .cc-uni-sign { color: var(--cc-danger); }
+      .cc-uni-line.is-skip { background: color-mix(in srgb, var(--cc-ink) 3.5%, var(--cc-raised)); color: var(--cc-faint); font-size: 10.5px; }
       .cc-viewer-card { width: min(1120px, 96%); height: min(84vh, 780px); }
       .cc-viewer-title { min-width: 0; }
       .cc-viewer-title strong { display: block; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -5393,15 +5665,8 @@ window.__ModuleLoader__.load({
       .cc-overlay-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 13px 15px; border-bottom: 1px solid var(--cc-line); flex: none; }
       .cc-overlay-head strong { font-size: 13.5px; }
       .cc-overlay-head p { margin: 2px 0 0; color: var(--cc-muted); font-size: 11px; word-break: break-all; }
-      .cc-diff-body { overflow: auto; padding: 8px 0 16px; font: 11.5px/1.65 "Cascadia Code", Consolas, monospace; }
-      .cc-diff-line { display: flex; min-width: max-content; padding: 0 12px 0 0; }
-      .cc-diff-gutter { width: 44px; flex: none; text-align: right; padding-right: 10px; color: var(--cc-muted); opacity: .65; user-select: none; font-size: 10px; }
-      .cc-diff-text { white-space: pre; }
-      .cc-diff-add { background: var(--cc-ok-soft); color: var(--cc-ok); }
-      .cc-diff-del { background: var(--cc-danger-soft); color: var(--cc-danger); }
-      .cc-diff-hunk { background: var(--cc-accent-soft); color: var(--cc-accent); }
-      .cc-diff-meta { color: var(--cc-muted); }
-      .cc-ai-card { width: min(820px, 94%); }
+      .cc-diff-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 12px 14px 14px; }
+      .cc-ai-card { width: min(880px, 94%); }
       .cc-ai-title { display: flex; align-items: center; gap: 9px; }
       .cc-ai-mark { width: 30px; height: 30px; border-radius: 9px; background: var(--cc-accent-soft); color: var(--cc-accent); display: inline-flex; align-items: center; justify-content: center; flex: none; }
       .cc-ai-loading { min-height: 180px; }
@@ -5414,16 +5679,7 @@ window.__ModuleLoader__.load({
       .cc-ai-stat b { font: 700 11.5px/1 "Cascadia Code", Consolas, monospace; padding: 3px 6px; border-radius: 5px; }
       .cc-ai-stat b.is-add { color: var(--cc-ok); background: var(--cc-ok-soft); }
       .cc-ai-stat b.is-del { color: var(--cc-danger); background: var(--cc-danger-soft); }
-      .cc-ai-diff { margin-top: 9px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); max-height: 46vh; overflow: auto; font: 11.5px/1.6 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; }
-      .cc-ai-line { display: flex; align-items: flex-start; min-width: max-content; }
-      .cc-ai-line.is-add { background: var(--cc-ok-soft); box-shadow: inset 3px 0 0 var(--cc-ok); }
-      .cc-ai-line.is-del { background: var(--cc-danger-soft); box-shadow: inset 3px 0 0 var(--cc-danger); }
-      .cc-ai-line.is-add .cc-ai-sign { color: var(--cc-ok); }
-      .cc-ai-line.is-del .cc-ai-sign { color: var(--cc-danger); }
-      .cc-ai-line.is-skip { color: var(--cc-faint); background: color-mix(in srgb, var(--cc-ink) 3%, transparent); font-size: 10.5px; }
-      .cc-ai-gutter { width: 42px; flex: none; text-align: right; padding-right: 8px; color: var(--cc-muted); opacity: .75; user-select: none; }
-      .cc-ai-sign { width: 13px; flex: none; text-align: center; color: var(--cc-faint); user-select: none; }
-      .cc-ai-text { white-space: pre; padding-right: 12px; }
+      .cc-ai-diff { margin-top: 9px; border: 1px solid var(--cc-line); border-radius: 8px; overflow: hidden; background: var(--cc-raised); }
       .cc-ai-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
       .cc-confirm-card { width: min(420px, 94%); }
       .cc-confirm-body { margin: 0; padding: 15px; font-size: 12.5px; line-height: 1.6; color: var(--cc-faint); }

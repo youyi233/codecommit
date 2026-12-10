@@ -17,6 +17,17 @@ function json(body, status = 200) {
   })
 }
 
+// Tool calls hand the model the patch text; the row model is for the viewer and
+// would only bloat the answer.
+function patchStats(patch) {
+  return {
+    files: (patch?.files || []).length,
+    added: patch?.added ?? 0,
+    removed: patch?.removed ?? 0,
+    ...(patch?.truncated ? { truncated: true } : {}),
+  }
+}
+
 async function readJson(request) {
   const declared = Number(request.headers.get('content-length') || 0)
   if (declared > MAX_BODY_BYTES) {
@@ -114,8 +125,12 @@ function installTools(ctx, service) {
           return service.scan({ workspace, refresh: true })
         case 'status':
           return service.status({ repo: args.repoDir })
-        case 'diff':
-          return service.diff({ repo: args.repoDir, path: args.file })
+        case 'diff': {
+          // The tool answers a model, not the viewer: send the patch plus a
+          // summary, not the parsed row model.
+          const { patch, ...rest } = await service.diff({ repo: args.repoDir, path: args.file })
+          return { ...rest, changes: patchStats(patch) }
+        }
         case 'commit':
           return service.commit({
             repo: args.repoDir,
@@ -183,8 +198,11 @@ function installTools(ctx, service) {
           return service.checkout({ repo: args.repoDir, branch: args.branch })
         case 'history':
           return service.history({ repo: args.repoDir, limit: 50 })
-        case 'commitdetail':
-          return service.commitDetail({ repo: args.repoDir, hash: args.hash, revision: args.hash })
+        case 'commitdetail': {
+          const detail = await service.commitDetail({ repo: args.repoDir, hash: args.hash, revision: args.hash })
+          const { patch, ...rest } = detail
+          return { ...rest, changes: patchStats(patch) }
+        }
         case 'compare':
           return service.compareBranch({ repo: args.repoDir, branch: args.branch, since: args.since })
         case 'cherrypick':
