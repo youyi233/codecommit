@@ -441,6 +441,9 @@ window.__ModuleLoader__.load({
       const [mavenState, setMavenState] = useState(null)
       const [batchPick, setBatchPick] = useState(null)
       const [batchMaven, setBatchMaven] = useState(null)
+      const [tasks, setTasks] = useState({ maven: [], batch: null })
+      const [taskWatch, setTaskWatch] = useState(false)
+      const [taskDismissed, setTaskDismissed] = useState('')
       const [view, setView] = useState('search')
       const [tab, setTab] = useState('changes')
       const [filter, setFilter] = useState('all')
@@ -635,6 +638,34 @@ window.__ModuleLoader__.load({
         window.addEventListener('keydown', handler)
         return () => window.removeEventListener('keydown', handler)
       }, [confirmState, aiState, batchReport, branchState, compareState, mavenState, batchPick, batchMaven, diffState])
+
+      // The task bar keeps polling while something is building, even after the
+      // dialog is closed: Maven and the batch queue live in the host process,
+      // the panel is only a viewer.
+      useEffect(() => {
+        if (!taskWatch) return undefined
+        let active = true
+        let timer = null
+        const tick = async () => {
+          try {
+            const next = await api('/tasks', {})
+            if (!active) return
+            setTasks(next)
+            if ((next.maven || []).length === 0 && next.batch?.status !== 'running') {
+              setTaskWatch(false)
+              return
+            }
+          } catch {
+            if (!active) return
+          }
+          if (active) timer = setTimeout(tick, 1500)
+        }
+        void tick()
+        return () => {
+          active = false
+          clearTimeout(timer)
+        }
+      }, [taskWatch])
 
       const summary = scan?.summary || { repos: 0, changed: 0, conflicted: 0, unpushed: 0, git: 0, svn: 0 }
       const batchRepos = repos.filter(item => batchRepoPaths.has(item.path))
@@ -933,6 +964,7 @@ window.__ModuleLoader__.load({
 
       function openMaven(repoPath) {
         setMavenState({ repo: repoPath })
+        setTaskWatch(true)
       }
 
       function openCompare(repoPath) {
@@ -1525,8 +1557,13 @@ window.__ModuleLoader__.load({
           }) : null,
           batchMaven ? h(BatchMavenDialog, {
             repos: batchMaven.repos,
+            batchId: batchMaven.batchId || '',
             onClose: () => setBatchMaven(null),
             onDone: refreshAfterAction,
+            onStarted: id => {
+              setTaskWatch(true)
+              setBatchMaven(current => (current ? { ...current, batchId: id } : current))
+            },
           }) : null,
           confirmState ? h(ConfirmOverlay, { state: confirmState, onClose: () => setConfirmState(null) }) : null,
           repoMenu && menuRepo ? h('div', {
@@ -1607,6 +1644,16 @@ window.__ModuleLoader__.load({
               }
             },
           }, '复制仓库路径')) : null,
+          h(TaskBar, {
+            tasks,
+            dismissed: taskDismissed,
+            onOpenBatch: batch => setBatchMaven({
+              batchId: batch.id,
+              repos: batch.rows.map(row => ({ path: row.path, name: row.name })),
+            }),
+            onOpenMaven: repoPath => openMaven(repoPath),
+            onDismiss: id => setTaskDismissed(id),
+          }),
           toast ? h('div', { className: 'cc-toast', 'data-tone': toast.tone, role: 'status' },
             h(Icon, { name: toast.tone === 'error' ? 'alert' : toast.tone === 'success' ? 'check' : 'clock', size: 15 }),
             h('span', null, toast.message),
@@ -1927,7 +1974,11 @@ window.__ModuleLoader__.load({
         setLoading(true)
         setError('')
         api('/maven/plan', { repo })
-          .then(result => { if (active) setPlan(result) })
+          .then(result => {
+            if (!active) return
+            setPlan(result)
+            if (result.job) setJob(result.job)
+          })
           .catch(planError => { if (active) setError(planError.message) })
           .finally(() => { if (active) setLoading(false) })
         return () => { active = false }
@@ -2842,83 +2893,101 @@ window.__ModuleLoader__.load({
 
     // Sequential install across the selected repos, then one .rar update package
     // built from every target folder that produced an artifact.
-    function BatchMavenDialog({ repos, onClose, onDone }) {
-      const [rows, setRows] = useState(() => repos.map(repo => ({
+    function BatchMavenDialog({ repos, batchId, onClose, onDone, onStarted }) {
+      const [batch, setBatch] = useState(null)
+      const [id, setId] = useState(batchId || '')
+      const [packDir, setPackDir] = useState('')
+      const [packName, setPackName] = useState('')
+      const [starting, setStarting] = useState(false)
+      const [cancelling, setCancelling] = useState(false)
+      const [error, setError] = useState('')
+      const logRef = useRef(null)
+
+      const rows = batch?.rows || (repos || []).map(repo => ({
         path: repo.path,
         name: repo.name,
         status: 'idle',
         note: '等待',
         log: '',
-      })))
-      const [packDir, setPackDir] = useState('')
-      const [packName, setPackName] = useState('')
-      const [packed, setPacked] = useState(null)
-      const [running, setRunning] = useState(false)
-      const [error, setError] = useState('')
-      const alive = useRef(true)
-      const logRef = useRef(null)
-      useEffect(() => () => { alive.current = false }, [])
-
-      const patch = (path, next) => setRows(current => current.map(row => (
-        row.path === path ? { ...row, ...next } : row
-      )))
+      }))
+      const running = batch ? batch.status === 'running' : false
+      const finished = rows.filter(row => row.status === 'done' || row.status === 'failed').length
       const activeRow = rows.find(row => row.status === 'running')
       const lastLog = activeRow?.log || [...rows].reverse().find(row => row.log)?.log || ''
+      const packed = batch?.packed || null
+      const total = rows.length || 1
+
+      useEffect(() => {
+        if (!id) return undefined
+        let active = true
+        let timer = null
+        const tick = async () => {
+          try {
+            const next = await api('/batch/maven/status', { id })
+            if (!active) return
+            setBatch(next)
+            if (next.status === 'running') {
+              timer = setTimeout(tick, 1200)
+            } else {
+              onDone?.()
+            }
+          } catch (pollError) {
+            if (!active) return
+            setError(pollError.message)
+            timer = setTimeout(tick, 3000)
+          }
+        }
+        void tick()
+        return () => {
+          active = false
+          clearTimeout(timer)
+        }
+      }, [id])
 
       useEffect(() => {
         if (!logRef.current) return
         logRef.current.scrollTop = logRef.current.scrollHeight
       }, [lastLog])
 
-      async function run() {
-        setRunning(true)
+      async function start() {
+        setStarting(true)
         setError('')
-        setPacked(null)
-        const succeeded = []
-        for (const row of rows) {
-          if (!alive.current) return
-          patch(row.path, { status: 'running', note: '启动 Maven…', log: '' })
-          try {
-            let job = (await api('/maven/start', { repo: row.path })).job
-            while (job.status === 'running') {
-              await new Promise(resolve => setTimeout(resolve, 1200))
-              if (!alive.current) return
-              job = await api('/maven/status', { job: job.id })
-              patch(row.path, { status: 'running', note: '构建中…', log: String(job.log || '') })
-            }
-            if (job.status === 'success') {
-              patch(row.path, { status: 'done', note: '构建成功', log: String(job.log || '') })
-              succeeded.push(row)
-            } else {
-              patch(row.path, { status: 'failed', note: job.error || '构建失败', log: String(job.log || '') })
-            }
-          } catch (runError) {
-            patch(row.path, { status: 'failed', note: runError.message })
-          }
+        try {
+          const created = await api('/batch/maven/start', {
+            repos: (repos || []).map(repo => ({ repo: repo.path, name: repo.name })),
+            directory: packDir.trim() || undefined,
+            name: packName.trim() || undefined,
+          })
+          setBatch(created)
+          setId(created.id)
+          onStarted?.(created.id)
+        } catch (startError) {
+          setError(startError.message)
+        } finally {
+          setStarting(false)
         }
-        if (!alive.current) return
-        if (succeeded.length > 0) {
-          try {
-            const result = await api('/package', {
-              repos: succeeded.map(row => ({ repo: row.path, name: row.name })),
-              directory: packDir.trim() || undefined,
-              name: packName.trim() || undefined,
-            })
-            if (alive.current) setPacked(result)
-          } catch (packError) {
-            if (alive.current) setError(`构建已完成，但打包失败：${packError.message}`)
-          }
-        } else {
-          setError('所有仓库都构建失败，没有可打包的产物。')
+      }
+
+      async function cancel() {
+        if (!id) return
+        setCancelling(true)
+        try {
+          setBatch(await api('/batch/maven/cancel', { id }))
+        } catch (cancelError) {
+          setError(cancelError.message)
+        } finally {
+          setCancelling(false)
         }
-        if (!alive.current) return
-        setRunning(false)
-        onDone?.()
       }
 
       const statusText = status => status === 'done' ? '成功'
         : status === 'failed' ? '失败'
           : status === 'running' ? '构建中' : '等待'
+
+      const headline = !batch ? `${rows.length} 个仓库依次构建`
+        : running ? `构建中 ${finished}/${rows.length}${activeRow ? ` · ${activeRow.name}` : ''}`
+          : batch.status === 'cancelled' ? '构建已取消'
+            : `已完成 ${finished}/${rows.length}`
 
       return h('div', {
         className: 'cc-overlay',
@@ -2930,16 +2999,28 @@ window.__ModuleLoader__.load({
         h('div', { className: 'cc-overlay-head' },
           h('div', null,
             h('strong', null, '批量 Maven install'),
-            h('p', null, `${rows.length} 个仓库依次构建，结束后把 target 产物打成 .rar 更新包`)),
-          h('button', {
-            type: 'button',
-            className: 'cc-icon-btn',
-            onClick: onClose,
-            'aria-label': '关闭批量构建',
-          }, h(Icon, { name: 'close', size: 17 }))),
+            h('p', null, `${headline} · 结束后把 target 产物打成 .rar 更新包`)),
+          h('div', { className: 'cc-maven-head-actions' },
+            h('span', {
+              className: 'cc-maven-status',
+              'data-status': !batch ? 'idle' : batch.status === 'done' ? (packed ? 'success' : 'failed') : batch.status,
+            }, !batch ? '未开始' : batch.status === 'running' ? '构建中' : batch.status === 'done' ? (packed ? '已打包' : '已结束') : '已取消'),
+            h('button', {
+              type: 'button',
+              className: 'cc-icon-btn',
+              onClick: onClose,
+              'aria-label': '关闭批量构建',
+            }, h(Icon, { name: 'close', size: 17 })))),
         h('div', { className: 'cc-maven-body' },
           error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
             h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
+          batch?.error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
+            h(Icon, { name: 'alert', size: 16 }), h('span', null, batch.error)) : null,
+          batch ? h('div', { className: 'cc-task-track' },
+            h('span', {
+              className: 'cc-task-bar',
+              style: { width: `${Math.round((finished / total) * 100)}%` },
+            })) : null,
           h('div', { className: 'cc-pick-list' },
             rows.map(row => h('div', { key: row.path, className: 'cc-pick-row' },
               h('div', { className: 'cc-pick-name' },
@@ -2956,7 +3037,7 @@ window.__ModuleLoader__.load({
                 value: packDir,
                 onChange: event => setPackDir(event.target.value),
                 placeholder: '留空 = 桌面\\更新包',
-                disabled: running,
+                disabled: running || Boolean(batch),
               })),
             h('label', null,
               h('span', null, '文件名'),
@@ -2964,7 +3045,7 @@ window.__ModuleLoader__.load({
                 value: packName,
                 onChange: event => setPackName(event.target.value),
                 placeholder: '留空 = 更新包-年月日-时分',
-                disabled: running,
+                disabled: running || Boolean(batch),
               }))),
           packed ? h('div', { className: 'cc-pack-result' },
             h('div', null,
@@ -2988,15 +3069,87 @@ window.__ModuleLoader__.load({
             : null),
         h('div', { className: 'cc-maven-footer' },
           h('span', { className: 'cc-muted' },
-            running ? '关闭窗口不会终止构建。' : '失败的仓库不会进更新包，成功的照常打包。'),
+            running
+              ? '关闭窗口不会终止构建，底部任务条可以随时回到这里。'
+              : '失败的仓库不会进更新包，成功的照常打包。'),
           h('div', { className: 'cc-inline-actions' },
-            h(Button, { onClick: onClose }, '关闭'),
-            h(Button, {
+            h(Button, { onClick: onClose }, running ? '收起到后台' : '关闭'),
+            running ? h(Button, {
+              tone: 'danger',
+              onClick: cancel,
+              disabled: cancelling,
+            }, cancelling ? '取消中…' : '取消构建') : null,
+            !batch ? h(Button, {
               tone: 'primary',
               icon: 'package',
-              onClick: run,
-              disabled: running,
-            }, running ? '构建中…' : '开始 install + 打包')))))
+              onClick: start,
+              disabled: starting || running,
+            }, starting ? '启动中…' : '开始 install + 打包') : null,
+            batch && !running ? h(Button, {
+              tone: 'primary',
+              icon: 'package',
+              onClick: onClose,
+            }, '完成') : null))))
+    }
+
+    function TaskBar({ tasks, dismissed, onOpenBatch, onOpenMaven, onDismiss }) {
+      const batch = tasks?.batch || null
+      const maven = tasks?.maven || []
+      // A finished batch must not hide a repo that is still installing alone.
+      const showBatch = Boolean(batch && batch.id !== dismissed
+        && (batch.status === 'running' || maven.length === 0))
+      if (!showBatch && maven.length === 0) return null
+
+      const batchRunning = Boolean(showBatch) && batch.status === 'running'
+      const running = batchRunning || maven.length > 0
+      const done = showBatch ? batch.rows.filter(row => row.status === 'done' || row.status === 'failed').length : 0
+      const total = showBatch ? batch.rows.length : 0
+      const percent = total ? Math.round((done / total) * 100) : 0
+      const tone = running ? 'running'
+        : batch?.status === 'cancelled' ? 'warn'
+          : batch?.packed ? 'ok' : 'warn'
+
+      const label = showBatch
+        ? (batchRunning
+          ? `Maven 更新包 · ${batch.note || `构建中 ${done}/${total}`}`
+          : batch.status === 'cancelled' ? 'Maven 更新包 · 已取消'
+            : batch.packed ? `Maven 更新包 · 已打包 ${batch.packed.files.length} 个产物`
+              : 'Maven 更新包 · 已结束')
+        : `${shortPath(maven[0].repo)} · Maven install${maven.length > 1 ? ` 等 ${maven.length} 个` : ''}`
+
+      const sub = showBatch
+        ? (batchRunning
+          ? `${done}/${total}${batch.current ? ` · ${batch.current}` : ''}`
+          : (batch.packed?.archive || batch.error || ''))
+        : '构建中…'
+
+      return h('div', { className: 'cc-taskbar' },
+        h('div', { className: 'cc-taskbar-card', 'data-tone': tone },
+          h('span', { className: 'cc-taskbar-dot', 'aria-hidden': 'true' }),
+          h('div', { className: 'cc-taskbar-copy' },
+            h('b', null, label),
+            sub ? h('small', { title: sub }, sub) : null),
+          showBatch && batchRunning
+            ? h('div', { className: 'cc-taskbar-track' },
+              h('span', { className: 'cc-taskbar-fill', style: { width: `${percent}%` } }))
+            : null,
+          h('div', { className: 'cc-taskbar-actions' },
+            h(Button, {
+              size: 'sm',
+              icon: 'folder',
+              onClick: () => {
+                if (showBatch) onOpenBatch(batch)
+                else onOpenMaven(maven[0].repo)
+              },
+            }, '查看'),
+            !running
+              ? h('button', {
+                type: 'button',
+                className: 'cc-icon-btn',
+                'aria-label': '移除任务条',
+                onClick: () => onDismiss(showBatch ? batch.id : ''),
+              }, h(Icon, { name: 'close', size: 13 }))
+              : null)))
     }
 
     function BatchPanel({
@@ -4813,6 +4966,24 @@ window.__ModuleLoader__.load({
       .cc-confirm-card { width: min(420px, 94%); }
       .cc-confirm-body { margin: 0; padding: 15px; font-size: 12.5px; line-height: 1.6; color: var(--cc-faint); }
       .cc-confirm-actions { display: flex; justify-content: flex-end; gap: 7px; padding: 0 15px 15px; }
+      .cc-taskbar { position: absolute; right: 18px; bottom: 16px; z-index: 75; max-width: min(420px, calc(100% - 36px)); }
+      .cc-taskbar-card { display: flex; align-items: center; gap: 9px; padding: 8px 9px 8px 11px; border: 1px solid var(--cc-line); border-radius: 10px; background: var(--cc-raised); box-shadow: 0 10px 26px rgba(15,23,42,.16); }
+      .cc-taskbar-card[data-tone=running] { border-color: color-mix(in srgb, var(--cc-accent) 32%, var(--cc-line)); }
+      .cc-taskbar-card[data-tone=ok] { border-color: color-mix(in srgb, var(--cc-ok) 34%, var(--cc-line)); }
+      .cc-taskbar-card[data-tone=warn] { border-color: color-mix(in srgb, var(--cc-warn) 34%, var(--cc-line)); }
+      .cc-taskbar-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--cc-muted); }
+      .cc-taskbar-card[data-tone=running] .cc-taskbar-dot { background: var(--cc-accent); animation: cc-task-pulse 1.4s ease-in-out infinite; }
+      .cc-taskbar-card[data-tone=ok] .cc-taskbar-dot { background: var(--cc-ok); }
+      .cc-taskbar-card[data-tone=warn] .cc-taskbar-dot { background: var(--cc-warn); }
+      @keyframes cc-task-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.72); } }
+      .cc-taskbar-copy { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+      .cc-taskbar-copy b { font-size: 12px; font-weight: 600; white-space: nowrap; }
+      .cc-taskbar-copy small { font-size: 10.5px; color: var(--cc-muted); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+      .cc-taskbar-track { width: 74px; height: 4px; border-radius: 999px; background: var(--cc-sunken); overflow: hidden; flex: none; }
+      .cc-taskbar-fill { display: block; height: 100%; border-radius: 999px; background: var(--cc-accent); transition: width .3s ease; }
+      .cc-taskbar-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+      .cc-task-track { height: 5px; border-radius: 999px; background: var(--cc-sunken); overflow: hidden; }
+      .cc-task-bar { display: block; height: 100%; border-radius: 999px; background: var(--cc-accent); transition: width .3s ease; }
       .cc-toast { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 80; display: flex; align-items: center; gap: 8px; max-width: min(620px, 88%); padding: 9px 11px; border-radius: 9px; border: 1px solid var(--cc-line); background: var(--cc-raised); color: var(--cc-ink); box-shadow: 0 10px 28px rgba(15,23,42,.18); font-size: 12px; }
       .cc-toast[data-tone=error] { border-color: color-mix(in srgb, var(--cc-danger) 35%, var(--cc-line)); color: var(--cc-danger); background: color-mix(in srgb, var(--cc-danger) 6%, var(--cc-raised)); }
       .cc-toast[data-tone=success] { border-color: color-mix(in srgb, var(--cc-ok) 35%, var(--cc-line)); color: var(--cc-ok); background: color-mix(in srgb, var(--cc-ok) 6%, var(--cc-raised)); }

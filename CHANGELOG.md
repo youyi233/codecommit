@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.18.0] - 2026-12-10
+
+### Added
+
+- **底部任务条。** 右下角常驻一个小卡片，显示 `Maven 更新包 · 构建中 2/3`、
+  当前仓库名和进度条；点「查看」随时回到对话框，批量结束后显示更新包路径，
+  点 × 收起。单个仓库的 Maven install 关闭对话框后同样出现在任务条里，
+  再次点开时对话框会自动接上正在运行的任务（`/maven/plan` 一并返回运行中的 job）。
+- 新接口 `POST /tasks`（一次拿全部运行中任务的聚合快照）、
+  `POST /batch/maven/start|status|cancel`；工具动作新增 `mavenbatch`、`batchstatus`。
+
+### Fixed
+
+- **关闭批量构建对话框会中断后续仓库。** 之前队列是前端 `while` 循环驱动的，
+  关掉对话框就等于停掉剩下所有仓库，而界面上写着「关闭窗口不会终止构建」。
+  现在批量队列在宿主进程里跑（`lib/batch-maven.js`），对话框只是观察者：
+  关闭、重开、刷新都不会影响构建和打包。
+- 批量构建内部的 Maven 任务不再在任务条里重复出现（`activeJobs` 过滤）。
+
+### Tests
+
+- 49 → **56 个用例**：队列按序执行、失败仓库不影响后续、调用方停止轮询后仍跑完、
+  取消会终止当前任务并把未开始的仓库标记为已取消、同时只允许一个批量任务、
+  仓库无法启动时标失败但继续、`latest` 优先返回运行中的批次。
+
 ## [1.17.0] - 2026-12-10
 
 ### Added
