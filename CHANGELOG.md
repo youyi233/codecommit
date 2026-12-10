@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.0] - 2026-12-10
+
+### Added
+
+- **合并提交单独标记**。`Merge remote-tracking branch 'origin/sh-mock' into
+  sh-mock` 这类提交之前混在「未优选」里被默认勾上，一点优选就会失败或把整
+  条分支的改动拖进来。
+
+  现在有两个以上父提交的提交会被识别为合并提交：灰掉、加
+  **Merge remote-tracking** 徽章、默认不勾选、不参与全选，也不再计入「未优
+  选」的数量。状态筛选新增同名选项，可以单独把合并提交筛出来看。确实需要
+  cherry-pick 时仍可手动勾上。
+
 ## [1.9.0] - 2026-12-10
 
 ### Added

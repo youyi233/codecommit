@@ -1840,7 +1840,7 @@ window.__ModuleLoader__.load({
             if (!active) return
             setCompare(result)
             setSelected(new Set((result.commits || [])
-              .filter(commit => !commit.picked && !commit.likelyPicked && !commit.skipped)
+              .filter(commit => !commit.picked && !commit.likelyPicked && !commit.skipped && !commit.isMerge)
               .map(commit => commit.hash)))
           })
           .catch(compareError => { if (active) setError(compareError.message) })
@@ -1906,6 +1906,7 @@ window.__ModuleLoader__.load({
       const pickedCount = commits.filter(commit => commit.picked).length
       const likelyCount = commits.filter(commit => commit.likelyPicked && !commit.picked).length
       const skippedCount = commits.filter(commit => commit.skipped).length
+      const mergeCount = commits.filter(commit => commit.isMerge).length
       const menuCommit = menu ? commits.find(commit => commit.hash === menu.hash) : null
 
       const authorOptions = useMemo(() => {
@@ -1925,19 +1926,21 @@ window.__ModuleLoader__.load({
 
       const statusOptions = useMemo(() => ([
         { value: 'all', label: '全部状态', hint: `${commits.length} 个提交` },
-        { value: 'unpicked', label: '未优选', hint: '需要优选的提交', badge: String(commits.filter(commit => !commit.picked && !commit.likelyPicked).length) },
+        { value: 'unpicked', label: '未优选', hint: '需要优选的提交', badge: String(commits.filter(commit => !commit.picked && !commit.likelyPicked && !commit.isMerge).length) },
         { value: 'picked', label: '已优选', hint: '内容已在当前分支', badge: String(pickedCount) },
         { value: 'likely', label: '疑似已优选', hint: '内容相近，可能有细微差异', badge: String(likelyCount) },
         { value: 'skipped', label: '无需优选', hint: '已手动标记跳过', badge: String(skippedCount) },
-      ]), [commits.length, pickedCount, likelyCount, skippedCount])
+        { value: 'merge', label: 'Merge remote-tracking', hint: '合并提交，不能直接优选', badge: String(mergeCount) },
+      ]), [commits, pickedCount, likelyCount, skippedCount, mergeCount])
 
       const filteredCommits = useMemo(() => {
         const keyword = nameQuery.trim().toLowerCase()
         return commits.filter(commit => {
           if (statusFilter === 'picked' && !commit.picked) return false
           if (statusFilter === 'likely' && !(commit.likelyPicked && !commit.picked)) return false
-          if (statusFilter === 'unpicked' && (commit.picked || commit.likelyPicked)) return false
+          if (statusFilter === 'unpicked' && (commit.picked || commit.likelyPicked || commit.isMerge)) return false
           if (statusFilter === 'skipped' && !commit.skipped) return false
+          if (statusFilter === 'merge' && !commit.isMerge) return false
           if (authorFilter !== 'all' && (String(commit.author || '').trim() || '（未知）') !== authorFilter) return false
           const day = String(commit.date || '').slice(0, 10)
           if (sinceDate && (!day || day < sinceDate)) return false
@@ -1962,7 +1965,7 @@ window.__ModuleLoader__.load({
       }
 
       const pickableVisible = filteredCommits
-        .filter(commit => !commit.picked && !commit.likelyPicked && !commit.skipped)
+        .filter(commit => !commit.picked && !commit.likelyPicked && !commit.skipped && !commit.isMerge)
       const allPickableSelected = pickableVisible.length > 0
         && pickableVisible.every(commit => selected.has(commit.hash))
 
@@ -2114,7 +2117,7 @@ window.__ModuleLoader__.load({
                               }),
                             }, allPickableSelected
                               ? '取消全选'
-                              : pickedCount + likelyCount + skippedCount > 0
+                              : pickedCount + likelyCount + skippedCount + mergeCount > 0
                                 ? (filtersActive ? '全选可见未优选' : '全选未优选')
                                 : (filtersActive ? '全选可见' : '全选'))),
                           filteredCommits.length === 0
@@ -2125,14 +2128,17 @@ window.__ModuleLoader__.load({
                             + (selected.has(commit.hash) ? ' is-selected' : '')
                             + (commit.picked ? ' is-picked' : '')
                             + (!commit.picked && commit.likelyPicked ? ' is-likely' : '')
-                            + (commit.skipped ? ' is-skipped' : ''),
+                            + (commit.skipped ? ' is-skipped' : '')
+                            + (commit.isMerge && !commit.picked ? ' is-merge' : ''),
                           title: commit.skipped
                             ? '已标记「无需优选」，默认不勾选。右键可取消标记。'
                             : commit.picked
                               ? '这个提交的内容已经在当前分支里了（patch 完全一致），仍可手动勾选。'
                               : commit.likelyPicked
                                 ? '当前分支上有同作者、同标题、改动文件完全相同的提交，应该是优选过但内容有细微差异（例如解决过冲突），仍可手动勾选。'
-                                : '右键可标记「无需优选」。',
+                                : commit.isMerge
+                                  ? '这是一个合并提交，cherry-pick 需要 -m 指定主线，会把整条分支的改动一起带过来。默认不勾选。'
+                                  : '右键可标记「无需优选」。',
                           onContextMenu: event => {
                             event.preventDefault()
                             event.stopPropagation()
@@ -2156,19 +2162,21 @@ window.__ModuleLoader__.load({
                             commit.picked ? h('em', { className: 'cc-picked-tag' }, '已优选') : null,
                             !commit.picked && commit.likelyPicked
                               ? h('em', { className: 'cc-picked-tag cc-likely-tag' }, '疑似已优选') : null,
-                            commit.skipped ? h('em', { className: 'cc-picked-tag cc-skip-tag' }, '无需优选') : null))))))) : null,
+                            commit.skipped ? h('em', { className: 'cc-picked-tag cc-skip-tag' }, '无需优选') : null,
+                            commit.isMerge ? h('em', { className: 'cc-picked-tag cc-merge-tag' }, 'Merge remote-tracking') : null))))))) : null,
                   error ? h('div', { className: 'cc-banner cc-banner-error' },
                     h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null)),
           h('div', { className: 'cc-compare-footer' },
             h('span', { className: 'cc-muted' }, comparing
               ? '正在对比…'
               : h(React.Fragment, null,
-                pickedCount + likelyCount + skippedCount > 0
+                pickedCount + likelyCount + skippedCount + mergeCount > 0
                   ? `${
                     [
                       pickedCount ? `${pickedCount} 个已优选` : '',
                       likelyCount ? `${likelyCount} 个疑似已优选` : '',
                       skippedCount ? `${skippedCount} 个无需优选` : '',
+                      mergeCount ? `${mergeCount} 个合并提交` : '',
                     ].filter(Boolean).join(' · ')
                   }（灰色，仍可勾选）`
                   : '优选会直接在当前分支上创建 cherry-pick 提交。',
@@ -3451,6 +3459,10 @@ window.__ModuleLoader__.load({
       .cc-compare-commit.is-likely { opacity: .62; }
       .cc-compare-commit.is-likely.is-selected { opacity: .85; }
       .cc-compare-commit.is-likely strong { color: var(--cc-muted); font-weight: 500; }
+      .cc-compare-commit.is-merge { opacity: .58; }
+      .cc-compare-commit.is-merge.is-selected { opacity: .85; }
+      .cc-compare-commit.is-merge strong { color: var(--cc-muted); font-weight: 500; }
+      .cc-merge-tag { border-style: dashed; letter-spacing: .2px; }
       .cc-context-menu { position: fixed; z-index: 200; min-width: 198px; padding: 5px; background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 9px; box-shadow: 0 12px 32px rgba(15,23,42,.18); display: flex; flex-direction: column; gap: 2px; }
       .cc-context-item { display: block; width: 100%; padding: 6px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--cc-ink); font-family: inherit; font-size: 11.5px; text-align: left; cursor: pointer; }
       .cc-context-item:hover:not(:disabled) { background: var(--cc-sunken); }
