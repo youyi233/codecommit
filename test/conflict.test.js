@@ -86,3 +86,175 @@ test('extracts a resolved file and summary from the AI XML envelope', () => {
   const fenced = extractResolution('```js\nconst b = 2\n```')
   assert.equal(fenced.content, 'const b = 2')
 })
+
+const TWO_BLOCKS = [
+  'class Service {',
+  '  void a() {',
+  '<<<<<<< HEAD',
+  '    int port = 8080;',
+  '=======',
+  '    int port = 9090;',
+  '>>>>>>> origin/sh-main',
+  '    start(port);',
+  '  }',
+  '',
+  '  void b() {',
+  '<<<<<<< HEAD',
+  '    log.info("a");',
+  '=======',
+  '    log.warn("b");',
+  '>>>>>>> origin/sh-main',
+  '  }',
+  '}',
+  '',
+].join('\n')
+
+/** A stream that yields exactly the given chunks, recording the request. */
+function fakeLlm(chunks, seen = {}) {
+  return {
+    stream: async function* stream(options) {
+      seen.options = options
+      for (const chunk of chunks) yield chunk
+    },
+  }
+}
+
+test('extracts per-block resolutions and keeps the summary', async () => {
+  const { extractBlockResolutions } = await import('../lib/ai.js')
+  const raw = [
+    '<resolution index="1">',
+    '    int port = 8080;',
+    '</resolution>',
+    '<resolution index="2">',
+    '    log.info("b");',
+    '</resolution>',
+    '<summary>端口取当前分支，日志取传入分支</summary>',
+  ].join('\n')
+  const hunks = extractBlockResolutions(raw)
+  assert.equal(hunks.size, 2)
+  assert.equal(hunks.get(1), '    int port = 8080;')
+  assert.equal(hunks.get(2), '    log.info("b");')
+  // Without the attribute, document order decides.
+  const ordered = extractBlockResolutions('<resolution>one</resolution><resolution>two</resolution>')
+  assert.equal(ordered.get(1), 'one')
+  assert.equal(ordered.get(2), 'two')
+})
+
+test('asks for one answer per conflict block instead of the whole file', async () => {
+  const { buildConflictPrompt } = await import('../lib/ai.js')
+  const parsed = parseConflicts(TWO_BLOCKS)
+  const prompt = buildConflictPrompt({
+    path: 'src/Service.java',
+    kind: 'git',
+    content: TWO_BLOCKS,
+    blocks: parsed.blocks,
+    base: null,
+    ours: TWO_BLOCKS,
+    theirs: TWO_BLOCKS,
+  })
+  assert.match(prompt, /只输出每个冲突块的合并结果，不要重写整个文件/)
+  assert.match(prompt, /<resolution index="1">/)
+  assert.match(prompt, /冲突块 #2（文件第 12-16 行，回答时写 index="2"）/)
+  // The full side dumps are only attached for small files.
+  const big = buildConflictPrompt({
+    path: 'src/Big.java',
+    kind: 'git',
+    content: 'x'.repeat(40_000),
+    blocks: parsed.blocks,
+    base: 'base',
+    ours: 'ours',
+    theirs: 'theirs',
+  })
+  assert.doesNotMatch(big, /=== 当前分支完整版本 ===/)
+})
+
+test('splices AI hunks into the file and never touches unconflicted lines', async () => {
+  const { resolveWithAi } = await import('../lib/ai.js')
+  const parsed = parseConflicts(TWO_BLOCKS)
+  const seen = {}
+  const llm = fakeLlm([
+    { type: 'text-delta', text: '<resolution index="1">\n    int port = 8080;\n</resolution>\n' },
+    { type: 'text-delta', text: '<resolution index="2">\n    log.info("b");\n</resolution>\n' },
+    { type: 'text-delta', text: '<summary>端口取当前，日志取传入</summary>' },
+    { type: 'finish', reason: { kind: 'stop' } },
+  ], seen)
+
+  const result = await resolveWithAi({
+    getLlm: () => llm,
+    getModel: () => ({ provider: 'p', model: 'm' }),
+    path: 'src/Service.java',
+    kind: 'git',
+    content: TWO_BLOCKS,
+    blocks: parsed.blocks,
+    base: null,
+    ours: TWO_BLOCKS,
+    theirs: TWO_BLOCKS,
+  })
+  assert.equal(result.content, [
+    'class Service {',
+    '  void a() {',
+    '    int port = 8080;',
+    '    start(port);',
+    '  }',
+    '',
+    '  void b() {',
+    '    log.info("b");',
+    '  }',
+    '}',
+    '',
+  ].join('\n'))
+  assert.equal(hasConflictMarkers(result.content), false)
+  assert.equal(result.summary, '端口取当前，日志取传入')
+  assert.equal(seen.options.maxTokens, 16_000)
+})
+
+test('refuses a truncated answer that skipped a conflict block', async () => {
+  const { resolveWithAi } = await import('../lib/ai.js')
+  const parsed = parseConflicts(TWO_BLOCKS)
+  const llm = fakeLlm([
+    { type: 'text-delta', text: '<resolution index="1">\n    int port = 8080;\n</resolution>\n' },
+    { type: 'finish', reason: { kind: 'max-tokens' } },
+  ])
+  await assert.rejects(
+    () => resolveWithAi({
+      getLlm: () => llm,
+      getModel: () => ({ provider: 'p', model: 'm' }),
+      path: 'src/Service.java',
+      kind: 'git',
+      content: TWO_BLOCKS,
+      blocks: parsed.blocks,
+      base: null,
+      ours: TWO_BLOCKS,
+      theirs: TWO_BLOCKS,
+    }),
+    error => {
+      assert.equal(error.code, 'AI_TRUNCATED')
+      assert.match(error.message, /只解决了 1 \/ 2 处冲突/)
+      assert.match(error.message, /输出被截断/)
+      return true
+    },
+  )
+})
+
+test('rejects an empty answer instead of deleting the block', async () => {
+  const { resolveWithAi } = await import('../lib/ai.js')
+  const parsed = parseConflicts(SAMPLE)
+  const llm = fakeLlm([
+    { type: 'text-delta', text: '<resolution index="1">\n\n</resolution>' },
+    { type: 'finish', reason: { kind: 'stop' } },
+  ])
+  await assert.rejects(
+    () => resolveWithAi({
+      getLlm: () => llm,
+      getModel: () => ({ provider: 'p', model: 'm' }),
+      path: 'src/answer.js',
+      kind: 'git',
+      content: SAMPLE,
+      blocks: parsed.blocks,
+      base: null,
+      ours: SAMPLE,
+      theirs: SAMPLE,
+    }),
+    error => error.code === 'AI_EMPTY' || error.code === 'AI_TRUNCATED',
+  )
+})

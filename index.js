@@ -182,7 +182,7 @@ function installTools(ctx, service) {
         case 'commitdetail':
           return service.commitDetail({ repo: args.repoDir, hash: args.hash, revision: args.hash })
         case 'compare':
-          return service.compareBranch({ repo: args.repoDir, branch: args.branch })
+          return service.compareBranch({ repo: args.repoDir, branch: args.branch, since: args.since })
         case 'cherrypick':
           return service.cherryPick({ repo: args.repoDir, commits: args.commits })
         case 'detectmaven':
@@ -369,7 +369,7 @@ export function apply(ctx, config = {}) {
 
   route('/branch/compare', 'POST', async request => {
     const body = await readJson(request)
-    return json(await service.compareBranch({ repo: body.repo, branch: body.branch }))
+    return json(await service.compareBranch({ repo: body.repo, branch: body.branch, since: body.since }))
   })
 
   route('/skip-commit', 'POST', async request => {

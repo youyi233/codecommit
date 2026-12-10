@@ -329,3 +329,38 @@ test('compares a branch whose commits touch hundreds of long paths', async () =>
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('limits the returned commits to a date window but keeps the branch counts', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-window-'))
+  try {
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'Code Commit Test')
+    git(root, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(root, 'a.txt'), 'one\n', 'utf8')
+    git(root, 'add', '--', 'a.txt')
+    git(root, 'commit', '-m', 'initial')
+    git(root, 'checkout', '-b', 'feature')
+    await writeFile(join(root, 'b.txt'), 'two\n', 'utf8')
+    git(root, 'add', '--', 'b.txt')
+    git(root, 'commit', '-m', 'feature commit')
+    git(root, 'checkout', 'main')
+
+    const all = await gitBranchCompare(root, 'feature')
+    assert.equal(all.commits.length, 1)
+    assert.equal(all.since, '')
+
+    // A window that starts after every commit must empty the list but leave the
+    // "target branch is ahead" count alone - the header shows how much is hidden.
+    const future = await gitBranchCompare(root, 'feature', { since: '2030-01-01' })
+    assert.equal(future.commits.length, 0)
+    assert.equal(future.behind, 1)
+    assert.equal(future.since, '2030-01-01')
+
+    // An invalid value is ignored instead of breaking the call.
+    const junk = await gitBranchCompare(root, 'feature', { since: 'yesterday' })
+    assert.equal(junk.commits.length, 1)
+    assert.equal(junk.since, '')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -266,6 +266,26 @@ window.__ModuleLoader__.load({
       return new Intl.NumberFormat('zh-CN').format(Number(value) || 0)
     }
 
+    /** Local-date string (`YYYY-MM-DD`) for today minus the given months. */
+    function monthsAgo(months) {
+      const now = new Date()
+      const then = new Date(now.getFullYear(), now.getMonth() - months, now.getDate())
+      const pad = value => String(value).padStart(2, '0')
+      return `${then.getFullYear()}-${pad(then.getMonth() + 1)}-${pad(then.getDate())}`
+    }
+
+    // A branch comparison in an old repository returns tens of thousands of
+    // commits, so the dialog opens on a three-month window instead of everything.
+    const COMPARE_RANGES = [
+      { value: '1m', label: '近 1 个月', months: 1 },
+      { value: '3m', label: '近 3 个月', months: 3 },
+      { value: '6m', label: '近 6 个月', months: 6 },
+      { value: '12m', label: '近一年', months: 12 },
+      { value: 'all', label: '全部', months: 0 },
+    ]
+    const DEFAULT_COMPARE_RANGE = '3m'
+    const DEFAULT_COMPARE_SINCE = monthsAgo(3)
+
     function StatusBadge({ file }) {
       const label = file.conflicted ? '冲突'
         : file.untracked ? '新'
@@ -2277,8 +2297,9 @@ window.__ModuleLoader__.load({
       const [statusFilter, setStatusFilter] = useState('all')
       const [authorFilter, setAuthorFilter] = useState('all')
       const [nameQuery, setNameQuery] = useState('')
-      const [sinceDate, setSinceDate] = useState('')
+      const [sinceDate, setSinceDate] = useState(DEFAULT_COMPARE_SINCE)
       const [untilDate, setUntilDate] = useState('')
+      const [range, setRange] = useState(DEFAULT_COMPARE_RANGE)
       // Hover preview of the touched files, keyed by commit hash in `fileCache`.
       const [fileTip, setFileTip] = useState(null)
       const fileCache = useRef(new Map())
@@ -2288,8 +2309,9 @@ window.__ModuleLoader__.load({
         setStatusFilter('all')
         setAuthorFilter('all')
         setNameQuery('')
-        setSinceDate('')
+        setSinceDate(DEFAULT_COMPARE_SINCE)
         setUntilDate('')
+        setRange(DEFAULT_COMPARE_RANGE)
         setFileTip(null)
       }, [repo, target])
 
@@ -2329,7 +2351,9 @@ window.__ModuleLoader__.load({
         let active = true
         setComparing(true)
         setError('')
-        api('/branch/compare', { repo, branch: target })
+        // The window is applied by git as well, so a branch with 15k unique
+        // commits only ships the ones the user is actually looking at.
+        api('/branch/compare', { repo, branch: target, since: range === 'all' ? '' : sinceDate })
           .then(result => {
             if (!active) return
             setCompare(result)
@@ -2340,7 +2364,7 @@ window.__ModuleLoader__.load({
           .catch(compareError => { if (active) setError(compareError.message) })
           .finally(() => { if (active) setComparing(false) })
         return () => { active = false }
-      }, [repo, target])
+      }, [repo, target, sinceDate, range])
 
       const options = branches
         ? [...new Set([...(branches.local || []), ...(branches.remote || [])]
@@ -2441,6 +2465,9 @@ window.__ModuleLoader__.load({
       }
 
       const commits = compare?.commits || []
+      // The server only returns the selected window, so "how many commits the
+      // target branch has on us" has to come from the branch counts.
+      const totalUnique = Math.max(compare?.behind || 0, commits.length)
       const pickedCount = commits.filter(commit => commit.picked).length
       const likelyCount = commits.filter(commit => commit.likelyPicked && !commit.picked).length
       const skippedCount = commits.filter(commit => commit.skipped).length
@@ -2481,7 +2508,9 @@ window.__ModuleLoader__.load({
           if (statusFilter === 'merge' && !commit.isMerge) return false
           if (authorFilter !== 'all' && (String(commit.author || '').trim() || '（未知）') !== authorFilter) return false
           const day = String(commit.date || '').slice(0, 10)
-          if (sinceDate && (!day || day < sinceDate)) return false
+          // The start of the window is already applied by git (`--since`), so
+          // only the end date is filtered here - otherwise a commit near
+          // midnight could pass one filter and fail the other.
           if (untilDate && (!day || day > untilDate)) return false
           if (keyword) {
             const haystack = `${commit.subject} ${commit.shortHash} ${commit.hash} ${commit.author}`
@@ -2491,14 +2520,26 @@ window.__ModuleLoader__.load({
         })
       }, [commits, statusFilter, authorFilter, nameQuery, sinceDate, untilDate])
 
+      // The three-month window is the default view, not a user filter: it keeps
+      // a 15k-commit branch list usable while the header still reports how much
+      // is hidden. Anything the user narrows on top of it counts as a filter.
       const filtersActive = statusFilter !== 'all' || authorFilter !== 'all'
-        || Boolean(nameQuery.trim()) || Boolean(sinceDate) || Boolean(untilDate)
+        || Boolean(nameQuery.trim()) || Boolean(untilDate) || range === 'custom'
+      const narrowed = filtersActive || filteredCommits.length !== totalUnique
+
+      function applyRange(next) {
+        const preset = COMPARE_RANGES.find(item => item.value === next)
+        setRange(next)
+        setSinceDate(preset?.months ? monthsAgo(preset.months) : '')
+        setUntilDate('')
+      }
 
       function resetFilters() {
         setStatusFilter('all')
         setAuthorFilter('all')
         setNameQuery('')
-        setSinceDate('')
+        setRange(DEFAULT_COMPARE_RANGE)
+        setSinceDate(DEFAULT_COMPARE_SINCE)
         setUntilDate('')
       }
 
@@ -2553,7 +2594,12 @@ window.__ModuleLoader__.load({
                     className: 'cc-file-tip-status'
                       + (file.status === 'A' ? ' is-add' : file.status === 'D' ? ' is-del' : ' is-mod'),
                   }, file.status === 'A' ? 'A' : file.status === 'D' ? 'D' : 'M'),
-                  h('span', { className: 'cc-file-tip-path', title: file.path }, file.path),
+                  // The file name is what identifies the change; the directory is
+                  // secondary but must still be readable, so both wrap instead of
+                  // ending in "…/szcg/…" which says nothing.
+                  h('span', { className: 'cc-file-tip-path' },
+                    h('b', { className: 'cc-file-tip-base' }, shortPath(file.path)),
+                    h('span', { className: 'cc-file-tip-dir' }, dirOf(file.path))),
                   h('span', { className: 'cc-file-tip-count' }, `+${file.added} -${file.removed}`))),
                 fileTip.total > 20
                   ? h('div', { className: 'cc-file-tip-empty' }, `……还有 ${fileTip.total - 20} 个文件`)
@@ -2588,7 +2634,7 @@ window.__ModuleLoader__.load({
                       h('span', null, `当前：${compare.current}`),
                       h('span', null, `目标：${compare.target}`),
                       h('span', { className: 'cc-compare-count' }, `目标领先 ${compare.behind} · 当前领先 ${compare.ahead}`)),
-                    compare.commits?.length === 0
+                    totalUnique === 0
                       ? h('div', { className: 'cc-config-empty' }, '目标分支没有当前分支缺少的提交。')
                       : h(React.Fragment, null,
                         h('div', { className: 'cc-compare-filters' },
@@ -2614,13 +2660,24 @@ window.__ModuleLoader__.load({
                               searchPlaceholder: '搜索提交人…',
                               emptyText: '没有匹配的提交人',
                             }),
+                            h('div', { className: 'cc-range-presets', role: 'group', 'aria-label': '提交时间范围' },
+                              COMPARE_RANGES.map(item => h('button', {
+                                key: item.value,
+                                type: 'button',
+                                className: 'cc-range-chip' + (range === item.value ? ' is-active' : ''),
+                                'aria-pressed': range === item.value ? 'true' : 'false',
+                                onClick: () => applyRange(item.value),
+                              }, item.label))),
                             h('div', { className: 'cc-filter-dates' },
                               h('input', {
                                 type: 'date',
                                 className: 'cc-filter-date',
                                 value: sinceDate,
                                 max: untilDate || undefined,
-                                onChange: event => setSinceDate(event.target.value),
+                                onChange: event => {
+                                  setRange('custom')
+                                  setSinceDate(event.target.value)
+                                },
                                 'aria-label': '起始提交时间',
                                 title: '起始提交时间',
                               }),
@@ -2630,7 +2687,10 @@ window.__ModuleLoader__.load({
                                 className: 'cc-filter-date',
                                 value: untilDate,
                                 min: sinceDate || undefined,
-                                onChange: event => setUntilDate(event.target.value),
+                                onChange: event => {
+                                  setRange('custom')
+                                  setUntilDate(event.target.value)
+                                },
                                 'aria-label': '截止提交时间',
                                 title: '截止提交时间',
                               })))),
@@ -2664,9 +2724,9 @@ window.__ModuleLoader__.load({
                           onScroll: () => setFileTip(null),
                         },
                           h('div', { className: 'cc-compare-commits-head' },
-                            h('strong', null, filtersActive
-                              ? `筛选结果 ${filteredCommits.length} / ${compare.commits.length}`
-                              : `目标分支独有提交（${compare.commits.length}）`),
+                            h('strong', null, filteredCommits.length === totalUnique
+                              ? `目标分支独有提交（${totalUnique}）`
+                              : `显示 ${filteredCommits.length} / ${totalUnique}`),
                             h('button', {
                               type: 'button',
                               className: 'cc-link-button',
@@ -2684,10 +2744,13 @@ window.__ModuleLoader__.load({
                             }, allPickableSelected
                               ? '取消全选'
                               : pickedCount + likelyCount + skippedCount + mergeCount > 0
-                                ? (filtersActive ? '全选可见未优选' : '全选未优选')
-                                : (filtersActive ? '全选可见' : '全选'))),
+                                ? (narrowed ? '全选可见未优选' : '全选未优选')
+                                : (narrowed ? '全选可见' : '全选'))),
                           filteredCommits.length === 0
-                            ? h('div', { className: 'cc-config-empty' }, '没有符合筛选条件的提交。')
+                            ? h('div', { className: 'cc-config-empty' },
+                              commits.length === 0
+                                ? '这个时间范围内没有目标分支独有的提交，把范围调大试试。'
+                                : '没有符合筛选条件的提交。')
                             : filteredCommits.map(commit => h('label', {
                           key: commit.hash,
                           className: 'cc-compare-commit'
@@ -4305,10 +4368,13 @@ window.__ModuleLoader__.load({
           key: file.path,
           className: 'cc-conflict-file' + (conflictState?.path === file.path ? ' is-active' : ''),
           onClick: () => onSelect(file.path),
+          title: file.path,
         },
         h('span', { className: 'cc-conflict-file-icon' }, h(Icon, { name: 'alert', size: 14 })),
-        h('span', { className: 'cc-ellipsis' }, shortPath(file.path)),
-        h('span', { className: 'cc-ellipsis cc-conflict-file-dir' }, dirOf(file.path)))))
+        // A Java class name is longer than the column, so both lines wrap instead
+        // of clipping: "…Ord…" tells nobody which file is conflicted.
+        h('span', { className: 'cc-conflict-file-name' }, shortPath(file.path)),
+        h('span', { className: 'cc-conflict-file-dir' }, dirOf(file.path)))))
 
       let body
       if (!conflictState) {
@@ -4852,6 +4918,10 @@ window.__ModuleLoader__.load({
       .cc-compare-count { margin-left: auto; color: var(--cc-accent); }
       .cc-compare-filters { display: flex; flex-direction: column; gap: 7px; padding: 8px 9px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-sunken); }
       .cc-filter-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+      .cc-range-presets { display: flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-sunken); }
+      .cc-range-chip { border: 0; background: transparent; color: var(--cc-muted); font: inherit; font-size: 11px; line-height: 1; padding: 5px 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+      .cc-range-chip:hover { color: var(--cc-ink); background: color-mix(in srgb, var(--cc-ink) 6%, transparent); }
+      .cc-range-chip.is-active { background: var(--cc-raised); color: var(--cc-ink); font-weight: 600; box-shadow: 0 1px 2px rgba(15,23,42,.12); }
       .cc-filter-select { min-width: 0; }
       .cc-filter-select .cc-select-trigger { width: 100%; max-width: none; height: 30px; }
       .cc-filter-select .cc-select-pop { left: 0; right: auto; width: min(300px, 86vw); }
@@ -4904,7 +4974,7 @@ window.__ModuleLoader__.load({
       .cc-file-eye { margin-left: auto; flex: none; align-self: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--cc-muted); opacity: .45; display: inline-flex; align-items: center; justify-content: center; cursor: help; transition: opacity .12s ease, background .12s ease; }
       .cc-compare-commit:hover .cc-file-eye, .cc-file-eye:focus-visible { opacity: 1; }
       .cc-file-eye:hover { background: color-mix(in srgb, var(--cc-ink) 8%, transparent); color: var(--cc-ink); }
-      .cc-file-tip { position: fixed; z-index: 210; width: 300px; padding: 7px 9px; overflow: auto; background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 9px; box-shadow: 0 12px 32px rgba(15,23,42,.18); pointer-events: none; }
+      .cc-file-tip { position: fixed; z-index: 210; width: 400px; max-width: 92vw; padding: 7px 9px; overflow: auto; background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 9px; box-shadow: 0 12px 32px rgba(15,23,42,.18); pointer-events: none; }
       .cc-file-tip-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-bottom: 5px; margin-bottom: 4px; border-bottom: 1px solid var(--cc-line); color: var(--cc-muted); font-size: 10px; }
       .cc-file-tip-head b { color: var(--cc-ink); font-size: 10.5px; font-weight: 600; }
       .cc-file-tip-row { display: flex; align-items: baseline; gap: 6px; padding: 1.5px 0; font-size: 10.5px; line-height: 1.5; }
@@ -4912,7 +4982,9 @@ window.__ModuleLoader__.load({
       .cc-file-tip-status.is-add { color: #22a06b; }
       .cc-file-tip-status.is-del { color: #d14343; }
       .cc-file-tip-status.is-mod { color: var(--cc-accent); }
-      .cc-file-tip-path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-ink); }
+      .cc-file-tip-path { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; color: var(--cc-ink); }
+      .cc-file-tip-base { font-weight: 600; overflow-wrap: anywhere; word-break: break-word; }
+      .cc-file-tip-dir { color: var(--cc-muted); font-size: 10px; overflow-wrap: anywhere; word-break: break-all; }
       .cc-file-tip-count { flex: none; color: var(--cc-muted); font-variant-numeric: tabular-nums; }
       .cc-file-tip-empty { color: var(--cc-muted); font-size: 10.5px; padding: 2px 0; }
       .cc-compare-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 14px; flex: none; }
@@ -4980,15 +5052,15 @@ window.__ModuleLoader__.load({
       .cc-rebase-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
       .cc-rebase-copy b { font-size: 12px; color: var(--cc-ink); }
       .cc-rebase-copy span { font-size: 10.8px; color: var(--cc-muted); line-height: 1.5; }
-      .cc-conflicts { display: grid; grid-template-columns: 218px minmax(0, 1fr); min-height: 0; flex: 1; }
+      .cc-conflicts { display: grid; grid-template-columns: 258px minmax(0, 1fr); min-height: 0; flex: 1; }
       .cc-conflict-list { border-right: 1px solid var(--cc-line); background: var(--cc-sunken); min-height: 0; overflow: auto; padding: 8px; }
       .cc-conflict-list-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 4px 8px; color: var(--cc-faint); font-size: 11.5px; }
-      .cc-conflict-file { width: 100%; border: 1px solid transparent; border-radius: 8px; background: transparent; text-align: left; padding: 8px; display: grid; grid-template-columns: 18px minmax(0,1fr); gap: 3px 6px; align-items: center; cursor: pointer; color: var(--cc-ink); }
+      .cc-conflict-file { width: 100%; border: 1px solid transparent; border-radius: 8px; background: transparent; text-align: left; padding: 8px; display: grid; grid-template-columns: 18px minmax(0,1fr); gap: 3px 6px; align-items: start; cursor: pointer; color: var(--cc-ink); }
       .cc-conflict-file:hover { background: color-mix(in srgb, var(--cc-ink) 5%, transparent); }
       .cc-conflict-file.is-active { background: var(--cc-raised); border-color: var(--cc-line); }
-      .cc-conflict-file-icon { color: var(--cc-danger); display: inline-flex; }
-      .cc-conflict-file .cc-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
-      .cc-conflict-file-dir { grid-column: 2; color: var(--cc-muted); font-size: 10.5px !important; font-weight: 400 !important; }
+      .cc-conflict-file-icon { color: var(--cc-danger); display: inline-flex; padding-top: 1px; }
+      .cc-conflict-file-name { min-width: 0; font-size: 12px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; word-break: break-word; }
+      .cc-conflict-file-dir { grid-column: 2; color: var(--cc-muted); font-size: 10px; font-weight: 400; line-height: 1.4; overflow-wrap: anywhere; word-break: break-all; }
       .cc-conflict-body { min-height: 0; overflow: auto; }
       .cc-conflict-inner { padding: 16px 18px 26px; }
       .cc-conflict-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
@@ -5187,6 +5259,7 @@ window.__ModuleLoader__.load({
         .cc-history-detail { max-height: none; }
         .cc-compare-select { width: 100%; max-width: none; }
         .cc-filter-status, .cc-filter-author, .cc-filter-dates { flex: 1 1 100%; }
+        .cc-range-presets { flex: 1 1 100%; justify-content: space-between; }
       }
     `
 

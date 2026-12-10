@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.19.0] - 2026-12-10
+
+### Added
+
+- **优选默认只看近 3 个月。** 目标分支动辄上万个独有提交，全量列表既慢又没法看：
+  面板按「近 3 个月」打开，顶部可在 **近 1 个月 / 近 3 个月 / 近 6 个月 / 近一年 /
+  全部** 之间切换，也能手填起止日期。窗口同时下发给 git（`--since`），
+  `POST /branch/compare` 新增 `since`，只传窗口内的提交。
+- 列表标题显示 `显示 177 / 16452`，「全选」在窗口收窄时改称「全选可见未优选」。
+
+### Changed
+
+- **AI 冲突解决改成逐块回答。** 以前让模型重写整个文件：900 行的文件要几万输出
+  token，必然撞上长度上限（`AI 输出达到长度上限，结果不完整`），而且它重敲的每一行
+  都可能弄丢无关改动。现在只要 `<resolution index="N">`，输出上限 8000 → 16000，
+  插件用与「自定义」相同的 `applyConflictChoices` 拼回文件；大文件不再附整份双方
+  版本。缺块或截断时明确报「只解决了 x / y 处冲突」，不会半截写入。
+- 悬停文件卡片宽度 300 → 400px，文件名加粗、完整目录分行显示并换行，不再出现
+  只看得到 `…/szcg/…` 的截断。
+- 冲突文件列表左栏 218 → 258px，文件名与路径都换行显示（带完整路径 tooltip）。
+
 ## [1.18.2] - 2026-12-10
 
 ### Fixed
