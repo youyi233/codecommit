@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { applyGitIgnore } from '../lib/ignore.js'
+import { applyGitIgnore, gitExtPatterns } from '../lib/ignore.js'
 
 function git(cwd, ...args) {
   const result = spawnSync('git', ['-c', 'core.quotepath=false', ...args], { cwd, encoding: 'utf8' })
@@ -39,8 +39,7 @@ test('writes an idempotent Git ignore rule for an untracked file', async () => {
   }
 })
 
-test('untracks a tracked file while keeping it on disk', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-untrack-'))
+test('untracks a tracked file while keeping it on disk', async () => {  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-untrack-'))
   try {
     await makeRepo(root)
     const result = await applyGitIgnore({
@@ -58,6 +57,56 @@ test('untracks a tracked file while keeping it on disk', async () => {
     const status = git(root, 'status', '--porcelain')
     assert.match(status, /\?\? \.gitignore/)
     assert.match(status, /D  tracked\.txt/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('writes an extension rule that covers every directory', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-ext-'))
+  try {
+    await makeRepo(root)
+    await mkdir(join(root, 'deep', 'nested'), { recursive: true })
+    await writeFile(join(root, 'a.xml'), '<a/>\n', 'utf8')
+    await writeFile(join(root, 'deep', 'nested', 'b.xml'), '<b/>\n', 'utf8')
+    await writeFile(join(root, 'deep', 'keep.txt'), 'keep\n', 'utf8')
+
+    const result = await applyGitIgnore({ repo: root, scope: 'ext', extensions: ['xml'] })
+    assert.deepEqual(result.added, ['*.xml'])
+    const content = await readFile(join(root, '.gitignore'), 'utf8')
+    assert.equal(content.trim(), '*.xml')
+
+    const status = git(root, 'status', '--porcelain', '--untracked-files=all')
+    assert.doesNotMatch(status, /\.xml/)
+    assert.match(status, /deep\/keep\.txt/)
+
+    const again = await applyGitIgnore({ repo: root, scope: 'ext', extensions: ['.xml', '*.xml'] })
+    assert.deepEqual(again.added, [])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('ignores the directories of a loose multi-file selection', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-dirs-'))
+  try {
+    await makeRepo(root)
+    await mkdir(join(root, 'src', 'main', 'sub'), { recursive: true })
+    await mkdir(join(root, 'other'), { recursive: true })
+    await writeFile(join(root, 'src', 'main', 'A.java'), 'class A {}\n', 'utf8')
+    await writeFile(join(root, 'src', 'main', 'sub', 'B.java'), 'class B {}\n', 'utf8')
+    await writeFile(join(root, 'other', 'C.java'), 'class C {}\n', 'utf8')
+    await writeFile(join(root, 'root.txt'), 'root\n', 'utf8')
+
+    const result = await applyGitIgnore({
+      repo: root,
+      scope: 'dir',
+      paths: ['src/main/A.java', 'src/main/sub/B.java', 'other/C.java'],
+    })
+    assert.deepEqual([...result.added].sort(), ['/other/', '/src/main/'])
+    const status = git(root, 'status', '--porcelain', '--untracked-files=all')
+    assert.doesNotMatch(status, /\.java/)
+    assert.match(status, /root\.txt/)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -70,7 +70,8 @@ function installTools(ctx, service) {
     stage: { type: 'boolean', description: '写入后是否标记为已解决。' },
     query: { type: 'string', description: '搜索关键词。' },
     mode: { type: 'string', enum: ['name', 'content'], description: '按文件名或文件内容搜索。' },
-    scope: { type: 'string', enum: ['file', 'dir'], description: '忽略单个文件，或忽略它所在的目录。' },
+    scope: { type: 'string', enum: ['file', 'dir', 'ext'], description: '忽略单个文件、忽略它们所在的目录，或按后缀忽略（需要 extensions）。' },
+    extensions: { type: 'array', items: { type: 'string' }, description: '要忽略的文件后缀，例如 xml、patch，会自动写成 *.xml 规则。' },
     untrack: { type: 'boolean', description: '忽略已跟踪文件时，是否同时停止跟踪并保留本地文件。' },
     line: { type: 'integer', description: '当前代码行的行号。' },
     word: { type: 'string', description: '要跳转定义的标识符。' },
@@ -147,6 +148,7 @@ function installTools(ctx, service) {
             repo: args.repoDir,
             paths: args.paths,
             scope: args.scope,
+            extensions: args.extensions,
             untrack: args.untrack === true,
           })
         case 'update':
@@ -402,6 +404,7 @@ export function apply(ctx, config = {}) {
       repo: body.repo,
       paths: body.paths,
       scope: body.scope,
+      extensions: body.extensions,
       untrack: body.untrack === true,
     }))
   })

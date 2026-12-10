@@ -27,6 +27,7 @@ window.__ModuleLoader__.load({
       svn: 'M4 5h16v14H4zM8 9v6M8 12h4M12 9v6',
       clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
       eyeOff: 'M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.1A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a17.8 17.8 0 0 1-3.1 4.1M6.1 6.1A17.6 17.6 0 0 0 2 12s3.5 7 10 7a10.8 10.8 0 0 0 5-1.2',
+      filter: 'M3 5h18l-7 8v6l-4 2v-8L3 5z',
       eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
       download: 'M12 4v11M7.5 11.5 12 16l4.5-4.5M5 20h14',
       package: 'M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zM12 12l8-4.5M12 12v9M12 12 4 7.5',
@@ -95,6 +96,10 @@ window.__ModuleLoader__.load({
       return data
     }
 
+    // Above this many changed files, base names start repeating and the path is
+    // what actually identifies a file.
+    const FULL_PATH_THRESHOLD = 100
+
     function shortPath(path) {
       const parts = String(path || '').split(/[\\/]/)
       return parts[parts.length - 1] || path
@@ -104,6 +109,13 @@ window.__ModuleLoader__.load({
       const parts = String(path || '').split(/[\\/]/)
       parts.pop()
       return parts.join('/')
+    }
+
+    function extensionOf(path) {
+      const base = shortPath(path)
+      const dot = base.lastIndexOf('.')
+      if (dot <= 0 || dot === base.length - 1) return ''
+      return base.slice(dot + 1)
     }
 
     function formatCount(value) {
@@ -788,6 +800,30 @@ window.__ModuleLoader__.load({
         await refreshAfterAction()
       }
 
+      function ignoreContext(list) {
+        const dirs = []
+        const counts = new Map()
+        for (const file of list) {
+          const dir = dirOf(file.path)
+          if (dir && !dirs.includes(dir)) dirs.push(dir)
+          const ext = extensionOf(file.path)
+          if (ext) counts.set(ext, (counts.get(ext) || 0) + 1)
+        }
+        return {
+          dirs,
+          extensions: [...counts]
+            .map(([ext, count]) => ({ ext, count }))
+            .sort((left, right) => right.count - left.count || left.ext.localeCompare(right.ext))
+            .slice(0, 24),
+          // Picking many files and ignoring them one by one would write one rule
+          // per file; the directories they live in are almost always what the
+          // user means, so that is the default once the selection is no longer a
+          // single file.
+          defaultScope: list.length > 1 && dirs.length > 0 ? 'dir' : 'file',
+          tracked: list.some(file => !file.untracked),
+        }
+      }
+
       function openIgnore(target, repoPath = repo?.path) {
         const targetRepo = repos.find(item => item.path === repoPath)
         if (!targetRepo) return
@@ -796,21 +832,45 @@ window.__ModuleLoader__.load({
         setIgnoreState({
           repo: targetRepo.path,
           files: list,
-          tracked: list.some(file => !file.untracked),
-          canDir: list.length === 1 && dirOf(list[0].path) !== '',
+          pick: true,
+          ...ignoreContext(list),
           busy: false,
         })
       }
 
-      async function doIgnore(scope, untrack) {
+      // Extension rules do not depend on what is ticked, so this entry point
+      // opens the same dialog over every changed file of the repo.
+      function openIgnoreByExt(repoPath = repo?.path) {
+        const targetRepo = repos.find(item => item.path === repoPath)
+        if (!targetRepo) return
+        const list = (targetRepo.files || []).filter(file => file && !file.conflicted)
+        if (list.length === 0) {
+          showToast('这个仓库没有可忽略的文件。', 'info')
+          return
+        }
+        setIgnoreState({
+          repo: targetRepo.path,
+          files: [],
+          pick: false,
+          ...ignoreContext(list),
+          defaultScope: 'ext',
+          busy: false,
+        })
+      }
+
+      async function doIgnore(scope, untrack, extensions) {
         if (!ignoreState) return
         setIgnoreState(current => current ? { ...current, busy: true } : null)
+        const byExtension = scope === 'ext'
         try {
           const result = await api('/ignore', {
+            // Extension rules apply to the whole repo, so nothing is passed as a
+            // concrete path and no tracked file is dropped behind the user's back.
+            paths: byExtension ? [] : ignoreState.files.map(file => file.path),
             repo: ignoreState.repo,
-            paths: ignoreState.files.map(file => file.path),
             scope,
-            untrack,
+            extensions: byExtension ? extensions : [],
+            untrack: byExtension ? false : untrack,
           })
           const parts = []
           parts.push(result.added?.length
@@ -1205,6 +1265,7 @@ window.__ModuleLoader__.load({
                   },
                   onDiff: openDiff,
                   onIgnore: openIgnore,
+                  onIgnoreByExt: openIgnoreByExt,
                   onCommit: () => doCommit(false),
                   onCommitPush: () => doCommit(true),
                   onPush: () => setConfirmState({
@@ -2923,32 +2984,79 @@ window.__ModuleLoader__.load({
     }
 
     function IgnoreDialog({ state, onClose, onConfirm }) {
-      const [scope, setScope] = useState('file')
-      const [untrack, setUntrack] = useState(state.tracked)
       const paths = state.files.map(file => file.path)
+      const dirs = state.dirs || []
+      const extensions = state.extensions || []
+      const [scope, setScope] = useState(state.defaultScope || 'file')
+      const [untrack, setUntrack] = useState(Boolean(state.tracked))
+      // Pre-tick the most common extension: that is what "ignore by suffix" is
+      // usually after, and the rule list right below makes the effect obvious.
+      const [chosen, setChosen] = useState(() => new Set(extensions.length > 0 ? [extensions[0].ext] : []))
+      const byExtension = scope === 'ext'
+      const rules = byExtension
+        ? [...chosen].map(ext => `*.${ext}`)
+        : (scope === 'dir' ? dirs.map(dir => `/${dir}/`) : paths.map(path => `/${path}`))
+      const toggleExt = ext => setChosen(current => {
+        const next = new Set(current)
+        if (next.has(ext)) next.delete(ext)
+        else next.add(ext)
+        return next
+      })
+      const title = byExtension
+        ? '按后缀忽略文件'
+        : (paths.length === 1 ? '忽略这个文件？' : `忽略选中的 ${paths.length} 个文件？`)
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '忽略文件' },
         h('div', { className: 'cc-overlay-card cc-ignore-card' },
           h('div', { className: 'cc-overlay-head' },
             h('div', null,
-              h('strong', null, paths.length === 1 ? '忽略这个文件？' : `忽略选中的 ${paths.length} 个文件？`),
-              h('p', null, '写入忽略规则后，未跟踪文件会从变更列表中消失，不会出现在提交里。')),
+              h('strong', null, title),
+              h('p', null, byExtension
+                ? '按后缀写入规则，仓库里所有同名后缀的文件都不会再出现在变更列表里。'
+                : '写入忽略规则后，未跟踪文件会从变更列表中消失，不会出现在提交里。')),
             h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭忽略对话框' },
               h(Icon, { name: 'close', size: 17 }))),
           h('div', { className: 'cc-ignore-body' },
-            h('div', { className: 'cc-ignore-paths' },
-              paths.slice(0, 6).map(path => h('code', { key: path }, path)),
-              paths.length > 6 ? h('span', { className: 'cc-muted' }, `还有 ${paths.length - 6} 个…`) : null),
-            state.tracked ? h('div', { className: 'cc-banner cc-banner-warn', style: { margin: 0 } },
+            state.pick ? h('div', { className: 'cc-ignore-options' },
+              state.pick ? h('label', { className: 'cc-ignore-option' + (scope === 'file' ? ' is-checked' : '') },
+                h('input', { type: 'radio', name: 'ignore-scope', checked: scope === 'file', onChange: () => setScope('file') }),
+                h('span', null,
+                  h('strong', null, paths.length === 1 ? '只忽略这个文件' : `逐个忽略这 ${paths.length} 个文件`),
+                  h('small', null, `写入 ${paths.length} 条精确路径规则`))) : null,
+              state.pick && dirs.length > 0 ? h('label', { className: 'cc-ignore-option' + (scope === 'dir' ? ' is-checked' : '') },
+                h('input', { type: 'radio', name: 'ignore-scope', checked: scope === 'dir', onChange: () => setScope('dir') }),
+                h('span', null,
+                  h('strong', null, '忽略它们所在的目录'),
+                  h('small', null, dirs.length === 1
+                    ? `整个 ${dirs[0]} 目录都不会再出现`
+                    : `${dirs.length} 个目录一起忽略，目录内的其他文件也会一并忽略`))) : null,
+              extensions.length > 0 ? h('label', { className: 'cc-ignore-option' + (byExtension ? ' is-checked' : '') },
+                h('input', { type: 'radio', name: 'ignore-scope', checked: byExtension, onChange: () => setScope('ext') }),
+                h('span', null,
+                  h('strong', null, '按后缀忽略'),
+                  h('small', null, `${extensions.length} 种后缀可选，例如 ${extensions.slice(0, 2).map(item => `*.${item.ext}`).join('、')}`))) : null) : null,
+            byExtension ? (extensions.length > 0
+              ? h('div', { className: 'cc-ext-list', role: 'group', 'aria-label': '选择要忽略的后缀' },
+                extensions.map(item => h('label', {
+                  key: item.ext,
+                  className: 'cc-ext-option' + (chosen.has(item.ext) ? ' is-checked' : ''),
+                },
+                h('input', { type: 'checkbox', checked: chosen.has(item.ext), onChange: () => toggleExt(item.ext) }),
+                h('code', null, `*.${item.ext}`),
+                h('span', { className: 'cc-ext-count' }, `${item.count} 个`))))
+              : h('div', { className: 'cc-muted' }, '这些文件都没有后缀，无法按后缀忽略。')) : null,
+            h('div', { className: 'cc-ignore-preview' },
+              h('span', { className: 'cc-ignore-label' },
+                rules.length === 0 ? '还没有可写入的规则' : `将写入 ${rules.length} 条规则`),
+              rules.length > 0 ? h('div', { className: 'cc-ignore-paths' },
+                rules.slice(0, 8).map(rule => h('code', { key: rule }, rule)),
+                rules.length > 8 ? h('span', { className: 'cc-muted' }, `还有 ${rules.length - 8} 条…`) : null) : null),
+            state.tracked && byExtension ? h('div', { className: 'cc-banner cc-banner-warn', style: { margin: 0 } },
+              h(Icon, { name: 'alert', size: 15 }),
+              h('span', null, '选中的文件里有已被跟踪的。忽略规则对已跟踪文件不生效，要停止跟踪请在“只忽略这些文件”里勾选。')) : null,
+            state.tracked && !byExtension ? h('div', { className: 'cc-banner cc-banner-warn', style: { margin: 0 } },
               h(Icon, { name: 'alert', size: 15 }),
               h('span', null, '其中有已被跟踪的文件。只写规则不会让它们停止提交，需要同时停止跟踪；本地文件会保留，提交删除记录后生效。')) : null,
-            paths.length === 1 && state.canDir ? h('div', { className: 'cc-ignore-options' },
-              h('label', { className: 'cc-ignore-option' },
-                h('input', { type: 'radio', name: 'ignore-scope', checked: scope === 'file', onChange: () => setScope('file') }),
-                h('span', null, h('strong', null, '只忽略这个文件'), h('small', null, `精确匹配 ${paths[0]}`))),
-              h('label', { className: 'cc-ignore-option' },
-                h('input', { type: 'radio', name: 'ignore-scope', checked: scope === 'dir', onChange: () => setScope('dir') }),
-                h('span', null, h('strong', null, '忽略所在目录'), h('small', null, `整个 ${dirOf(paths[0])} 目录都不会再出现`)))) : null,
-            state.tracked ? h('label', { className: 'cc-ignore-untrack' },
+            state.tracked && !byExtension ? h('label', { className: 'cc-ignore-untrack' },
               h('input', { type: 'checkbox', checked: untrack, onChange: event => setUntrack(event.target.checked) }),
               h('span', null, '同时停止跟踪这些文件（本地文件保留）')) : null),
           h('div', { className: 'cc-ignore-footer' },
@@ -2958,23 +3066,28 @@ window.__ModuleLoader__.load({
               h(Button, {
                 tone: 'primary',
                 icon: 'eyeOff',
-                disabled: state.busy,
-                onClick: () => onConfirm(scope, untrack),
+                disabled: state.busy || rules.length === 0,
+                onClick: () => onConfirm(scope, untrack, [...chosen]),
               }, state.busy ? '写入中…' : '写入忽略规则')))))
     }
 
     function ChangesPane({
       repo, files, filter, setFilter, selectedPaths, selectedCount, allCommittable, message, setMessage,
-      busy, canPush, onToggle, onToggleAll, onDiff, onIgnore, onCommit, onCommitPush, onPush,
+      busy, canPush, onToggle, onToggleAll, onDiff, onIgnore, onIgnoreByExt, onCommit, onCommitPush, onPush,
     }) {
       const [query, setQuery] = useState('')
       const [visible, setVisible] = useState(240)
       const [pending, setPending] = useState(null)
       const [pendingOpen, setPendingOpen] = useState(false)
+      // A repo with hundreds of changed files always has duplicates of the same
+      // base name, so the path becomes the identifying part and is shown in full
+      // by default. Below the threshold it is just noise.
+      const [fullPath, setFullPath] = useState((repo.files || []).length > FULL_PATH_THRESHOLD)
       useEffect(() => setVisible(240), [filter, query])
       useEffect(() => {
         setQuery('')
         setVisible(240)
+        setFullPath((repo.files || []).length > FULL_PATH_THRESHOLD)
         // A clean worktree is exactly the case where the user cannot see what a
         // push would send, so open the list by default.
         setPendingOpen(files.length === 0)
@@ -3013,6 +3126,13 @@ window.__ModuleLoader__.load({
                 onClick: () => setFilter(key),
               }, label))),
           h('div', { className: 'cc-toolbar-right' },
+            h('button', {
+              type: 'button',
+              className: 'cc-path-toggle' + (fullPath ? ' is-active' : ''),
+              onClick: () => setFullPath(current => !current),
+              title: fullPath ? '切换为只显示文件名' : '切换为显示完整文件路径',
+              'aria-pressed': fullPath ? 'true' : 'false',
+            }, fullPath ? '完整路径' : '文件名'),
             h('label', { className: 'cc-file-search' },
               h(Icon, { name: 'search', size: 13 }),
               h('input', {
@@ -3028,6 +3148,13 @@ window.__ModuleLoader__.load({
               disabled: selectedCount === 0,
               title: '把选中的文件写入忽略规则',
             }, '忽略选中'),
+            h(Button, {
+              size: 'sm',
+              icon: 'filter',
+              onClick: () => onIgnoreByExt(),
+              disabled: files.length === 0,
+              title: '按文件后缀批量忽略，例如 *.xml、*.patch',
+            }, '按后缀'),
             h(Button, { size: 'sm', onClick: onToggleAll, disabled: allCommittable === 0 }, selectedCount === allCommittable ? '取消全选' : `全选 ${allCommittable}`))),
         hasPending ? h('div', { className: 'cc-pending' },
           h('div', { className: 'cc-pending-head' },
@@ -3101,12 +3228,16 @@ window.__ModuleLoader__.load({
             h(StatusBadge, { file }),
             h('button', {
               type: 'button',
-              className: 'cc-file-name',
+              className: 'cc-file-name' + (fullPath ? ' is-full-path' : ''),
               onClick: () => (file.conflicted ? null : onDiff(file)),
               title: file.path,
             },
-            h('span', { className: 'cc-file-base' }, shortPath(file.path)),
-            h('span', { className: 'cc-file-dir' }, dirOf(file.path))),
+            fullPath
+              ? h('span', { className: 'cc-file-dir cc-file-dir-lead' }, dirOf(file.path) ? `${dirOf(file.path)}/` : '')
+              : h('span', { className: 'cc-file-base' }, shortPath(file.path)),
+            fullPath
+              ? h('span', { className: 'cc-file-base' }, shortPath(file.path))
+              : h('span', { className: 'cc-file-dir' }, dirOf(file.path))),
             h('span', { className: 'cc-file-flags' },
               file.conflicted ? h('span', { className: 'cc-flag cc-flag-danger' }, '冲突')
                 : file.untracked ? h('span', { className: 'cc-flag cc-flag-info' }, '未跟踪')
@@ -3535,6 +3666,8 @@ window.__ModuleLoader__.load({
       .cc-file-name:hover .cc-file-base { text-decoration: underline; }
       .cc-file-base { font-weight: 600; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .cc-file-dir { color: var(--cc-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 44%; direction: rtl; text-align: left; }
+      .cc-file-name.is-full-path { gap: 0; }
+      .cc-file-dir-lead { max-width: 64%; font-size: 11px; }
       .cc-file-flags { display: flex; gap: 4px; flex: none; }
       .cc-flag { font-size: 9.5px; padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, var(--cc-ink) 6%, transparent); color: var(--cc-muted); white-space: nowrap; }
       .cc-flag-ok { background: var(--cc-ok-soft); color: var(--cc-ok); }
@@ -3892,10 +4025,23 @@ window.__ModuleLoader__.load({
       .cc-ignore-options { display: flex; flex-direction: column; gap: 6px; }
       .cc-ignore-option { display: flex; align-items: flex-start; gap: 8px; padding: 8px 9px; border: 1px solid var(--cc-line); border-radius: 8px; cursor: pointer; }
       .cc-ignore-option:hover { background: color-mix(in srgb, var(--cc-ink) 3.5%, transparent); }
+      .cc-ignore-option.is-checked { border-color: color-mix(in srgb, var(--cc-accent) 55%, var(--cc-line)); background: color-mix(in srgb, var(--cc-accent) 5%, transparent); }
       .cc-ignore-option input { margin-top: 2px; accent-color: var(--cc-accent); }
       .cc-ignore-option span { display: flex; flex-direction: column; gap: 2px; }
       .cc-ignore-option strong { font-size: 12px; }
       .cc-ignore-option small { color: var(--cc-muted); font-size: 10.8px; }
+      .cc-ext-list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 168px; overflow: auto; padding: 1px; }
+      .cc-ext-option { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--cc-line); border-radius: 999px; cursor: pointer; font-size: 11.5px; }
+      .cc-ext-option:hover { background: color-mix(in srgb, var(--cc-ink) 4%, transparent); }
+      .cc-ext-option.is-checked { border-color: color-mix(in srgb, var(--cc-accent) 55%, var(--cc-line)); background: color-mix(in srgb, var(--cc-accent) 8%, transparent); }
+      .cc-ext-option input { accent-color: var(--cc-accent); }
+      .cc-ext-option code { font: 11px/1 Consolas, monospace; }
+      .cc-ext-count { color: var(--cc-muted); font-size: 10.5px; }
+      .cc-ignore-preview { display: flex; flex-direction: column; gap: 5px; }
+      .cc-ignore-label { color: var(--cc-muted); font-size: 11px; }
+      .cc-path-toggle { border: 1px solid var(--cc-line); background: var(--cc-raised); color: var(--cc-muted); border-radius: 6px; padding: 3px 7px; font-size: 11px; cursor: pointer; flex: none; }
+      .cc-path-toggle:hover { color: var(--cc-ink); }
+      .cc-path-toggle.is-active { border-color: color-mix(in srgb, var(--cc-accent) 50%, var(--cc-line)); color: var(--cc-accent); background: color-mix(in srgb, var(--cc-accent) 8%, transparent); }
       .cc-ignore-untrack { display: flex; align-items: flex-start; gap: 7px; color: var(--cc-faint); font-size: 12px; }
       .cc-ignore-untrack input { margin-top: 2px; accent-color: var(--cc-accent); }
       .cc-ignore-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 15px; }

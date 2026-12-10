@@ -4,6 +4,38 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.0] - 2026-12-10
+
+### Added
+
+- **变更超过 100 个文件时显示完整路径。** 只显示文件名时，`.idea` 下一堆
+  同名 `compiler.xml`、`encodings.xml` 根本分不清是哪个目录的。现在超过
+  100 个文件默认改成「目录 + 文件名」的完整相对路径，工具栏左侧多了
+  **完整路径 / 文件名** 切换按钮，切换仓库时按文件数量重新决定。
+- **按后缀忽略。** 变更页工具栏新增 **按后缀** 按钮：列出当前仓库变更文件
+  涉及的所有后缀及数量（`.xml 7801 个`、`.patch 12 个`……），勾选后写入
+  `*.xml`、`*.patch` 这类不带前导斜杠的规则，任意层级的同后缀文件都会消失。
+  Git 写 `.gitignore`，SVN 写根目录 `svn:global-ignores`（`svn:ignore` 只能管
+  一层目录，覆盖不到子目录）。
+- **忽略范围可选「所在目录」并支持批量。** 以前只有单个文件才能选「忽略所在
+  目录」，现在勾选任意多个文件都能一键忽略它们所在目录：目录去重、子目录折叠到
+  最短祖先（`/src/a/b` 与 `/src/a` 只留 `/src/a`），所以勾一堆 `target/classes`
+  下的文件只会得到一条 `/target/` 规则，而不是几千条。
+- 忽略对话框现在始终展示 **将写入的规则清单**（最多 8 条 + 剩余数量），
+  写入前就能确认实际会是什么规则，不再只列文件路径。
+
+### Changed
+
+- 忽略对话框的范围选项改成可点击的整块卡片，选中态有边框和底色。
+- `POST /ignore` 新增 `scope: "ext"` 与 `extensions` 参数；`service.ignore`
+  对后缀做白名单校验（只接受字母数字与 `._-`，最多 30 个），避免顺手输入
+  的字符变成吞掉无关文件的规则。
+
+### Tests
+
+- 新增 2 个用例：后缀规则覆盖所有层级目录且重复写入不叠加、多文件选择按目录
+  忽略并折叠子目录。共 **38 个用例全过**。
+
 ## [1.13.0] - 2026-12-10
 
 ### Added
