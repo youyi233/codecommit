@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.23.0] - 2026-12-10
+
+### Added
+
+- **代码按语法着色，跟 IDEA 一样分色。** 文件查看器、变更文件差异（并排和单栏）、
+  AI 冲突预览里的代码不再是一片单色：关键字、类型名、方法名、常量、字符串、数字、
+  注释、注解、标签、属性各自有颜色，颜色沿用 IntelliJ Light 的一套（暗色主题下切到
+  Darcula 的配色）。
+- **支持 Java / Kotlin / Groovy、JS / TS、HTML / XML / JSP、CSS / SCSS、JSON、SQL、
+  properties / ini、YAML、Shell、Markdown、Python。** 按扩展名判断，认不出来的类型
+  保持原样，不猜。
+- 块注释、HTML 注释、CDATA、Markdown 代码块可以跨行延续；properties 和 YAML 的
+  键单独着色，值不受影响。
+
+### Notes
+
+- 高亮是词法级的，不做语法树分析，所以 `Foo.bar` 里的 `bar` 会被当成方法名、
+  `String` 会被当成类型名——看起来对，但没有语义保证。超过 4000 行的文件不配色，
+  只保留查找高亮，避免大 patch 卡住宿主进程。
+- 语法色和查找高亮叠加：命中在关键字内部时，背景换成琥珀/实心橙，字的颜色仍是
+  该关键字的颜色。
+
 ## [1.22.0] - 2026-12-10
 
 ### Added

@@ -374,6 +374,340 @@ window.__ModuleLoader__.load({
       return renderHits(text, needle, { className: 'cc-mark' })
     }
 
+    // #region highlight
+    // Why this exists: every code surface used to be one flat colour. Row
+    // backgrounds can say "this line changed", but only colour says "this is a
+    // keyword", "this string is what got passed" - the thing an IDE reader's
+    // eye uses to skim. Not a parser on purpose: a lexer, a hard line cap, and
+    // no backtracking, so a 15k-line patch cannot stall the host.
+    const HL_MAX_LINES = 4000
+
+    const HL_DEFS = {
+      java: {
+        kw: 'abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while var record sealed permits yield true false null',
+        line: ['//'],
+        block: ['/*', '*/'],
+        quotes: ['"', "'"],
+        annotation: true,
+      },
+      py: {
+        kw: 'and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield',
+        line: ['#'],
+        quotes: ['"', "'"],
+        annotation: true,
+      },
+      js: {
+        kw: 'as async await break case catch class const continue debugger default delete do else export extends finally for from function get if implements import in instanceof interface let new null of private protected public readonly return set static super switch this throw true try typeof undefined var void while with yield',
+        line: ['//'],
+        block: ['/*', '*/'],
+        quotes: ['"', "'", '`'],
+      },
+      css: {
+        line: [],
+        block: ['/*', '*/'],
+        quotes: ['"', "'"],
+        css: true,
+      },
+      json: {
+        kw: 'true false null',
+        quotes: ['"'],
+      },
+      sql: {
+        kw: 'select from where and or not null is in like between order by group having join left right inner outer on as insert into values update set delete create table alter drop index primary key foreign references distinct union all case when then else end limit offset desc asc exists count sum max min avg',
+        line: ['--'],
+        block: ['/*', '*/'],
+        quotes: ["'", '"'],
+        caseInsensitive: true,
+      },
+      props: { line: ['#', '!'], props: true },
+      yaml: { line: ['#'], yaml: true },
+      shell: {
+        kw: 'if then else elif fi for in do done while until case esac function return export local echo cd set exit',
+        line: ['#'],
+        quotes: ['"', "'"],
+        vars: true,
+      },
+      md: { md: true },
+      html: { markup: true },
+    }
+
+    for (const def of Object.values(HL_DEFS)) {
+      if (def.kw) def.kwSet = new Set(def.kw.split(' '))
+    }
+
+    const HL_EXT = {
+      java: 'java', kt: 'java', kts: 'java', groovy: 'java', gradle: 'java', scala: 'java',
+      c: 'java', h: 'java', cpp: 'java', hpp: 'java', cc: 'java', cs: 'java',
+      js: 'js', mjs: 'js', cjs: 'js', jsx: 'js', ts: 'js', tsx: 'js',
+      html: 'html', htm: 'html', xhtml: 'html', xml: 'html', xsd: 'html', wsdl: 'html',
+      svg: 'html', jsp: 'html', ftl: 'html', vm: 'html', tpl: 'html', vue: 'html', ejs: 'html',
+      css: 'css', scss: 'css', less: 'css',
+      json: 'json', jsonc: 'json', json5: 'json',
+      sql: 'sql',
+      properties: 'props', ini: 'props', conf: 'props', cfg: 'props', env: 'props', toml: 'props',
+      yml: 'yaml', yaml: 'yaml',
+      sh: 'shell', bash: 'shell', zsh: 'shell', bat: 'shell', cmd: 'shell', ps1: 'shell',
+      md: 'md', markdown: 'md',
+      py: 'py', rb: 'py', go: 'py', php: 'py',
+    }
+
+    function detectLang(path) {
+      const name = String(path || '').toLowerCase()
+      const dot = name.lastIndexOf('.')
+      if (dot === -1) {
+        // Dockerfile, Makefile, pom-less build scripts: no extension at all.
+        return /(^|\/)(dockerfile|makefile|jenkinsfile)$/.test(name) ? 'shell' : ''
+      }
+      return HL_EXT[name.slice(dot + 1)] || ''
+    }
+
+    function hlPush(out, type, text) {
+      if (!text) return
+      const last = out[out.length - 1]
+      if (last && last.t === 'plain' && type === 'plain') last.v += text
+      else out.push({ t: type, v: text })
+    }
+
+    function hlMarkupLine(line, state) {
+      const out = []
+      let i = 0
+      if (state.blockEnd) {
+        const end = line.indexOf(state.blockEnd)
+        if (end === -1) { hlPush(out, 'com', line); return out }
+        hlPush(out, 'com', line.slice(0, end + state.blockEnd.length))
+        i = end + state.blockEnd.length
+        state.blockEnd = ''
+      }
+      while (i < line.length) {
+        const rest = line.slice(i)
+        if (rest.startsWith('<!--')) {
+          const end = line.indexOf('-->', i + 4)
+          if (end === -1) { hlPush(out, 'com', rest); state.blockEnd = '-->'; return out }
+          hlPush(out, 'com', line.slice(i, end + 3)); i = end + 3; continue
+        }
+        if (rest.startsWith('<![CDATA[')) {
+          const end = line.indexOf(']]>', i + 9)
+          if (end === -1) { hlPush(out, 'str', rest); state.blockEnd = ']]>'; return out }
+          hlPush(out, 'str', line.slice(i, end + 3)); i = end + 3; continue
+        }
+        const open = /^<(\/?)([A-Za-z][\w:.-]*)/.exec(rest)
+        if (open) {
+          hlPush(out, 'punct', `<${open[1]}`)
+          hlPush(out, 'tag', open[2])
+          i += open[0].length
+          state.inTag = open[1] !== '/'
+          continue
+        }
+        if (rest.startsWith('/>') || rest.startsWith('>')) {
+          hlPush(out, 'punct', rest.startsWith('/>') ? '/>' : '>')
+          i += rest.startsWith('/>') ? 2 : 1
+          state.inTag = false
+          continue
+        }
+        if (state.inTag) {
+          const attr = /^([A-Za-z_:][\w:.-]*)/.exec(rest)
+          if (attr) { hlPush(out, 'attr', attr[1]); i += attr[1].length; continue }
+        }
+        if (rest[0] === '"' || rest[0] === "'") {
+          const quote = rest[0]
+          let j = i + 1
+          while (j < line.length) {
+            if (line[j] === '\\') { j += 2; continue }
+            if (line[j] === quote) { j += 1; break }
+            j += 1
+          }
+          const stop = Math.min(j, line.length)
+          hlPush(out, 'str', line.slice(i, stop))
+          i = stop
+          continue
+        }
+        const entity = /^&[#\w]+;/.exec(rest)
+        if (entity) { hlPush(out, 'num', entity[0]); i += entity[0].length; continue }
+        hlPush(out, 'plain', rest[0])
+        i += 1
+      }
+      return out
+    }
+
+    function hlMarkdownLine(line, state) {
+      if (state.blockEnd === '```') {
+        if (/^\s*```/.test(line)) { state.blockEnd = ''; return [{ t: 'punct', v: line }] }
+        return [{ t: 'str', v: line }]
+      }
+      if (/^\s*```/.test(line)) { state.blockEnd = '```'; return [{ t: 'punct', v: line }] }
+      if (/^\s*#{1,6}\s/.test(line)) return [{ t: 'kw', v: line }]
+      const out = []
+      let i = 0
+      while (i < line.length) {
+        const rest = line.slice(i)
+        const inline = /^(`[^`]+`)/.exec(rest)
+        if (inline) { hlPush(out, 'str', inline[1]); i += inline[1].length; continue }
+        const bold = /^(\*\*[^*]+\*\*)/.exec(rest)
+        if (bold) { hlPush(out, 'typ', bold[1]); i += bold[1].length; continue }
+        const link = /^(\[[^\]]+\]\([^)]+\))/.exec(rest)
+        if (link) { hlPush(out, 'fun', link[1]); i += link[1].length; continue }
+        hlPush(out, 'plain', rest[0])
+        i += 1
+      }
+      return out
+    }
+
+    function hlCodeLine(line, def, state) {
+      const out = []
+      let i = 0
+      if (state.blockEnd) {
+        const end = line.indexOf(state.blockEnd)
+        if (end === -1) { hlPush(out, 'com', line); return out }
+        hlPush(out, 'com', line.slice(0, end + state.blockEnd.length))
+        i = end + state.blockEnd.length
+        state.blockEnd = ''
+      }
+      const head = line.slice(i)
+      if (def.line && def.line.some(mark => head.trimStart().startsWith(mark))) {
+        hlPush(out, 'com', line)
+        return out
+      }
+      // "key = value" / "key: value" - the name is a name, not code.
+      const kv = def.props
+        ? /^(\s*)([A-Za-z0-9_.$/-]+)(\s*[=:])/.exec(head)
+        : def.yaml
+          ? /^(\s*(?:-\s+)?)([A-Za-z0-9_.$/-]+)(\s*:)/.exec(head)
+          : null
+      if (kv) {
+        hlPush(out, 'plain', kv[1])
+        hlPush(out, 'attr', kv[2])
+        hlPush(out, 'plain', kv[3])
+        i += kv[0].length
+      }
+      while (i < line.length) {
+        const rest = line.slice(i)
+        const ch = line[i]
+        if (def.block && rest.startsWith(def.block[0])) {
+          const end = line.indexOf(def.block[1], i + def.block[0].length)
+          if (end === -1) { hlPush(out, 'com', rest); state.blockEnd = def.block[1]; return out }
+          hlPush(out, 'com', line.slice(i, end + def.block[1].length))
+          i = end + def.block[1].length
+          continue
+        }
+        if (def.line && def.line.some(mark => rest.startsWith(mark))) {
+          hlPush(out, 'com', rest)
+          return out
+        }
+        if (ch === '"' || ch === "'" || ch === '`') {
+          let j = i + 1
+          while (j < line.length) {
+            if (line[j] === '\\') { j += 2; continue }
+            if (line[j] === ch) { j += 1; break }
+            j += 1
+          }
+          const stop = Math.min(j, line.length)
+          hlPush(out, 'str', line.slice(i, stop))
+          i = stop
+          continue
+        }
+        if (def.vars && ch === '$') {
+          const variable = /^\$\{[^}]*\}|^\$[A-Za-z_]\w*|^\$\d/.exec(rest)
+          if (variable) { hlPush(out, 'var', variable[0]); i += variable[0].length; continue }
+        }
+        if (def.annotation && ch === '@') {
+          const annotation = /^@[A-Za-z_][\w.]*/.exec(rest)
+          if (annotation) { hlPush(out, 'ann', annotation[0]); i += annotation[0].length; continue }
+        }
+        if (def.css && ch === '@') {
+          const at = /^@[\w-]+/.exec(rest)
+          if (at) { hlPush(out, 'kw', at[0]); i += at[0].length; continue }
+        }
+        if (def.css && ch === '#') {
+          const colour = /^#[\w-]{2,8}\b/.exec(rest)
+          if (colour) { hlPush(out, 'num', colour[0]); i += colour[0].length; continue }
+        }
+        if (ch >= '0' && ch <= '9') {
+          const number = /^(?:0[xXbB][0-9a-fA-F]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)[lLfFdDuU]?/.exec(rest)
+          if (number) { hlPush(out, 'num', number[0]); i += number[0].length; continue }
+        }
+        if (/[A-Za-z_$]/.test(ch)) {
+          const identifier = /^[A-Za-z_$][\w$]*/.exec(rest)
+          const word = identifier[0]
+          const after = rest.slice(word.length)
+          let type = 'plain'
+          if (def.kwSet && (def.caseInsensitive ? def.kwSet.has(word.toLowerCase()) : def.kwSet.has(word))) type = 'kw'
+          else if (/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(word)) type = 'const'
+          else if (/^[A-Z][A-Za-z0-9]*$/.test(word)) type = 'typ'
+          else if (/^\s*\(/.test(after)) type = 'fun'
+          else if (def.css && /^\s*:/.test(after)) type = 'attr'
+          hlPush(out, type, word)
+          i += word.length
+          continue
+        }
+        hlPush(out, 'plain', ch)
+        i += 1
+      }
+      return out
+    }
+
+    // Tokens per line, or null when the language is unknown or the file is too
+    // big to colour - callers fall back to plain text instead of guessing.
+    function hlLines(lines, lang) {
+      const def = HL_DEFS[lang]
+      if (!def || !lines || lines.length > HL_MAX_LINES) return null
+      const state = { blockEnd: '', inTag: false }
+      return lines.map(line => {
+        const text = String(line ?? '')
+        if (!text) return []
+        if (def.markup) return hlMarkupLine(text, state)
+        if (def.md) return hlMarkdownLine(text, state)
+        return hlCodeLine(text, def, state)
+      })
+    }
+    // #endregion highlight
+
+    // Paint one line: tokens first, find hits on top. A hit inside a token keeps
+    // the token's colour because the mark only paints a background and inherits
+    // its parent span - that is why the mark lives inside the span, not around it.
+    function renderCode(text, tokens, needle, options) {
+      const source = String(text ?? '')
+      const plain = () => (needle ? renderHits(source, needle, options) : source)
+      if (!tokens || tokens.length === 0) return plain()
+      const total = tokens.reduce((sum, token) => sum + token.v.length, 0)
+      // The lexer must cover every character; if it ever drifts, show the line
+      // uncoloured rather than colouring the wrong half of it.
+      if (total !== source.length) return plain()
+      const hits = needle ? findOffsets(source, needle) : []
+      const parts = []
+      let offset = 0
+      tokens.forEach((token, tokenIndex) => {
+        const start = offset
+        offset += token.v.length
+        const inside = hits
+          .map((hit, index) => ({ hit, index }))
+          .filter(entry => entry.hit < offset && entry.hit + needle.length > start)
+        if (inside.length === 0) {
+          parts.push(token.t === 'plain'
+            ? token.v
+            : h('span', { className: `cc-tk-${token.t}`, key: tokenIndex }, token.v))
+          return
+        }
+        const cells = []
+        let cursor = start
+        for (const entry of inside) {
+          const from = Math.max(entry.hit, start)
+          const to = Math.min(entry.hit + needle.length, offset)
+          if (from > cursor) cells.push(source.slice(cursor, from))
+          const isCurrent = options?.allCurrent || entry.index === (options?.current ?? -1)
+          cells.push(h('mark', {
+            key: `h${entry.index}`,
+            className: isCurrent ? 'cc-hit is-current' : 'cc-hit',
+          }, source.slice(from, to)))
+          cursor = to
+        }
+        if (cursor < offset) cells.push(source.slice(cursor, offset))
+        parts.push(token.t === 'plain'
+          ? cells
+          : h('span', { className: `cc-tk-${token.t}`, key: tokenIndex }, cells))
+      })
+      return parts
+    }
+
     // Ctrl+F inside a viewer. Each overlay owns its own bar, so a closed viewer
     // can never swallow the host's own find shortcut.
     function useFind() {
@@ -3953,6 +4287,11 @@ window.__ModuleLoader__.load({
       const hitRow = needle
         ? activeHitRow({ needle, counts: hits.counts, bases: hits.bases, active: find.active })
         : -1
+      const lang = useMemo(() => detectLang(state.path), [state.path])
+      const tokens = useMemo(
+        () => (data?.lines ? hlLines(data.lines, lang) : null),
+        [data, lang],
+      )
 
       useEffect(() => {
         let active = true
@@ -4132,7 +4471,12 @@ window.__ModuleLoader__.load({
                           void lookupDefinition(word, number)
                         },
                       },
-                      viewNeedle && line ? renderHits(line, viewNeedle, { current }) : (line || ' ')))
+                      // An empty line still needs one character, otherwise the
+                      // row box collapses and the line numbers drift.
+                      line === '' ? ' '
+                        : (viewNeedle
+                          ? renderCode(line, tokens ? tokens[index] : null, viewNeedle, { current })
+                          : renderCode(line, tokens ? tokens[index] : null, '', null))))
                     })),
           data && data.lineCount > data.lines.length
             ? h('div', { className: 'cc-viewer-more' }, `仅显示前 ${data.lines.length} 行，共 ${data.lineCount} 行`)
@@ -4901,13 +5245,28 @@ window.__ModuleLoader__.load({
       return out
     }
 
-    function SbsBody({ rows, leftLabel, rightLabel, maxHeight = 520, renderTools, highlights }) {
+    function SbsBody({ rows, leftLabel, rightLabel, maxHeight = 520, renderTools, highlights, lang }) {
       const leftRef = useRef(null)
       const rightRef = useRef(null)
       const gutterRef = useRef(null)
       const height = Math.min(Math.max(rows.length * SBS_ROW + 4, SBS_ROW * 3), maxHeight)
       const needle = highlights?.needle || ''
       const hitRow = activeHitRow(highlights)
+
+      // Each column is its own text stream, so a block comment opened on one
+      // line keeps colouring the next ones even though the rows interleave.
+      const sideTokens = useMemo(() => {
+        if (!lang) return null
+        const pick = (side, row) => {
+          if (row.kind === 'skip') return ''
+          const cell = side === 'left' ? row.left : row.right
+          return cell ? cell.text : ''
+        }
+        return {
+          left: hlLines(rows.map(row => pick('left', row)), lang),
+          right: hlLines(rows.map(row => pick('right', row)), lang),
+        }
+      }, [rows, lang])
 
       const changes = useMemo(() => {
         const list = []
@@ -4977,7 +5336,10 @@ window.__ModuleLoader__.load({
         },
         h('span', { className: 'cc-sbs-no' }, cell ? cell.no : ''),
         h('span', { className: 'cc-sbs-text' }, cell
-          ? renderHits(cell.text, needle, { current, allCurrent: index === hitRow && side === 'left' })
+          ? renderCode(cell.text, sideTokens ? sideTokens[side][index] : null, needle, {
+            current,
+            allCurrent: index === hitRow && side === 'left',
+          })
           : ''))
       }))
 
@@ -5007,6 +5369,12 @@ window.__ModuleLoader__.load({
       const needle = find?.needle || ''
       const uniRef = useRef(null)
       const unifiedRows = useMemo(() => unifiedFromRows(rows), [rows])
+      // Colour by the file's own name; a rename still reads as its new path.
+      const lang = useMemo(() => detectLang(path), [path])
+      const uniTokens = useMemo(
+        () => (mode === 'unified' ? hlLines(unifiedRows.map(row => row.text || ''), lang) : null),
+        [mode, unifiedRows, lang],
+      )
       // One text per rendered line, so the counter and the marks can never
       // disagree about which line is "2 / 5".
       const texts = useMemo(
@@ -5057,11 +5425,12 @@ window.__ModuleLoader__.load({
               },
               h('span', { className: 'cc-uni-no' }, row.no ?? ''),
               h('span', { className: 'cc-uni-sign' }, row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : row.kind === 'skip' ? '⋯' : ' '),
-              h('span', { className: 'cc-uni-text' }, renderHits(row.text || ' ', needle, {
+              h('span', { className: 'cc-uni-text' }, renderCode(row.text || ' ', uniTokens ? uniTokens[index] : null, needle, {
                 current: index === hitRow ? highlights.active - highlights.bases[index] : -1,
               })))))
             : h(SbsBody, {
               rows,
+              lang,
               leftLabel: leftLabel || (file?.oldPath ? shortPath(file.oldPath) : '（新文件）'),
               rightLabel: rightLabel || (file?.newPath ? shortPath(file.newPath) : '（已删除）'),
               maxHeight: compact ? 330 : Math.round((window.innerHeight || 900) * 0.52),
@@ -5188,6 +5557,7 @@ window.__ModuleLoader__.load({
       const rows = side ? (onlyChanges ? collapseRows(side) : side) : []
       const find = useFind()
       const needle = find.open ? find.needle : ''
+      const lang = useMemo(() => detectLang(state.data?.path), [state.data])
       const highlights = useMemo(() => {
         if (!needle) return null
         const counts = rows.map(row => findOffsets(sbsHitText(row), needle).length)
@@ -5240,6 +5610,7 @@ window.__ModuleLoader__.load({
               ? h('div', { className: 'cc-ai-diff' },
                 h(SbsBody, {
                   rows,
+                  lang,
                   leftLabel: '冲突原文',
                   rightLabel: 'AI 合并结果',
                   maxHeight: Math.round((window.innerHeight || 900) * 0.44),
@@ -5321,6 +5692,21 @@ window.__ModuleLoader__.load({
         --cc-hit: #f59e0b;
         --cc-hit-ink: #241a00;
         --cc-hit-edge: color-mix(in srgb, #b45309 55%, transparent);
+        /* Syntax colours, following IntelliJ Light so a Java developer's eye
+           lands on the declaration without reading the line. Values are fixed
+           on purpose: a colour-mix of --cc-ink would make every token grey. */
+        --cc-tk-kw: #0033b3;
+        --cc-tk-typ: #0b5cad;
+        --cc-tk-fun: #00627a;
+        --cc-tk-const: #871094;
+        --cc-tk-str: #067d17;
+        --cc-tk-num: #1750eb;
+        --cc-tk-com: #8c8c8c;
+        --cc-tk-ann: #9e880d;
+        --cc-tk-tag: #0033b3;
+        --cc-tk-attr: #00627a;
+        --cc-tk-var: #1750eb;
+        --cc-tk-punct: #7a7f87;
         --cc-info-soft: color-mix(in srgb, var(--cc-info) 11%, transparent);
         --cc-shadow: 0 18px 48px rgba(15,23,42,.18);
         color: var(--cc-ink);
@@ -5333,6 +5719,36 @@ window.__ModuleLoader__.load({
         overflow: hidden;
       }
       .cc-root button, .cc-root input, .cc-root textarea, .cc-root select { font: inherit; }
+      /* The host follows the OS theme, so mirror IntelliJ's dark palette here
+         rather than inventing a light-on-dark contrast of our own. */
+      @media (prefers-color-scheme: dark) {
+        .cc-root {
+          --cc-tk-kw: #cc7832;
+          --cc-tk-typ: #a9b7c6;
+          --cc-tk-fun: #ffc66d;
+          --cc-tk-const: #9876aa;
+          --cc-tk-str: #6a8759;
+          --cc-tk-num: #6897bb;
+          --cc-tk-com: #7f8489;
+          --cc-tk-ann: #bbb529;
+          --cc-tk-tag: #e8bf6a;
+          --cc-tk-attr: #bababa;
+          --cc-tk-var: #c792ea;
+          --cc-tk-punct: #9099a3;
+        }
+      }
+      .cc-tk-kw { color: var(--cc-tk-kw); }
+      .cc-tk-typ { color: var(--cc-tk-typ); }
+      .cc-tk-fun { color: var(--cc-tk-fun); }
+      .cc-tk-const { color: var(--cc-tk-const); font-style: italic; }
+      .cc-tk-str { color: var(--cc-tk-str); }
+      .cc-tk-num { color: var(--cc-tk-num); }
+      .cc-tk-com { color: var(--cc-tk-com); }
+      .cc-tk-ann { color: var(--cc-tk-ann); }
+      .cc-tk-tag { color: var(--cc-tk-tag); }
+      .cc-tk-attr { color: var(--cc-tk-attr); }
+      .cc-tk-var { color: var(--cc-tk-var); }
+      .cc-tk-punct { color: var(--cc-tk-punct); }
       .cc-app { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
       .cc-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-bottom: 1px solid var(--cc-line); background: var(--cc-raised); flex: 0 0 auto; position: relative; z-index: 30; }
       .cc-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
