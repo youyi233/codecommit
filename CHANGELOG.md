@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.20.0] - 2026-12-10
+
+### Added
+
+- **AI 冲突预览标出改动。** 以前只有一整块纯文本，看不出模型到底动了哪几行。
+  现在逐行对照原冲突文件渲染：绿色 `+` 是 AI 写入的行，红色 `-` 是被替换掉的
+  行（含 `<<<<<<<` 标记），标题旁显示 `+6 / -4 行`，还能切「只看改动」（保留
+  改动前后各 2 行，其余折成「省略 N 行未改动」）。服务端用 `buildLineDiff` 生成，
+  首尾相同行先剥掉再比中间段，超大输入退回整段替换而不是分配巨型表格。
+- **冲突解决完可以直接完成优选并推送。** 优选（cherry-pick）撞冲突后，界面只给
+  「继续变基」，而 git 会拒绝 `rebase --continue`。现在探测 `rebase-merge` /
+  `CHERRY_PICK_HEAD` / `REVERT_HEAD` / `MERGE_HEAD` / `sequencer`，按真实操作
+  给出「继续优选并推送」「继续回滚」「继续变基」：continue 时 `GIT_EDITOR=true`
+  让提交沿用**被优选提交原来的说明**，完成后立即推送。冲突全部解决但还没 continue
+  时，变更页顶部会出现提示条（此时 `冲突 0`，其它地方看不出活儿没干完）。
+- **右键变更文件可以回滚。** 菜单新增「回滚到远端版本」（`git restore
+  --source=@{u} --staged --worktree`）、「回滚到上次提交」和「查看差异」。远端
+  没有的文件（本地新增）会被真正删除，索引也清掉，否则仓库永远带着一个删不掉的
+  新增文件。工具侧 `restore` 新增 `restoreSource: head|upstream`。
+
+### Changed
+
+- `gitStatus` 每次都会探测 sequencer 状态（多一次 `rev-parse --absolute-git-dir`），
+  返回 `sequence: 'rebase'|'cherry-pick'|'revert'|'merge'|null`；`rebaseInProgress`
+  保留给旧调用方。
+- 新增路由 `POST /sequence` 与工具动作 `sequence`。
+
 ## [1.19.1] - 2026-12-10
 
 ### Fixed

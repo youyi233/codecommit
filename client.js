@@ -8,6 +8,32 @@ window.__ModuleLoader__.load({
     const PREFS_KEY = 'dsh-codecommit-workspace-v1'
     const EMPTY_REPOS = []
 
+    // A conflict can come from a rebase, a cherry-pick or a revert; the panel
+    // used to call all of them "变基" and offered a command git refused.
+    const SEQUENCE_LABELS = { rebase: '变基', 'cherry-pick': '优选', revert: '回滚提交', merge: '合并' }
+    const SEQUENCE_HINTS = {
+      rebase: {
+        title: '变基还没做完',
+        body: '解决完全部冲突并标记为已解决后，点「继续变基」把剩下的提交接上去；也可以直接中止，回到变基前。',
+        continueLabel: '继续变基',
+      },
+      'cherry-pick': {
+        title: '优选还没做完',
+        body: '解决完冲突并标记为已解决后点「继续优选并推送」：提交会沿用被优选提交原来的说明，完成后立刻推送。',
+        continueLabel: '继续优选并推送',
+      },
+      revert: {
+        title: '回滚提交还没做完',
+        body: '解决完冲突后点「继续回滚」，把这次回滚提交做完；也可以中止，回到回滚前的状态。',
+        continueLabel: '继续回滚',
+      },
+      merge: {
+        title: '合并还没做完',
+        body: '解决完冲突并标记为已解决后，直接提交即可完成合并；也可以中止合并，回到合并前。',
+        continueLabel: '',
+      },
+    }
+
     const ICONS = {
       branch: 'M6 3v12a3 3 0 0 0 3 3h6M6 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM18 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM18 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
       refresh: 'M20 11a8 8 0 0 0-14.9-4M4 4v5h5M4 13a8 8 0 0 0 14.9 4M20 20v-5h-5',
@@ -995,17 +1021,71 @@ window.__ModuleLoader__.load({
         setBusy('')
       }
 
-      async function doRebaseAction(action) {
+      async function doRebaseAction(action, options = {}) {
         if (!repo) return
         setBusy(`rebase:${repo.path}`)
         try {
-          const result = await api('/rebase', { repo: repo.path, action })
-          if (action === 'abort') showToast('已中止变基，分支回到变基前的状态。', 'success')
-          else if (result.rebaseInProgress) showToast('还停在变基中，继续解决剩下的冲突。', 'info')
-          else showToast(action === 'skip' ? '已跳过这个提交，变基继续。' : '变基已继续。', 'success')
+          const result = await api('/sequence', { repo: repo.path, action })
+          const label = SEQUENCE_LABELS[result.operation] || '变基'
+          if (action === 'abort') {
+            showToast(`已中止${label}，分支回到开始前的状态。`, 'success')
+          } else if (result.inProgress) {
+            showToast(`还停在${label}中，继续解决剩下的冲突。`, 'info')
+          } else if (action === 'skip') {
+            showToast(`已跳过这个提交，${label}继续。`, 'success')
+          } else {
+            showToast(options.push
+              ? `${label}已完成，提交信息沿用原来的；正在推送…`
+              : `${label}已继续，提交已完成（沿用原提交信息）。`, 'success')
+          }
           await refreshAfterAction()
+          // A finished cherry-pick *is* the commit, so pushing straight away is
+          // what the user means by "解决完就直接提交推送".
+          if (options.push && !result.inProgress && action !== 'abort') {
+            await doPush(repo.path)
+          }
         } catch (error) {
           showToast(error.message, 'error')
+          await refreshAfterAction()
+        } finally {
+          setBusy('')
+        }
+      }
+
+      /** Right-click on a changed file: put it back the way the remote has it. */
+      async function restoreFiles(paths, source) {
+        if (!repo || !paths?.length) return
+        const repoRef = repo
+        const label = source === 'upstream' ? '远端分支的版本' : '上次提交'
+        const what = paths.length === 1 ? paths[0] : `选中的 ${paths.length} 个文件`
+        setConfirmState({
+          title: `回滚到${label}？`,
+          body: `${what} 的本地修改会被丢弃，恢复成${label}的内容。${source === 'upstream' ? '远端没有的文件会被一并删除。' : ''}这一步无法撤销。`,
+          confirmLabel: '回滚',
+          onConfirm: () => {
+            setConfirmState(null)
+            void runRestore(repoRef, paths, source, label)
+          },
+        })
+      }
+
+      async function runRestore(repoRef, paths, source, label) {
+        setBusy(`restore:${repoRef.path}`)
+        try {
+          const result = await api('/restore', { repo: repoRef.path, paths, source })
+          setSelectedPaths(current => {
+            const next = new Set(current)
+            for (const path of paths) next.delete(path)
+            return next
+          })
+          const removed = result.removed?.length || 0
+          showToast(
+            `${repoRef.name}：${paths.length} 个文件已回滚到${label}${removed ? `，${removed} 个${label}里没有的文件已删除` : ''}。`,
+            'success',
+          )
+          await refreshAfterAction()
+        } catch (restoreError) {
+          showToast(`${repoRef.name} 回滚失败：${restoreError.message}`, 'error')
           await refreshAfterAction()
         } finally {
           setBusy('')
@@ -1380,6 +1460,23 @@ window.__ModuleLoader__.load({
             h(Icon, { name: 'alert', size: 16 }),
             h('span', null, scanWarnings.slice(0, 3).join(' '))) : null,
 
+          // Conflicts are only half of the story: a cherry-pick whose files are
+          // all resolved still needs "继续优选" before the commit exists, and
+          // that state looks clean everywhere else.
+          repo?.sequence && (repo.counts?.conflicted || 0) === 0
+            ? h('div', { className: 'cc-banner cc-banner-warn cc-sequence-banner' },
+              h(Icon, { name: 'alert', size: 16 }),
+              h('span', null, `${SEQUENCE_LABELS[repo.sequence]}还没做完：冲突都解决了，把这次${SEQUENCE_LABELS[repo.sequence]}做完后提交才会真正生成。`),
+              h(Button, {
+                size: 'sm',
+                tone: 'primary',
+                disabled: busy === `rebase:${repo.path}`,
+                onClick: () => doRebaseAction('continue', { push: repo.sequence === 'cherry-pick' }),
+              }, busy === `rebase:${repo.path}`
+                ? '处理中…'
+                : repo.sequence === 'cherry-pick' ? '继续优选并推送' : `继续${SEQUENCE_LABELS[repo.sequence]}`))
+            : null,
+
           h('div', { className: 'cc-layout' + (view !== 'changes' ? ' cc-layout--search' : '') },
             view !== 'changes' ? null : h('aside', { className: 'cc-repos', 'aria-label': '仓库列表' },
               h('div', { className: 'cc-repos-head' },
@@ -1566,6 +1663,7 @@ window.__ModuleLoader__.load({
                   onDiff: openDiff,
                   onIgnore: openIgnore,
                   onIgnoreByExt: openIgnoreByExt,
+                  onRestore: restoreFiles,
                   onCommit: () => doCommit(false),
                   onCommitPush: () => doCommit(true),
                   onPush: () => setConfirmState({
@@ -3996,9 +4094,11 @@ window.__ModuleLoader__.load({
     function ChangesPane({
       repo, files, filter, setFilter, selectedPaths, selectedCount, allCommittable, message, setMessage,
       busy, canPush, onToggle, onToggleMany, onToggleAll, onDiff, onIgnore, onIgnoreByExt, onCommit, onCommitPush, onPush,
+      onRestore,
     }) {
       const [query, setQuery] = useState('')
       const [visible, setVisible] = useState(240)
+      const [fileMenu, setFileMenu] = useState(null)
       const [pending, setPending] = useState(null)
       const [pendingOpen, setPendingOpen] = useState(false)
       // Folders are the unit people actually select and ignore, so the list is a
@@ -4006,6 +4106,17 @@ window.__ModuleLoader__.load({
       const [tree, setTree] = useState(true)
       const [collapsed, setCollapsed] = useState(() => new Set())
       useEffect(() => setVisible(240), [filter, query])
+      useEffect(() => {
+        if (!fileMenu) return undefined
+        const close = () => setFileMenu(null)
+        const onKey = event => { if (event.key === 'Escape') close() }
+        window.addEventListener('pointerdown', close)
+        window.addEventListener('keydown', onKey)
+        return () => {
+          window.removeEventListener('pointerdown', close)
+          window.removeEventListener('keydown', onKey)
+        }
+      }, [fileMenu])
       useEffect(() => {
         setQuery('')
         setVisible(240)
@@ -4243,6 +4354,15 @@ window.__ModuleLoader__.load({
               className: 'cc-file-row' + (selectedPaths.has(file.path) ? ' is-selected' : '') + (file.conflicted ? ' is-conflict' : ''),
               role: 'treeitem',
               style: tree ? { paddingLeft: `${10 + row.depth * 14}px` } : undefined,
+              onContextMenu: event => {
+                event.preventDefault()
+                event.stopPropagation()
+                // Right-clicking a file in the tree is how people ask for
+                // "把这两个文件撤回去" without hunting for a toolbar button.
+                const path = file.path
+                const scope = selectedPaths.has(path) && selectedCount > 1 ? [...selectedPaths] : [path]
+                setFileMenu({ file, paths: scope, x: event.clientX, y: event.clientY })
+              },
             },
             file.conflicted
               ? h('span', { className: 'cc-check cc-check-lock', title: '冲突文件请先在“解决冲突”中处理' }, h(Icon, { name: 'alert', size: 13 }))
@@ -4298,6 +4418,59 @@ window.__ModuleLoader__.load({
             ? h('div', { className: 'cc-list-note' },
               `匹配 ${formatCount(matchedCount)} 个文件，共 ${formatCount(files.length)} 个`)
             : null),
+        fileMenu ? h('div', {
+          className: 'cc-context-menu',
+          role: 'menu',
+          'aria-label': `${shortPath(fileMenu.file.path)} 的文件操作`,
+          style: {
+            left: Math.max(8, Math.min(fileMenu.x, window.innerWidth - 240)),
+            top: Math.max(8, Math.min(fileMenu.y, window.innerHeight - 260)),
+          },
+          onClick: event => event.stopPropagation(),
+          onPointerDown: event => event.stopPropagation(),
+          onContextMenu: event => { event.preventDefault(); event.stopPropagation() },
+        },
+        h('span', { className: 'cc-context-title' },
+          `${shortPath(fileMenu.file.path)}${fileMenu.paths.length > 1 ? ` 等 ${fileMenu.paths.length} 个文件` : ''}`),
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          onClick: () => { setFileMenu(null); onDiff(fileMenu.file) },
+        }, '查看差异'),
+        h('span', { className: 'cc-context-sep' }),
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          disabled: repo.kind !== 'git' || fileMenu.file.conflicted || Boolean(busy),
+          title: fileMenu.file.conflicted ? '冲突文件请先在“解决冲突”里处理' : '丢弃本地修改，回到远端分支上的同一个文件',
+          onClick: () => {
+            const target = fileMenu
+            setFileMenu(null)
+            onRestore?.(target.paths, 'upstream')
+          },
+        }, '回滚到远端版本'),
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          disabled: fileMenu.file.conflicted || Boolean(busy),
+          title: '丢弃本地修改，回到这个文件上次提交时的内容',
+          onClick: () => {
+            const target = fileMenu
+            setFileMenu(null)
+            onRestore?.(target.paths, 'head')
+          },
+        }, '回滚到上次提交'),
+        h('span', { className: 'cc-context-sep' }),
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          disabled: fileMenu.file.conflicted,
+          onClick: () => { setFileMenu(null); onIgnore(fileMenu.file) },
+        }, '忽略此文件…')) : null,
         h('div', { className: 'cc-commit-box' },
           h('textarea', {
             className: 'cc-message',
@@ -4336,20 +4509,24 @@ window.__ModuleLoader__.load({
       onSelect, onChoice, onCustom, onApply, onAi, onWhole, onSetAll,
       onRebase, rebaseBusy,
     }) {
-      const rebaseBanner = repo.rebaseInProgress
+      const sequence = repo.sequence || (repo.rebaseInProgress ? 'rebase' : null)
+      const sequenceHint = sequence ? SEQUENCE_HINTS[sequence] : null
+      const unfinished = Boolean(sequence) && (repo.counts?.conflicted || 0) === 0
+      const rebaseBanner = sequenceHint
         ? h('div', { className: 'cc-rebase-banner' },
           h(Icon, { name: 'alert', size: 15 }),
           h('div', { className: 'cc-rebase-copy' },
-            h('b', null, '变基还没做完'),
-            h('span', null, '解决完全部冲突并标记为已解决后，点「继续变基」把剩下的提交接上去；也可以直接中止，回到变基前。')),
+            h('b', null, sequenceHint.title),
+            h('span', null, sequenceHint.body)),
           h('div', { className: 'cc-inline-actions' },
-            h(Button, { size: 'sm', disabled: rebaseBusy, onClick: () => onRebase?.('abort') }, '中止变基'),
-            h(Button, {
+            h(Button, { size: 'sm', disabled: rebaseBusy, onClick: () => onRebase?.('abort') }, `中止${SEQUENCE_LABELS[sequence]}`),
+            sequence === 'merge' ? null : h(Button, {
               size: 'sm',
               tone: 'primary',
-              disabled: rebaseBusy,
-              onClick: () => onRebase?.('continue'),
-            }, rebaseBusy ? '处理中…' : '继续变基')))
+              disabled: rebaseBusy || !unfinished,
+              title: unfinished ? undefined : '先把冲突文件都标记为已解决',
+              onClick: () => onRebase?.('continue', { push: sequence === 'cherry-pick' }),
+            }, rebaseBusy ? '处理中…' : (sequenceHint.continueLabel || sequenceHint.title))))
         : null
 
       if (conflictFiles.length === 0) {
@@ -4530,6 +4707,11 @@ window.__ModuleLoader__.load({
     }
 
     function AiOverlay({ state, onClose, onApply, busy }) {
+      const [onlyChanges, setOnlyChanges] = useState(false)
+      const diff = state.data?.diff || null
+      const rows = diff && onlyChanges
+        ? collapseRows(diff.rows)
+        : diff?.rows || []
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'AI 冲突解决' },
         h('div', { className: 'cc-overlay-card cc-ai-card' },
           h('div', { className: 'cc-overlay-head' },
@@ -4547,12 +4729,60 @@ window.__ModuleLoader__.load({
               h(Icon, { name: 'sparkle', size: 15 }),
               h('p', null, state.data.summary),
               h('span', { className: 'cc-chip' }, state.data.model)),
-            h('pre', { className: 'cc-ai-preview' }, state.data.content),
+            diff ? h('div', { className: 'cc-ai-diffhead' },
+              h('span', { className: 'cc-ai-stat' },
+                h('b', { className: 'is-add' }, `+${diff.added}`),
+                h('b', { className: 'is-del' }, `-${diff.removed}`),
+                h('span', null, '行相对原冲突文件')),
+              h('div', { className: 'cc-inline-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'cc-side-btn' + (onlyChanges ? ' is-active' : ''),
+                  onClick: () => setOnlyChanges(value => !value),
+                }, onlyChanges ? '显示全文' : '只看改动'))) : null,
+            diff
+              ? h('div', { className: 'cc-ai-diff' },
+                rows.map((row, index) => (row.kind === 'skip'
+                  ? h('div', { className: 'cc-ai-line is-skip', key: `skip-${index}` },
+                    h('span', { className: 'cc-ai-gutter' }, '…'),
+                    h('span', { className: 'cc-ai-text' }, `省略 ${row.count} 行未改动`))
+                  : h('div', { className: 'cc-ai-line is-' + row.kind, key: index },
+                    h('span', { className: 'cc-ai-gutter' }, row.line ?? ''),
+                    h('span', { className: 'cc-ai-sign' }, row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '),
+                    h('span', { className: 'cc-ai-text' }, row.text || ' ')))))
+              : h('pre', { className: 'cc-ai-preview' }, state.data.content),
             h('div', { className: 'cc-ai-footer' },
               h('span', { className: 'cc-muted' }, '请检查合并逻辑，尤其是删除、重命名和配置项。'),
               h('div', { className: 'cc-inline-actions' },
                 h(Button, { onClick: onClose }, '取消'),
                 h(Button, { tone: 'ai', icon: 'check', onClick: onApply, disabled: busy }, busy ? '应用中…' : '应用 AI 方案')))) : null))
+    }
+
+    // Only keep the changed rows plus a couple of neighbours; long stretches of
+    // untouched code become one "省略 N 行" row so the decision stands out.
+    function collapseRows(rows, context = 2) {
+      const keep = new Set()
+      rows.forEach((row, index) => {
+        if (row.kind === 'ctx') return
+        for (let i = index - context; i <= index + context; i += 1) {
+          if (i >= 0 && i < rows.length) keep.add(i)
+        }
+      })
+      const out = []
+      let skipped = 0
+      rows.forEach((row, index) => {
+        if (keep.has(index)) {
+          if (skipped > 0) {
+            out.push({ kind: 'skip', text: '', line: null, count: skipped })
+            skipped = 0
+          }
+          out.push(row)
+        } else {
+          skipped += 1
+        }
+      })
+      if (skipped > 0) out.push({ kind: 'skip', text: '', line: null, count: skipped })
+      return out
     }
 
     function ConfirmOverlay({ state, onClose }) {
@@ -4649,6 +4879,8 @@ window.__ModuleLoader__.load({
       .cc-banner { display: flex; align-items: flex-start; gap: 8px; padding: 9px 14px; border-bottom: 1px solid var(--cc-line); font-size: 12.5px; flex: none; }
       .cc-banner-error { color: var(--cc-danger); background: var(--cc-danger-soft); }
       .cc-banner-warn { color: var(--cc-warn); background: var(--cc-warn-soft); }
+      .cc-sequence-banner { align-items: center; }
+      .cc-sequence-banner > span { flex: 1; min-width: 0; }
       .cc-banner > span { flex: 1; min-width: 0; }
       .cc-banner > button { border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer; }
       .cc-layout { display: grid; grid-template-columns: 286px minmax(0, 1fr); flex: 1 1 auto; min-height: 0; overflow: hidden; }
@@ -5177,6 +5409,21 @@ window.__ModuleLoader__.load({
       .cc-ai-summary { display: flex; align-items: center; gap: 7px; color: var(--cc-ink); background: var(--cc-accent-soft); border-radius: 8px; padding: 8px 10px; }
       .cc-ai-summary p { margin: 0; flex: 1; font-size: 12px; }
       .cc-ai-preview { margin: 10px 0 0; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-sunken); padding: 10px; max-height: 46vh; overflow: auto; font: 11.5px/1.6 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; white-space: pre; }
+      .cc-ai-diffhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 9px 2px 0; }
+      .cc-ai-stat { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--cc-muted); }
+      .cc-ai-stat b { font: 700 11.5px/1 "Cascadia Code", Consolas, monospace; padding: 3px 6px; border-radius: 5px; }
+      .cc-ai-stat b.is-add { color: var(--cc-ok); background: var(--cc-ok-soft); }
+      .cc-ai-stat b.is-del { color: var(--cc-danger); background: var(--cc-danger-soft); }
+      .cc-ai-diff { margin-top: 9px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); max-height: 46vh; overflow: auto; font: 11.5px/1.6 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; }
+      .cc-ai-line { display: flex; align-items: flex-start; min-width: max-content; }
+      .cc-ai-line.is-add { background: var(--cc-ok-soft); box-shadow: inset 3px 0 0 var(--cc-ok); }
+      .cc-ai-line.is-del { background: var(--cc-danger-soft); box-shadow: inset 3px 0 0 var(--cc-danger); }
+      .cc-ai-line.is-add .cc-ai-sign { color: var(--cc-ok); }
+      .cc-ai-line.is-del .cc-ai-sign { color: var(--cc-danger); }
+      .cc-ai-line.is-skip { color: var(--cc-faint); background: color-mix(in srgb, var(--cc-ink) 3%, transparent); font-size: 10.5px; }
+      .cc-ai-gutter { width: 42px; flex: none; text-align: right; padding-right: 8px; color: var(--cc-muted); opacity: .75; user-select: none; }
+      .cc-ai-sign { width: 13px; flex: none; text-align: center; color: var(--cc-faint); user-select: none; }
+      .cc-ai-text { white-space: pre; padding-right: 12px; }
       .cc-ai-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
       .cc-confirm-card { width: min(420px, 94%); }
       .cc-confirm-body { margin: 0; padding: 15px; font-size: 12.5px; line-height: 1.6; color: var(--cc-faint); }
