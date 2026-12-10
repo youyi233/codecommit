@@ -163,6 +163,28 @@ test('refuses a second batch while one is running', async () => {
   batchRunner.cancel(started.id)
 })
 
+test('reports a missing config instead of dying inside the Maven plan', async () => {
+  // prepare() must hand back the resolved settings as `config`. Handing back
+  // something else (this is how the wiring broke once) has to fail on the row
+  // with a readable message, not with a TypeError from buildPlan().
+  const runner = fakeMaven({})
+  const batchRunner = createBatchMavenRunner({
+    mavenRunner: runner,
+    prepare: repoPath => Promise.resolve({ repo: asRepo(repoPath), effective: {} }),
+    pack: async () => ({ archive: '/x.rar', files: [], empty: [] }),
+    pollMs: 2,
+  })
+
+  const started = batchRunner.start({ repos: [{ repo: '/repo/a' }] })
+  const done = await waitFor(() => {
+    const current = batchRunner.status(started.id)
+    return current.status === 'done' ? current : null
+  })
+  assert.equal(done.rows[0].status, 'failed')
+  assert.match(done.rows[0].note, /Maven 配置/)
+  assert.equal(runner.jobs.size, 0)
+})
+
 test('marks a repo failed when maven cannot start', async () => {
   const runner = fakeMaven({})
   const batchRunner = createBatchMavenRunner({

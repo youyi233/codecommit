@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.23.1] - 2026-12-10
+
+### Fixed
+
+- **批量 Maven install 一条都启动不了。** 对话框里每个仓库立刻变红，提示
+  `Cannot read properties of undefined (reading 'mavenCommand')`，最后报
+  「所有仓库都构建失败，没有可打包的产物」。原因是批量入口把
+  `mavenContext()` 的返回值原样交给了 Maven runner：它把解析后的配置叫
+  `effective`，runner 要的是 `config`，于是 `buildPlan()` 读到
+  `undefined.mavenCommand`。单个仓库的 **Maven install** 走的是另一条路径，
+  所以一直正常，只有批量坏。现在批量入口显式把 `effective` 映射成 `config`。
+- 配置缺失不再冒泡成 TypeError：`prepare()` 没交出配置时，那一行标
+  「读取这个仓库的 Maven 配置失败」，队列继续跑后面的仓库，而不是把一条
+  看不懂的 JS 错误当失败原因。
+
+### Notes
+
+- `createCodeCommitService({ ctx, options })` 的 `options` 新增 `mavenRunner`
+  注入点，测试可以塞一个假 runner 校验「每个仓库都拿到了自己的配置」，
+  不必真的启动 Maven。
+
 ## [1.23.0] - 2026-12-10
 
 ### Added

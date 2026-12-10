@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createCodeCommitService } from '../lib/service.js'
 
@@ -33,6 +33,46 @@ async function makeConflictRepo(root) {
   git(root, 'commit', '-am', 'main')
   const merge = spawnSync('git', ['merge', 'feature'], { cwd: root, encoding: 'utf8' })
   assert.notEqual(merge.status, 0)
+}
+
+function fakeMavenRunner(status = 'success') {
+  const jobs = new Map()
+  const started = []
+  return {
+    started,
+    start({ repo, config }) {
+      // The regression this guards: the queue used to pass `undefined` here and
+      // the real runner died with "Cannot read properties of undefined
+      // (reading 'mavenCommand')" before Maven ever ran.
+      assert.equal(typeof config, 'object')
+      assert.notEqual(config, null)
+      started.push({ path: repo.path, command: String(config.mavenCommand || 'mvn') })
+      const id = `job-${started.length}`
+      jobs.set(id, { id, repo: repo.path, status, log: `building ${repo.path}` })
+      return { id }
+    },
+    status(id) {
+      return jobs.get(id) || null
+    },
+    cancel(id) {
+      const job = jobs.get(id)
+      if (job) job.status = 'cancelled'
+      return job || null
+    },
+    list() {
+      return [...jobs.values()]
+    },
+  }
+}
+
+async function waitForBatch(service, id, timeout = 8000) {
+  const started = Date.now()
+  while (Date.now() - started < timeout) {
+    const batch = service.batchMavenStatus({ id })
+    if (batch && batch.status !== 'running') return batch
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  throw new Error('timeout waiting for batch maven')
 }
 
 function fakeContext(workspace, aiContent) {
@@ -218,6 +258,42 @@ test('service can undo a stop-tracking deletion it produced earlier', async () =
     assert.deepEqual(restored.restored, ['page.html'])
     assert.equal(restored.status.files.some(file => file.path === 'page.html'), false)
     assert.match(await readFile(join(root, 'page.html'), 'utf8'), /<html>/)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('batch maven hands every queued repo its own resolved config', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-batch-maven-'))
+  try {
+    const names = ['sh-mall', 'ztb-ecmall']
+    const repos = []
+    for (const name of names) {
+      const root = join(workspace, name)
+      await mkdir(root, { recursive: true })
+      git(root, 'init', '-b', 'main')
+      await writeFile(join(root, 'pom.xml'), '<project></project>\n', 'utf8')
+      repos.push({ repo: root, name })
+    }
+
+    const runner = fakeMavenRunner()
+    const service = createCodeCommitService({
+      ctx: fakeContext(workspace, ''),
+      options: {
+        configPath: join(workspace, '.dsh-config.json'),
+        skipPath: join(workspace, '.dsh-skip.json'),
+        mavenRunner: runner,
+      },
+    })
+
+    const batch = await service.startBatchMaven({ repos })
+    const done = await waitForBatch(service, batch.id)
+
+    // Every repo gets built, none of them fails on a missing config.
+    assert.deepEqual(done.rows.map(row => row.status), ['done', 'done'])
+    assert.deepEqual(done.rows.map(row => row.name), names)
+    assert.deepEqual(runner.started.map(item => basename(item.path)), names)
+    assert.ok(runner.started.every(item => item.command === 'mvn'))
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }
