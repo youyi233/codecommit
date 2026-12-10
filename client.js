@@ -330,23 +330,134 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'cc-chip', 'data-tone': tone, title }, children)
     }
 
-    function MarkText({ text, query }) {
+    // Case-insensitive match offsets. Counting and rendering share this one
+    // function, so "3 / 17" can never disagree with what is actually marked.
+    function findOffsets(text, needle) {
+      if (!needle) return []
+      const haystack = String(text ?? '').toLowerCase()
+      const out = []
+      let from = 0
+      while (from <= haystack.length) {
+        const index = haystack.indexOf(needle, from)
+        if (index === -1) break
+        out.push(index)
+        from = index + needle.length
+      }
+      return out
+    }
+
+    function renderHits(text, needle, options) {
       const source = String(text ?? '')
-      const needle = String(query ?? '').trim()
-      if (!needle) return source
-      const lower = source.toLowerCase()
-      const target = needle.toLowerCase()
+      const hits = findOffsets(source, needle)
+      if (hits.length === 0) return source
+      const current = options?.current ?? -1
+      const allCurrent = Boolean(options?.allCurrent)
+      const tone = options?.className || 'cc-hit'
       const parts = []
       let cursor = 0
-      let index = lower.indexOf(target)
-      while (index !== -1) {
-        if (index > cursor) parts.push(source.slice(cursor, index))
-        parts.push(h('mark', { className: 'cc-mark', key: `${index}-${parts.length}` }, source.slice(index, index + needle.length)))
-        cursor = index + needle.length
-        index = lower.indexOf(target, cursor)
-      }
+      hits.forEach((start, index) => {
+        if (start > cursor) parts.push(source.slice(cursor, start))
+        const isCurrent = allCurrent || index === current
+        parts.push(h('mark', {
+          key: `${start}:${index}`,
+          className: isCurrent ? `${tone} is-current` : tone,
+        }, source.slice(start, start + needle.length)))
+        cursor = start + needle.length
+      })
       if (cursor < source.length) parts.push(source.slice(cursor))
       return parts
+    }
+
+    function MarkText({ text, query }) {
+      const needle = String(query ?? '').trim().toLowerCase()
+      if (!needle) return String(text ?? '')
+      return renderHits(text, needle, { className: 'cc-mark' })
+    }
+
+    // Ctrl+F inside a viewer. Each overlay owns its own bar, so a closed viewer
+    // can never swallow the host's own find shortcut.
+    function useFind() {
+      const [open, setOpen] = useState(false)
+      const [query, setQuery] = useState('')
+      const [active, setActive] = useState(0)
+      useEffect(() => {
+        const onKey = event => {
+          if (event.key === 'Escape') {
+            if (open) setOpen(false)
+            return
+          }
+          if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+          if (String(event.key).toLowerCase() !== 'f') return
+          event.preventDefault()
+          setOpen(true)
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [open])
+      const needle = query.trim().toLowerCase()
+      return {
+        open,
+        query,
+        needle,
+        active,
+        setQuery(value) {
+          setQuery(value)
+          setActive(0)
+        },
+        step(total, direction) {
+          if (total <= 0) return
+          setActive(current => {
+            const next = (current + direction) % total
+            return next < 0 ? next + total : next
+          })
+        },
+        toggle() { setOpen(value => !value) },
+        close() { setOpen(false) },
+      }
+    }
+
+    function FindBar({ find, total, label }) {
+      const inputRef = useRef(null)
+      useEffect(() => {
+        const element = inputRef.current
+        if (!element) return
+        element.focus()
+        element.select()
+      }, [])
+      const active = total > 0 ? Math.min(find.active, total - 1) : 0
+      const empty = find.query.trim() !== '' && total === 0
+      return h('div', { className: 'cc-find' + (empty ? ' is-empty' : '') },
+        h(Icon, { name: 'search', size: 13 }),
+        h('input', {
+          ref: inputRef,
+          type: 'text',
+          value: find.query,
+          placeholder: label || '在当前视图查找',
+          'aria-label': '查找内容',
+          onChange: event => find.setQuery(event.target.value),
+          onKeyDown: event => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              find.step(total, event.shiftKey ? -1 : 1)
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              find.close()
+            }
+          },
+        }),
+        h('span', { className: 'cc-find-count' },
+          find.query.trim() ? (total > 0 ? `${active + 1} / ${total}` : '无结果') : ''),
+        h('button', {
+          type: 'button', className: 'cc-find-btn', title: '上一个（Shift+Enter）',
+          disabled: total === 0, onClick: () => find.step(total, -1),
+        }, '↑'),
+        h('button', {
+          type: 'button', className: 'cc-find-btn', title: '下一个（Enter）',
+          disabled: total === 0, onClick: () => find.step(total, 1),
+        }, '↓'),
+        h('button', {
+          type: 'button', className: 'cc-find-btn', title: '关闭（Esc）', onClick: find.close,
+        }, h(Icon, { name: 'close', size: 12 })))
     }
 
     function Button({ children, icon, tone = 'default', size = 'md', ...props }) {
@@ -673,6 +784,10 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const handler = event => {
           if (event.key !== 'Escape') return
+          // A find bar owns Escape while its input has focus, otherwise the
+          // overlay would close underneath it and take the query with it.
+          const focused = document.activeElement
+          if (focused && typeof focused.closest === 'function' && focused.closest('.cc-find')) return
           if (confirmState) setConfirmState(null)
           else if (aiState) setAiState(null)
           else if (batchReport) setBatchReport(null)
@@ -3818,6 +3933,26 @@ window.__ModuleLoader__.load({
       const [copied, setCopied] = useState(false)
       const [lookup, setLookup] = useState(null)
       const highlightRef = useRef(null)
+      const bodyRef = useRef(null)
+      const find = useFind()
+      const needle = find.open ? find.needle : ''
+      // A keyword carried over from the file search stays marked after the bar is
+      // closed; only the user's own query drives the counter and the jumping.
+      const viewNeedle = needle || String(state.query || '').trim().toLowerCase()
+      const hits = useMemo(() => {
+        const rows = data?.lines || []
+        const counts = needle ? rows.map(line => findOffsets(line, needle).length) : []
+        const bases = []
+        let acc = 0
+        for (const count of counts) {
+          bases.push(acc)
+          acc += count
+        }
+        return { counts, bases, total: acc }
+      }, [data, needle])
+      const hitRow = needle
+        ? activeHitRow({ needle, counts: hits.counts, bases: hits.bases, active: find.active })
+        : -1
 
       useEffect(() => {
         let active = true
@@ -3832,10 +3967,18 @@ window.__ModuleLoader__.load({
       }, [state.repo, state.path])
 
       useEffect(() => {
-        if (!data) return
+        if (!data || needle) return
         const timer = setTimeout(() => highlightRef.current?.scrollIntoView({ block: 'center' }), 60)
         return () => clearTimeout(timer)
-      }, [data, state.line])
+      }, [data, state.line, needle])
+
+      // A search hit wins over the "jumped here from a search result" line: the
+      // user just pressed Enter, that is what they want to see.
+      useEffect(() => {
+        if (!needle || hitRow < 0) return
+        const node = bodyRef.current?.children[hitRow]
+        node?.scrollIntoView({ block: 'center' })
+      }, [needle, hitRow, find.active, data])
 
       async function copyPath() {
         try {
@@ -3922,9 +4065,17 @@ window.__ModuleLoader__.load({
               h('strong', null, state.name || state.path),
               h('p', null, `${shortPath(state.repo)} · ${state.path} · Ctrl+点击标识符跳转定义`)),
             h('div', { className: 'cc-viewer-actions' },
+              h('button', {
+                type: 'button',
+                className: 'cc-icon-btn' + (find.open ? ' is-active' : ''),
+                title: '查找内容（Ctrl+F）',
+                'aria-label': '查找内容',
+                onClick: find.toggle,
+              }, h(Icon, { name: 'search', size: 15 })),
               h(Button, { size: 'sm', onClick: copyPath }, copied ? '已复制' : '复制路径'),
               h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭文件预览' },
                 h(Icon, { name: 'close', size: 17 })))),
+          find.open ? h(FindBar, { find, total: hits.total, label: '在这个文件里查找（Ctrl+F）' }) : null,
           lookup ? h('div', { className: 'cc-definition-panel' },
             h('div', { className: 'cc-definition-head' },
               h('span', null, lookup.loading ? `正在查找 ${lookup.word} 的定义…` : `${lookup.word} 的定义`),
@@ -3958,10 +4109,11 @@ window.__ModuleLoader__.load({
               h(Icon, { name: 'alert', size: 16 }), h('span', null, error))
               : data?.binary ? h(Empty, { icon: 'file', title: '二进制文件', children: '这里不显示二进制内容。' })
                 : data?.tooLarge ? h(Empty, { icon: 'file', title: '文件过大', children: '文件超过 1.5MB，未在面板中读取。' })
-                  : h('div', { className: 'cc-viewer-body' },
+                  : h('div', { className: 'cc-viewer-body', ref: bodyRef },
                     data?.lines?.map((line, index) => {
                       const number = index + 1
                       const target = number === state.line
+                      const current = hitRow === index ? find.active - hits.bases[index] : -1
                       return h('div', {
                         key: number,
                         ref: target ? highlightRef : null,
@@ -3980,7 +4132,7 @@ window.__ModuleLoader__.load({
                           void lookupDefinition(word, number)
                         },
                       },
-                      target ? MarkText({ text: line, query: state.query }) : (line || ' ')))
+                      viewNeedle && line ? renderHits(line, viewNeedle, { current }) : (line || ' ')))
                     })),
           data && data.lineCount > data.lines.length
             ? h('div', { className: 'cc-viewer-more' }, `仅显示前 ${data.lines.length} 行，共 ${data.lineCount} 行`)
@@ -4710,6 +4862,26 @@ window.__ModuleLoader__.load({
     const SBS_ROW = 18
     const PATCH_STATUS = { added: '新增', deleted: '删除', renamed: '重命名', modified: '修改' }
 
+    // The text a row is searched on. A rewritten row is matched on the new side
+    // (that is what the reader is looking at); a deleted line only exists on the
+    // old side. Counting one text per row keeps "3 / 17" stable across both
+    // columns instead of listing every context line twice.
+    function sbsHitText(row) {
+      if (!row || row.kind === 'skip') return ''
+      if (row.kind === 'del') return row.left ? row.left.text : ''
+      return row.right ? row.right.text : (row.left ? row.left.text : '')
+    }
+
+    function activeHitRow(highlights) {
+      if (!highlights || !highlights.needle || !highlights.counts) return -1
+      const { counts, bases, active } = highlights
+      for (let index = 0; index < counts.length; index += 1) {
+        if (counts[index] === 0) continue
+        if (active >= bases[index] && active < bases[index] + counts[index]) return index
+      }
+      return -1
+    }
+
     function unifiedFromRows(rows) {
       const out = []
       for (const row of rows) {
@@ -4729,11 +4901,13 @@ window.__ModuleLoader__.load({
       return out
     }
 
-    function SbsBody({ rows, leftLabel, rightLabel, maxHeight = 520, renderTools }) {
+    function SbsBody({ rows, leftLabel, rightLabel, maxHeight = 520, renderTools, highlights }) {
       const leftRef = useRef(null)
       const rightRef = useRef(null)
       const gutterRef = useRef(null)
       const height = Math.min(Math.max(rows.length * SBS_ROW + 4, SBS_ROW * 3), maxHeight)
+      const needle = highlights?.needle || ''
+      const hitRow = activeHitRow(highlights)
 
       const changes = useMemo(() => {
         const list = []
@@ -4755,6 +4929,17 @@ window.__ModuleLoader__.load({
       }, [])
       const onLeftScroll = useCallback(() => follow('left'), [follow])
       const onRightScroll = useCallback(() => follow('right'), [follow])
+
+      // Park a search hit a third of the way down, the way an editor jumps.
+      useEffect(() => {
+        if (hitRow < 0) return
+        const pane = leftRef.current
+        if (!pane) return
+        const target = Math.max(0, hitRow * SBS_ROW - Math.round(pane.clientHeight / 3))
+        if (Math.abs(pane.scrollTop - target) < 1) return
+        pane.scrollTop = target
+        follow('left')
+      }, [hitRow, highlights?.active, follow])
 
       // Park the target row a third of the way down, the way an editor jumps.
       function jump(direction) {
@@ -4781,12 +4966,19 @@ window.__ModuleLoader__.load({
             h('span', { className: 'cc-sbs-no' }, ''),
             h('span', { className: 'cc-sbs-text' }, side === 'left' ? `⋯ 省略 ${row.count} 行未改动` : ''))
         }
+        // The right column owns the hit numbering; the left column lights up its
+        // whole row so the two sides never disagree about which pair is current.
+        const current = index === hitRow && side === 'right'
+          ? highlights.active - highlights.bases[index]
+          : -1
         return h('div', {
           className: `cc-sbs-line is-${side} is-${row.kind}${cell ? '' : ' is-void'}`,
           key: `${side}:${index}`,
         },
         h('span', { className: 'cc-sbs-no' }, cell ? cell.no : ''),
-        h('span', { className: 'cc-sbs-text' }, cell ? cell.text : ''))
+        h('span', { className: 'cc-sbs-text' }, cell
+          ? renderHits(cell.text, needle, { current, allCurrent: index === hitRow && side === 'left' })
+          : ''))
       }))
 
       return h('div', { className: 'cc-sbs-wrap' },
@@ -4807,11 +4999,39 @@ window.__ModuleLoader__.load({
           column('right', rightRef, onRightScroll)))
     }
 
-    function FileDiff({ file, mode, leftLabel, rightLabel, compact }) {
+    function FileDiff({ file, mode, leftLabel, rightLabel, compact, find, hitBase = 0 }) {
       const rows = file?.rows || []
       const path = file?.newPath || file?.oldPath || '未知路径'
       const added = file?.added ?? 0
       const removed = file?.removed ?? 0
+      const needle = find?.needle || ''
+      const uniRef = useRef(null)
+      const unifiedRows = useMemo(() => unifiedFromRows(rows), [rows])
+      // One text per rendered line, so the counter and the marks can never
+      // disagree about which line is "2 / 5".
+      const texts = useMemo(
+        () => (mode === 'unified' ? unifiedRows.map(row => row.text || '') : rows.map(sbsHitText)),
+        [mode, rows, unifiedRows],
+      )
+      const highlights = useMemo(() => {
+        if (!needle) return null
+        const counts = texts.map(text => findOffsets(text, needle).length)
+        const bases = []
+        let acc = hitBase
+        for (const count of counts) {
+          bases.push(acc)
+          acc += count
+        }
+        return { needle, counts, bases, active: find.active }
+      }, [texts, needle, hitBase, find ? find.active : 0])
+      const hitRow = activeHitRow(highlights)
+
+      useEffect(() => {
+        if (mode !== 'unified' || hitRow < 0) return
+        const node = uniRef.current?.children[hitRow]
+        node?.scrollIntoView({ block: 'center' })
+      }, [mode, hitRow, highlights ? highlights.active : -1])
+
       const tools = ({ jump, changes }) => h('div', { className: 'cc-fd-tools' },
         h('span', { className: 'cc-fd-stat' },
           h('b', { className: 'is-add' }, `+${added}`),
@@ -4830,20 +5050,23 @@ window.__ModuleLoader__.load({
         : rows.length === 0
           ? h('div', { className: 'cc-fd-note' }, (file?.meta || []).join(' · ') || '这个文件没有文本改动。')
           : mode === 'unified'
-            ? h('div', { className: 'cc-uni' },
-              unifiedFromRows(rows).map((row, index) => h('div', {
+            ? h('div', { className: 'cc-uni', ref: uniRef },
+              unifiedRows.map((row, index) => h('div', {
                 className: `cc-uni-line is-${row.kind}`,
                 key: index,
               },
               h('span', { className: 'cc-uni-no' }, row.no ?? ''),
               h('span', { className: 'cc-uni-sign' }, row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : row.kind === 'skip' ? '⋯' : ' '),
-              h('span', { className: 'cc-uni-text' }, row.text || ' '))))
+              h('span', { className: 'cc-uni-text' }, renderHits(row.text || ' ', needle, {
+                current: index === hitRow ? highlights.active - highlights.bases[index] : -1,
+              })))))
             : h(SbsBody, {
               rows,
               leftLabel: leftLabel || (file?.oldPath ? shortPath(file.oldPath) : '（新文件）'),
               rightLabel: rightLabel || (file?.newPath ? shortPath(file.newPath) : '（已删除）'),
               maxHeight: compact ? 330 : Math.round((window.innerHeight || 900) * 0.52),
               renderTools: tools,
+              highlights,
             })
 
       return h('div', { className: 'cc-fd' },
@@ -4855,8 +5078,28 @@ window.__ModuleLoader__.load({
         body)
     }
 
-    function PatchDiff({ patch, mode, leftLabel, rightLabel, emptyText, compact }) {
-      const files = (patch?.files || []).filter(file => file.rows?.length > 0 || file.binary)
+    function PatchDiff({ patch, mode, leftLabel, rightLabel, emptyText, compact, find }) {
+      const files = useMemo(
+        () => (patch?.files || []).filter(file => file.rows?.length > 0 || file.binary),
+        [patch],
+      )
+      const needle = find?.needle || ''
+      // The counter is global across the patch, so every file card has to know
+      // where its own share of the hits starts.
+      const bases = useMemo(() => {
+        const out = []
+        let acc = 0
+        for (const file of files) {
+          out.push(acc)
+          if (!needle) continue
+          const rows = file.rows || []
+          const texts = mode === 'unified'
+            ? unifiedFromRows(rows).map(row => row.text || '')
+            : rows.map(sbsHitText)
+          for (const text of texts) acc += findOffsets(text, needle).length
+        }
+        return out
+      }, [files, mode, needle])
       if (files.length === 0) {
         return h('div', { className: 'cc-fd-note' },
           emptyText || (patch && patch.files?.length ? '只有文件属性变化，没有内容改动。' : '这个文件与目标版本内容一致。'))
@@ -4869,17 +5112,44 @@ window.__ModuleLoader__.load({
           compact,
           leftLabel,
           rightLabel,
+          find,
+          hitBase: bases[index],
         })),
         patch?.truncated ? h('div', { className: 'cc-fd-note' }, '差异太长，已截断显示。') : null)
     }
 
+    // Total hits in a patch, counted exactly the way PatchDiff assigns bases.
+    function countPatchHits(patch, mode, needle) {
+      if (!needle) return 0
+      const files = (patch?.files || []).filter(file => file.rows?.length > 0 || file.binary)
+      let total = 0
+      for (const file of files) {
+        const rows = file.rows || []
+        const texts = mode === 'unified'
+          ? unifiedFromRows(rows).map(row => row.text || '')
+          : rows.map(sbsHitText)
+        for (const text of texts) total += findOffsets(text, needle).length
+      }
+      return total
+    }
+
     function DiffOverlay({ state, onClose }) {
       const [mode, setMode] = useState('split')
+      const find = useFind()
+      const needle = find.open ? find.needle : ''
+      const total = useMemo(() => countPatchHits(state.patch, mode, needle), [state.patch, mode, needle])
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '文件差异' },
         h('div', { className: 'cc-overlay-card cc-diff-card' },
           h('div', { className: 'cc-overlay-head' },
             h('div', null, h('strong', null, shortPath(state.path)), h('p', null, state.path)),
             h('div', { className: 'cc-overlay-tools' },
+              h('button', {
+                type: 'button',
+                className: 'cc-icon-btn' + (find.open ? ' is-active' : ''),
+                title: '查找内容（Ctrl+F）',
+                'aria-label': '查找内容',
+                onClick: find.toggle,
+              }, h(Icon, { name: 'search', size: 15 })),
               h('div', { className: 'cc-view-switch' },
                 h('button', {
                   type: 'button', className: mode === 'split' ? 'is-active' : '',
@@ -4890,6 +5160,7 @@ window.__ModuleLoader__.load({
                   onClick: () => setMode('unified'),
                 }, '单栏')),
               h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭差异' }, h(Icon, { name: 'close', size: 17 })))),
+          find.open ? h(FindBar, { find, total, label: '在这份差异里查找（Ctrl+F）' }) : null,
           state.loading ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取差异…' }))
             : state.error ? h('div', { className: 'cc-banner cc-banner-error' }, h(Icon, { name: 'alert', size: 16 }), h('span', null, state.error))
               : state.binary ? h(Empty, { icon: 'file', title: '二进制文件', children: '这里不显示二进制内容。' })
@@ -4901,6 +5172,7 @@ window.__ModuleLoader__.load({
                       leftLabel: '暂存区',
                       rightLabel: '工作区',
                       emptyText: '这个文件和暂存区内容一致。',
+                      find: needle ? { needle, active: find.active } : null,
                     })
                     // A host that has not been restarted yet sends no row model;
                     // show the raw patch rather than an empty "no changes".
@@ -4914,13 +5186,35 @@ window.__ModuleLoader__.load({
       // Same row model as every other diff: the left column is the conflict file
       // with its markers intact, so the red rows show what the model replaced.
       const rows = side ? (onlyChanges ? collapseRows(side) : side) : []
+      const find = useFind()
+      const needle = find.open ? find.needle : ''
+      const highlights = useMemo(() => {
+        if (!needle) return null
+        const counts = rows.map(row => findOffsets(sbsHitText(row), needle).length)
+        const bases = []
+        let acc = 0
+        for (const count of counts) {
+          bases.push(acc)
+          acc += count
+        }
+        return { needle, counts, bases, active: find.active, total: acc }
+      }, [rows, needle, find.active])
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'AI 冲突解决' },
         h('div', { className: 'cc-overlay-card cc-ai-card' },
           h('div', { className: 'cc-overlay-head' },
             h('div', { className: 'cc-ai-title' },
               h('span', { className: 'cc-ai-mark' }, h(Icon, { name: 'sparkle', size: 16 })),
               h('div', null, h('strong', null, 'AI 冲突解决'), h('p', null, '结果会先展示，确认后才写入文件'))),
-            h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭 AI 结果' }, h(Icon, { name: 'close', size: 17 }))),
+            h('div', { className: 'cc-overlay-tools' },
+              h('button', {
+                type: 'button',
+                className: 'cc-icon-btn' + (find.open ? ' is-active' : ''),
+                title: '查找内容（Ctrl+F）',
+                'aria-label': '查找内容',
+                onClick: find.toggle,
+              }, h(Icon, { name: 'search', size: 15 })),
+              h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭 AI 结果' }, h(Icon, { name: 'close', size: 17 })))),
+          find.open ? h(FindBar, { find, total: highlights?.total || 0, label: '在 AI 结果里查找（Ctrl+F）' }) : null,
           state.loading ? h('div', { className: 'cc-center cc-ai-loading' },
             h(Spinner, { label: '正在请求模型…' }),
             h('p', { className: 'cc-muted' }, '会把冲突文件和双方版本发送给当前选择的模型。')) : null,
@@ -4949,6 +5243,7 @@ window.__ModuleLoader__.load({
                   leftLabel: '冲突原文',
                   rightLabel: 'AI 合并结果',
                   maxHeight: Math.round((window.innerHeight || 900) * 0.44),
+                  highlights,
                 }))
               : h('pre', { className: 'cc-ai-preview' }, state.data.content),
             h('div', { className: 'cc-ai-footer' },
@@ -5019,6 +5314,13 @@ window.__ModuleLoader__.load({
         --cc-ok-soft: color-mix(in srgb, var(--cc-ok) 11%, transparent);
         --cc-warn-soft: color-mix(in srgb, var(--cc-warn) 12%, transparent);
         --cc-danger-soft: color-mix(in srgb, var(--cc-danger) 11%, transparent);
+        /* Find-in-view marking. Unlike --cc-warn (a brown that reads as "warning"
+           on a light page) these two have to sit on top of green and red diff
+           rows, so they stay saturated in both themes. */
+        --cc-hit-soft: color-mix(in srgb, #f59e0b 38%, transparent);
+        --cc-hit: #f59e0b;
+        --cc-hit-ink: #241a00;
+        --cc-hit-edge: color-mix(in srgb, #b45309 55%, transparent);
         --cc-info-soft: color-mix(in srgb, var(--cc-info) 11%, transparent);
         --cc-shadow: 0 18px 48px rgba(15,23,42,.18);
         color: var(--cc-ink);
@@ -5568,6 +5870,22 @@ window.__ModuleLoader__.load({
       .cc-mini-btn:hover:not(:disabled) { color: var(--cc-ink); border-color: var(--cc-accent); }
       .cc-mini-btn:disabled { opacity: .45; cursor: default; }
 
+      /* In-view find: Ctrl+F inside a viewer, IDEA-style hit marking. */
+      .cc-find { display: flex; align-items: center; gap: 6px; flex: none; margin: 0 14px 8px; padding: 4px 6px 4px 9px; border: 1px solid var(--cc-line-strong); border-radius: 8px; background: var(--cc-raised); color: var(--cc-muted); box-shadow: 0 2px 10px rgba(15,23,42,.06); }
+      .cc-find:focus-within { border-color: var(--cc-accent); box-shadow: 0 0 0 2px var(--cc-accent-soft); }
+      .cc-find.is-empty { border-color: var(--cc-danger); }
+      .cc-find input { flex: 1 1 auto; min-width: 0; height: 22px; border: 0; outline: none; background: transparent; color: var(--cc-ink); font-size: 12.5px; }
+      .cc-find input::placeholder { color: var(--cc-faint); }
+      .cc-find-count { flex: none; min-width: 46px; text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--cc-muted); }
+      .cc-find.is-empty .cc-find-count { color: var(--cc-danger); font-weight: 600; }
+      .cc-find-btn { width: 22px; height: 22px; flex: none; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 5px; background: transparent; color: var(--cc-muted); font-size: 12px; line-height: 1; cursor: pointer; }
+      .cc-find-btn:hover:not(:disabled) { background: var(--cc-sunken); color: var(--cc-ink); }
+      .cc-find-btn:disabled { opacity: .4; cursor: default; }
+      .cc-icon-btn.is-active { background: var(--cc-accent-soft); color: var(--cc-accent); }
+      .cc-hit { background: var(--cc-hit-soft); border-radius: 2px; color: inherit; box-shadow: inset 0 -1px 0 var(--cc-hit-edge); }
+      .cc-hit.is-current { background: var(--cc-hit); color: var(--cc-hit-ink); box-shadow: inset 0 0 0 1px var(--cc-hit-edge); }
+      .cc-mark.is-current { background: var(--cc-hit); color: var(--cc-hit-ink); }
+
       /* Side-by-side: fixed row height keeps the two panes on the same line. */
       .cc-sbs-wrap { display: flex; flex-direction: column; min-height: 0; }
       .cc-sbs-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 10px; border-bottom: 1px solid var(--cc-line); background: var(--cc-sunken); }
@@ -5617,7 +5935,7 @@ window.__ModuleLoader__.load({
       .cc-viewer-title strong { display: block; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .cc-viewer-title p { margin: 2px 0 0; color: var(--cc-muted); font-size: 11px; word-break: break-all; }
       .cc-viewer-actions { display: flex; align-items: center; gap: 6px; flex: none; }
-      .cc-viewer-body { overflow: auto; font: 11.5px/1.65 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; padding: 6px 0 16px; }
+      .cc-viewer-body { flex: 1 1 auto; min-height: 0; overflow: auto; font: 11.5px/1.65 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; padding: 6px 0 16px; }
       .cc-viewer-line { display: flex; min-width: max-content; padding-right: 16px; }
       .cc-viewer-line.is-target { background: var(--cc-accent-soft); }
       .cc-viewer-no { width: 50px; flex: none; text-align: right; padding-right: 12px; color: var(--cc-muted); opacity: .65; user-select: none; font-size: 10px; }
@@ -5670,7 +5988,7 @@ window.__ModuleLoader__.load({
       .cc-ai-title { display: flex; align-items: center; gap: 9px; }
       .cc-ai-mark { width: 30px; height: 30px; border-radius: 9px; background: var(--cc-accent-soft); color: var(--cc-accent); display: inline-flex; align-items: center; justify-content: center; flex: none; }
       .cc-ai-loading { min-height: 180px; }
-      .cc-ai-body { overflow: auto; padding: 13px 15px 15px; }
+      .cc-ai-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 13px 15px 15px; }
       .cc-ai-summary { display: flex; align-items: center; gap: 7px; color: var(--cc-ink); background: var(--cc-accent-soft); border-radius: 8px; padding: 8px 10px; }
       .cc-ai-summary p { margin: 0; flex: 1; font-size: 12px; }
       .cc-ai-preview { margin: 10px 0 0; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-sunken); padding: 10px; max-height: 46vh; overflow: auto; font: 11.5px/1.6 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; white-space: pre; }

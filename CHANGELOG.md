@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.22.0] - 2026-12-10
+
+### Added
+
+- **在看文件、看差异时按 `Ctrl+F` 就地查找。** 顶部展开一条查找栏：输入即高亮，
+  右侧显示 `3 / 12` 这样的命中计数，`Enter` / `↓` 下一个、`Shift+Enter` / `↑`
+  上一个，`Esc` 关掉。文件查看器、变更文件差异、AI 冲突预览三处都有；提交详情、
+  变更列表这类常驻页不抢 `Ctrl+F`，避免顶掉宿主的快捷键。
+- **命中高亮跟 IDEA 一致，分两级。** 所有命中是半透明琥珀底，当前命中是实心橙底 +
+  深色字，在绿底的「新增行」、红底的「删除行」上都还看得出来；跳转时把当前命中
+  停在视口三分之一处，两栏一起滚到同一行。计数与高亮共用同一个 `findOffsets`，
+  `3 / 12` 不会和实际标出来的位置对不上。
+- 并排视图的查找只在右栏编号（改写行取新内容、删除行取旧内容），左栏整行一起亮，
+  所以上下文行不会把同一个词算两遍。
+
+### Changed
+
+- 查找栏里的 `Esc` 只关查找栏，不再连带关掉整个面板；焦点离开输入框时 `Esc` 仍然
+  关面板，和原来一样。
+- AI 冲突预览和文件查看器的正文区补了 `flex: 1 1 auto; min-height: 0`，多出来的
+  查找栏不会把正文挤到卡片外面。
+
 ## [1.21.0] - 2026-12-10
 
 ### Added
