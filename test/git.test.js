@@ -206,3 +206,74 @@ test('unstages everything before the first commit', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('commits an ignored cached deletion without refusing the whole batch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-ignored-del-'))
+  try {
+    await makeRepo(root)
+    await writeFile(join(root, 'dropped.txt'), 'keep me\n', 'utf8')
+    git(root, 'add', '--', 'dropped.txt')
+    git(root, 'commit', '-m', 'add dropped')
+    // The file stays on disk, the ignore rule is new, the index entry is gone.
+    await writeFile(join(root, '.gitignore'), '/dropped.txt\n', 'utf8')
+    git(root, 'rm', '--cached', '--', 'dropped.txt')
+
+    const before = await gitStatus(root)
+    const row = before.files.find(file => file.path === 'dropped.txt')
+    assert.equal(row.status, 'D')
+    assert.equal(row.staged, true)
+
+    const result = await gitCommit(root, ['dropped.txt', '.gitignore'], 'stop tracking dropped')
+    assert.equal(result.wholeIndex, true)
+    const after = await gitStatus(root)
+    assert.equal(after.files.some(file => file.path === 'dropped.txt'), false)
+    assert.equal(await readFile(join(root, 'dropped.txt'), 'utf8'), 'keep me\n')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('skips ignored untracked files instead of failing the commit', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-ignored-new-'))
+  try {
+    await makeRepo(root)
+    await writeFile(join(root, '.gitignore'), '/ignored.log\n', 'utf8')
+    await writeFile(join(root, 'ignored.log'), 'noise\n', 'utf8')
+    await writeFile(join(root, 'other.txt'), 'real change\n', 'utf8')
+
+    // A stale list can still hand both paths over; the ignored one must not
+    // abort `git add` for the file the user actually picked.
+    const result = await gitCommit(root, ['other.txt', 'ignored.log'], 'add other')
+    assert.equal(result.wholeIndex, false)
+    const after = await gitStatus(root)
+    assert.equal(after.files.some(file => file.path === 'other.txt'), false)
+    assert.equal(after.files.some(file => file.path === 'ignored.log'), false)
+    assert.equal(await readFile(join(root, 'ignored.log'), 'utf8'), 'noise\n')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('refuses a whole-index commit when unrelated changes are staged', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-ignored-busy-'))
+  try {
+    await makeRepo(root)
+    await writeFile(join(root, 'dropped.txt'), 'keep me\n', 'utf8')
+    git(root, 'add', '--', 'dropped.txt')
+    git(root, 'commit', '-m', 'add dropped')
+    await writeFile(join(root, '.gitignore'), '/dropped.txt\n', 'utf8')
+    git(root, 'rm', '--cached', '--', 'dropped.txt')
+    await writeFile(join(root, 'stray.txt'), 'staged elsewhere\n', 'utf8')
+    git(root, 'add', '--', 'stray.txt')
+
+    await assert.rejects(
+      () => gitCommit(root, ['dropped.txt'], 'only dropped'),
+      error => error.code === 'IGNORED_DELETION_NEEDS_FULL_COMMIT',
+    )
+    // Nothing was committed behind the user's back.
+    const log = git(root, 'log', '--oneline', '--max-count=1')
+    assert.match(log, /add dropped$/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

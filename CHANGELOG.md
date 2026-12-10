@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.16.2] - 2026-12-10
+
+### Fixed
+
+- **一条被忽略的路径会让整批提交失败。** 「从仓库移除跟踪」留下的
+  **D + 已暂存** 文件仍在磁盘上、已从索引移除、又被 `.gitignore` 挡住；提交时
+  `git add -A -- <path>` 报 `The following paths are ignored by one of your
+  .gitignore files`，156 个勾选文件一个都提交不了。暂存阶段现在先用
+  `git check-ignore --no-index` 把这类路径判出来并跳过，其余照常入索引。
+  已在索引里的文件不会跳过——忽略规则本来就不作用于已跟踪路径。
+- **被忽略的删除记录没法按路径提交。** `git commit -- <path>` 对「索引里已删除、
+  HEAD 里还有」的路径不生效（没有索引条目可提交，Git 报 `nothing added to
+  commit`），删除记录会永远留在列表里。现在遇到这种路径改用整份索引提交，
+  但先校验「索引里的每一条都在本次勾选内」，不满足就明确报错让用户先处理其它
+  暂存内容——不会把没勾选的已暂存内容悄悄带进提交。
+- 提交成功的提示会区分「含 N 条从仓库移除的删除记录」，不再复用合并提交的文案。
+
+### Tests
+
+- 42 → **45 个用例**：整份索引提交能带走忽略的删除记录、被忽略的新文件不会
+  拖垮同批其它文件、索引里混入未勾选内容时拒绝提交且不产生提交。
+
 ## [1.16.1] - 2026-12-10
 
 ### Fixed

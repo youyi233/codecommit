@@ -693,13 +693,17 @@ window.__ModuleLoader__.load({
           } else if (result.push) {
             showToast(result.mergeCommit
               ? `已创建合并提交并推送（包含全部已暂存内容）。`
-              : `已提交并推送 ${result.files.length} 个文件。`, 'success')
+              : result.ignoredDeletions
+                ? `已提交并推送 ${result.files.length} 个文件（含 ${result.ignoredDeletions} 条从仓库移除的删除记录）。`
+                : `已提交并推送 ${result.files.length} 个文件。`, 'success')
           } else if (repo.kind === 'svn') {
             showToast(`已提交 ${result.files.length} 个文件到 SVN 服务器。`, 'success')
           } else {
             showToast(result.mergeCommit
               ? '已创建合并提交（包含全部已暂存内容）。'
-              : `已提交 ${result.files.length} 个文件。`, 'success')
+              : result.ignoredDeletions
+                ? `已提交 ${result.files.length} 个文件（含 ${result.ignoredDeletions} 条从仓库移除的删除记录）。`
+                : `已提交 ${result.files.length} 个文件。`, 'success')
           }
           setMessage('')
           setSelectedPaths(new Set())
