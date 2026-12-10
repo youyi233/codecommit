@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.1] - 2026-12-10
+
+### Fixed
+
+- **疑似已优选又漏一种：新增文件被优选成修改文件。** 实测 `2507cece`
+  （`【全流程问题处理20260922】 退货`）：源分支上这个提交是**新增**一个
+  html（+1028 / -0），落到当前分支时该文件已存在旧版本，于是变成**修改**
+  （+101 / -97）。
+
+  两个提交的共同文件结果 **blob 完全相同**，确实是优选过，但 1.8.2 的增删
+  行预筛只看 churn 差值（1024 远超阈值）就直接排除了。
+
+  现在按 churn 分流：差值小的走原有的增删行相似度比对，差值大的改判
+  **提交后的文件 blob 是否一致**（`git ls-tree` 取 blob id）。blob 全等即
+  认定优选过，不看增删行数。两类判定各跑一次，330+ 提交的对比耗时从 5 秒
+  增加到约 8 秒。
+
+  实测 337 个提交：疑似已优选 21 → 28 条，`2507cece`、`df9c915e`、
+  `49df6882` 三个已知漏报全部命中；反向用例（同文件同标题但内容不同）仍为
+  `false`。
+
 ## [1.10.0] - 2026-12-10
 
 ### Added
