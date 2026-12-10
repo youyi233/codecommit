@@ -91,6 +91,7 @@ window.__ModuleLoader__.load({
         error.code = data.code
         error.status = response.status
         error.detail = data.detail
+        error.meta = data.meta
         throw error
       }
       return data
@@ -441,6 +442,7 @@ window.__ModuleLoader__.load({
       const [mavenState, setMavenState] = useState(null)
       const [batchPick, setBatchPick] = useState(null)
       const [batchMaven, setBatchMaven] = useState(null)
+      const [updateState, setUpdateState] = useState(null)
       const [tasks, setTasks] = useState({ maven: [], batch: null })
       const [taskWatch, setTaskWatch] = useState(false)
       const [taskDismissed, setTaskDismissed] = useState('')
@@ -633,11 +635,12 @@ window.__ModuleLoader__.load({
           else if (mavenState) setMavenState(null)
           else if (batchPick) setBatchPick(null)
           else if (batchMaven) setBatchMaven(null)
+          else if (updateState) setUpdateState(null)
           else if (diffState) setDiffState(null)
         }
         window.addEventListener('keydown', handler)
         return () => window.removeEventListener('keydown', handler)
-      }, [confirmState, aiState, batchReport, branchState, compareState, mavenState, batchPick, batchMaven, diffState])
+      }, [confirmState, aiState, batchReport, branchState, compareState, mavenState, batchPick, batchMaven, updateState, diffState])
 
       // The task bar keeps polling while something is building, even after the
       // dialog is closed: Maven and the batch queue live in the host process,
@@ -715,6 +718,10 @@ window.__ModuleLoader__.load({
           showToast('先写一句提交说明。', 'error')
           return
         }
+        if (repo.rebaseInProgress) {
+          showToast(`${repo.name} 还在变基中，先继续或中止变基再提交。`, 'error')
+          return
+        }
         setBusy(push ? 'commit-push' : 'commit')
         try {
           const result = await api('/commit', {
@@ -764,7 +771,19 @@ window.__ModuleLoader__.load({
           }
           await refreshAfterAction()
         } catch (pushError) {
-          showToast(`${name} 推送失败：${pushError.message}`, 'error')
+          if (pushError.code === 'PUSH_REJECTED') {
+            setConfirmState({
+              title: '远端有更新，先同步吗？',
+              body: `${name}：${pushError.message}更新完再点一次推送即可；如果本地也分叉了，会先让你选择变基或合并。`,
+              confirmLabel: '先更新',
+              onConfirm: () => {
+                setConfirmState(null)
+                void doUpdate(repoPath)
+              },
+            })
+          } else {
+            showToast(`${name} 推送失败：${pushError.message}`, 'error')
+          }
         } finally {
           setBusy('')
         }
@@ -826,6 +845,11 @@ window.__ModuleLoader__.load({
         const conflicted = jobs.find(job => (job.repo.counts?.conflicted || 0) > 0)
         if (conflicted) {
           showToast(`${conflicted.repo.name} 还有冲突，请先解决。`, 'error')
+          return
+        }
+        const rebasing = jobs.find(job => job.repo.rebaseInProgress)
+        if (rebasing) {
+          showToast(`${rebasing.repo.name} 还在变基中，先继续或中止变基再批量提交。`, 'error')
           return
         }
         setBusy(push ? 'batch-commit-push' : 'batch-commit')
@@ -899,18 +923,30 @@ window.__ModuleLoader__.load({
         setBusy('')
       }
 
-      async function doUpdate(repoPath) {
+      async function doUpdate(repoPath, strategy) {
         const item = repos.find(candidate => candidate.path === repoPath)
         if (!item) return
         setBusy(`update:${repoPath}`)
         try {
-          const result = await api('/update', { repo: repoPath })
+          const result = await api('/update', { repo: repoPath, strategy })
+          const modeLabel = strategy === 'rebase' ? '（变基）' : strategy === 'merge' ? '（合并）' : ''
           showToast(result.fetchedWithoutUpstream
             ? result.message
-            : `${item.name} 已更新。`, 'success')
+            : `${item.name} 已更新${modeLabel}。`, 'success')
           await refreshAfterAction()
         } catch (error) {
-          showToast(`${item.name} 更新失败：${error.message}`, 'error')
+          if (error.code === 'UPDATE_DIVERGED') {
+            setUpdateState({ repo: repoPath, name: item.name, ...(error.meta || {}) })
+          } else if (error.code === 'UPDATE_CONFLICT') {
+            showToast(`${item.name} 有冲突，去「冲突」标签解决后再更新。`, 'error')
+            selectRepo(repoPath)
+            setTab('conflicts')
+            await refreshAfterAction()
+          } else if (error.code === 'UPDATE_DIRTY') {
+            showToast(`${item.name}：${error.message}`, 'error')
+          } else {
+            showToast(`${item.name} 更新失败：${error.message}`, 'error')
+          }
         } finally {
           setBusy('')
         }
@@ -926,16 +962,34 @@ window.__ModuleLoader__.load({
             const result = await api('/update', { repo: item.path })
             results.push({ repo: item, ok: true, result })
           } catch (error) {
-            results.push({ repo: item, ok: false, error: error.message })
+            results.push({ repo: item, ok: false, error: error.message, code: error.code, meta: error.meta })
           }
         }
         const succeeded = results.filter(item => item.ok).length
+        const diverged = results.filter(item => item.code === 'UPDATE_DIVERGED')
         showToast(
-          `批量更新完成：${succeeded} 个仓库成功${results.length - succeeded ? `，${results.length - succeeded} 个失败` : ''}。`,
+          `批量更新完成：${succeeded} 个仓库成功${results.length - succeeded ? `，${results.length - succeeded} 个失败` : ''}${diverged.length ? `（其中 ${diverged.length} 个本地分叉，逐个更新时会让你选变基或合并）` : ''}。`,
           succeeded === results.length ? 'success' : 'error',
         )
         await refreshAfterAction()
         setBusy('')
+      }
+
+      async function doRebaseAction(action) {
+        if (!repo) return
+        setBusy(`rebase:${repo.path}`)
+        try {
+          const result = await api('/rebase', { repo: repo.path, action })
+          if (action === 'abort') showToast('已中止变基，分支回到变基前的状态。', 'success')
+          else if (result.rebaseInProgress) showToast('还停在变基中，继续解决剩下的冲突。', 'info')
+          else showToast(action === 'skip' ? '已跳过这个提交，变基继续。' : '变基已继续。', 'success')
+          await refreshAfterAction()
+        } catch (error) {
+          showToast(error.message, 'error')
+          await refreshAfterAction()
+        } finally {
+          setBusy('')
+        }
       }
 
       async function openBranches(repoPath) {
@@ -1420,6 +1474,7 @@ window.__ModuleLoader__.load({
                     h(Chip, { tone: repo.kind === 'git' ? 'info' : 'warn' }, repo.kind === 'git' ? 'Git' : 'SVN'),
                     repo.branch ? h(Chip, { tone: 'neutral' }, repo.branch) : null,
                     repo.detached ? h(Chip, { tone: 'warn' }, '分离头指针') : null,
+                    repo.rebaseInProgress ? h(Chip, { tone: 'warn' }, '变基未完成') : null,
                     repo.kind === 'git' && repo.upstream ? h(Chip, { tone: 'neutral' }, `↑${repo.ahead} ↓${repo.behind}`) : null,
                     repo.kind === 'git' && !repo.upstream && repo.ok ? h(Chip, { tone: 'warn' }, '未设置上游') : null,
                     repo.kind === 'svn' ? h(Chip, { tone: 'neutral' }, '提交即推送') : null),
@@ -1511,6 +1566,8 @@ window.__ModuleLoader__.load({
                   onApply: stage => applyResolution(stage),
                   onAi: askAi,
                   onWhole: resolveWhole,
+                  onRebase: doRebaseAction,
+                  rebaseBusy: busy === `rebase:${repo.path}`,
                   onSetAll: choice => {
                     const next = {}
                     for (const block of conflictState?.data?.blocks || []) next[block.index] = { choice, text: '' }
@@ -1563,6 +1620,16 @@ window.__ModuleLoader__.load({
             onStarted: id => {
               setTaskWatch(true)
               setBatchMaven(current => (current ? { ...current, batchId: id } : current))
+            },
+          }) : null,
+          updateState ? h(UpdateDivergedDialog, {
+            state: updateState,
+            busy: Boolean(busy),
+            onClose: () => setUpdateState(null),
+            onApply: strategy => {
+              const target = updateState
+              setUpdateState(null)
+              void doUpdate(target.repo, strategy)
             },
           }) : null,
           confirmState ? h(ConfirmOverlay, { state: confirmState, onClose: () => setConfirmState(null) }) : null,
@@ -2893,6 +2960,49 @@ window.__ModuleLoader__.load({
 
     // Sequential install across the selected repos, then one .rar update package
     // built from every target folder that produced an artifact.
+    // `git pull --ff-only` cannot combine two histories. Rather than dumping
+    // git's English hint wall into a toast, ask which way to reconcile.
+    function UpdateDivergedDialog({ state, onClose, onApply, busy }) {
+      const ahead = Number(state.ahead) || 0
+      const behind = Number(state.behind) || 0
+      return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '更新分叉处理' },
+        h('div', { className: 'cc-overlay-card cc-diverged-card' },
+          h('div', { className: 'cc-overlay-head' },
+            h('div', null,
+              h('strong', null, '本地和远端分叉了'),
+              h('p', null, `${state.name} · ${state.upstream || '上游分支'}`)),
+            h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭更新处理' },
+              h(Icon, { name: 'close', size: 17 }))),
+          h('div', { className: 'cc-diverged-body' },
+            h('div', { className: 'cc-diverged-counts' },
+              h('div', null, h('b', null, String(ahead)), h('span', null, '个本地提交未推送')),
+              h('div', null, h('b', null, String(behind)), h('span', null, '个远端提交未拉取'))),
+            h('p', { className: 'cc-muted cc-diverged-lead' },
+              '两边都有新提交，快进（--ff-only）做不到。选一种方式把远端提交接进来：'),
+            h('div', { className: 'cc-diverged-options' },
+              h('button', {
+                type: 'button',
+                className: 'cc-diverged-option is-primary',
+                disabled: busy,
+                onClick: () => onApply('rebase'),
+              },
+              h('b', null, '变基到远端'),
+              h('small', null, '把本地提交重放到远端之上，历史保持一条直线；本地提交的哈希会变。')),
+              h('button', {
+                type: 'button',
+                className: 'cc-diverged-option',
+                disabled: busy,
+                onClick: () => onApply('merge'),
+              },
+              h('b', null, '合并远端'),
+              h('small', null, '生成一个合并提交，保留两边历史；适合已经共享出去的分支。'))),
+            state.git ? h('pre', { className: 'cc-diverged-raw' }, state.git) : null),
+          h('div', { className: 'cc-maven-footer' },
+            h('span', { className: 'cc-muted' }, busy ? '正在执行…' : '有未提交改动时先提交或暂存，否则 Git 会拒绝。'),
+            h('div', { className: 'cc-inline-actions' },
+              h(Button, { onClick: onClose, disabled: busy }, '取消')))))
+    }
+
     function BatchMavenDialog({ repos, batchId, onClose, onDone, onStarted }) {
       const [batch, setBatch] = useState(null)
       const [id, setId] = useState(batchId || '')
@@ -4161,9 +4271,27 @@ window.__ModuleLoader__.load({
     function ConflictsPane({
       repo, conflictFiles, conflictState, choices, busy,
       onSelect, onChoice, onCustom, onApply, onAi, onWhole, onSetAll,
+      onRebase, rebaseBusy,
     }) {
+      const rebaseBanner = repo.rebaseInProgress
+        ? h('div', { className: 'cc-rebase-banner' },
+          h(Icon, { name: 'alert', size: 15 }),
+          h('div', { className: 'cc-rebase-copy' },
+            h('b', null, '变基还没做完'),
+            h('span', null, '解决完全部冲突并标记为已解决后，点「继续变基」把剩下的提交接上去；也可以直接中止，回到变基前。')),
+          h('div', { className: 'cc-inline-actions' },
+            h(Button, { size: 'sm', disabled: rebaseBusy, onClick: () => onRebase?.('abort') }, '中止变基'),
+            h(Button, {
+              size: 'sm',
+              tone: 'primary',
+              disabled: rebaseBusy,
+              onClick: () => onRebase?.('continue'),
+            }, rebaseBusy ? '处理中…' : '继续变基')))
+        : null
+
       if (conflictFiles.length === 0) {
-        return h(Empty, { icon: 'check', title: '没有待解决的冲突', children: '这个仓库当前没有未合并的文件。' })
+        return h('div', { className: 'cc-conflict-wrap' }, rebaseBanner,
+          h(Empty, { icon: 'check', title: '没有待解决的冲突', children: '这个仓库当前没有未合并的文件。' }))
       }
       const data = conflictState?.data
       const blocks = data?.blocks || []
@@ -4239,7 +4367,8 @@ window.__ModuleLoader__.load({
           h('div', { className: 'cc-conflict-inner' }, head, notice, blockNodes, footer))
       }
 
-      return h('div', { className: 'cc-conflicts' }, list, body)
+      return h('div', { className: 'cc-conflict-wrap' }, rebaseBanner,
+        h('div', { className: 'cc-conflicts' }, list, body))
     }
 
     function ConflictBlock({ block, choice, onChoice, onCustom }) {
@@ -4846,6 +4975,11 @@ window.__ModuleLoader__.load({
       .cc-pack-result b { font-size: 12px; color: var(--cc-ink); }
       .cc-pack-result small { color: var(--cc-muted); font-size: 10.5px; }
       .cc-pack-result code { flex: 1 1 260px; min-width: 0; font: 10.5px Consolas, monospace; color: var(--cc-ink); overflow-wrap: anywhere; }
+      .cc-conflict-wrap { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+      .cc-rebase-banner { display: flex; align-items: center; gap: 9px; margin: 10px 12px 0; padding: 9px 11px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--cc-warn) 34%, var(--cc-line)); background: var(--cc-warn-soft); color: var(--cc-warn); flex: none; }
+      .cc-rebase-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+      .cc-rebase-copy b { font-size: 12px; color: var(--cc-ink); }
+      .cc-rebase-copy span { font-size: 10.8px; color: var(--cc-muted); line-height: 1.5; }
       .cc-conflicts { display: grid; grid-template-columns: 218px minmax(0, 1fr); min-height: 0; flex: 1; }
       .cc-conflict-list { border-right: 1px solid var(--cc-line); background: var(--cc-sunken); min-height: 0; overflow: auto; padding: 8px; }
       .cc-conflict-list-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 4px 8px; color: var(--cc-faint); font-size: 11.5px; }
@@ -4966,6 +5100,21 @@ window.__ModuleLoader__.load({
       .cc-confirm-card { width: min(420px, 94%); }
       .cc-confirm-body { margin: 0; padding: 15px; font-size: 12.5px; line-height: 1.6; color: var(--cc-faint); }
       .cc-confirm-actions { display: flex; justify-content: flex-end; gap: 7px; padding: 0 15px 15px; }
+      .cc-diverged-card { width: min(580px, 94%); }
+      .cc-diverged-body { padding: 13px 15px; display: flex; flex-direction: column; gap: 11px; overflow: auto; flex: 1 1 auto; min-height: 0; }
+      .cc-diverged-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+      .cc-diverged-counts > div { display: flex; flex-direction: column; gap: 1px; padding: 9px 11px; border: 1px solid var(--cc-line); border-radius: 9px; background: var(--cc-sunken); }
+      .cc-diverged-counts b { font-size: 19px; font-weight: 650; line-height: 1.1; }
+      .cc-diverged-counts span { font-size: 10.8px; color: var(--cc-muted); }
+      .cc-diverged-lead { margin: 0; font-size: 11.5px; line-height: 1.55; }
+      .cc-diverged-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+      .cc-diverged-option { display: flex; flex-direction: column; gap: 3px; padding: 10px 11px; border: 1px solid var(--cc-line); border-radius: 9px; background: var(--cc-surface); color: var(--cc-ink); text-align: left; cursor: pointer; }
+      .cc-diverged-option:hover { border-color: var(--cc-line-strong); background: color-mix(in srgb, var(--cc-ink) 3%, var(--cc-surface)); }
+      .cc-diverged-option.is-primary { border-color: color-mix(in srgb, var(--cc-accent) 45%, var(--cc-line)); background: var(--cc-accent-soft); }
+      .cc-diverged-option:disabled { opacity: .55; cursor: default; }
+      .cc-diverged-option b { font-size: 12px; font-weight: 600; }
+      .cc-diverged-option small { color: var(--cc-muted); font-size: 10.5px; line-height: 1.5; }
+      .cc-diverged-raw { margin: 0; padding: 8px 10px; border-radius: 7px; background: var(--cc-sunken); border: 1px solid var(--cc-line); font: 10.5px/1.55 Consolas, "Cascadia Code", monospace; color: var(--cc-muted); overflow-wrap: anywhere; max-height: 96px; overflow: auto; }
       .cc-taskbar { position: absolute; right: 18px; bottom: 16px; z-index: 75; max-width: min(420px, calc(100% - 36px)); }
       .cc-taskbar-card { display: flex; align-items: center; gap: 9px; padding: 8px 9px 8px 11px; border: 1px solid var(--cc-line); border-radius: 10px; background: var(--cc-raised); box-shadow: 0 10px 26px rgba(15,23,42,.16); }
       .cc-taskbar-card[data-tone=running] { border-color: color-mix(in srgb, var(--cc-accent) 32%, var(--cc-line)); }

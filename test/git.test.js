@@ -11,6 +11,7 @@ import {
   gitRestore,
   gitStage,
   gitStatus,
+  gitUpdate,
 } from '../lib/git.js'
 
 function git(cwd, ...args) {
@@ -275,5 +276,113 @@ test('refuses a whole-index commit when unrelated changes are staged', async () 
     assert.match(log, /add dropped$/)
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+async function makeDivergedPair(base) {
+  const origin = join(base, 'origin.git')
+  const mine = join(base, 'mine')
+  const theirs = join(base, 'theirs')
+  await mkdir(origin, { recursive: true })
+  git(origin, 'init', '--bare', '-b', 'main')
+
+  await mkdir(mine, { recursive: true })
+  git(base, 'clone', origin, mine)
+  git(mine, 'config', 'user.name', 'Mine')
+  git(mine, 'config', 'user.email', 'mine@example.invalid')
+  await writeFile(join(mine, 'app.txt'), 'line one\nline two\n', 'utf8')
+  git(mine, 'add', '--', 'app.txt')
+  git(mine, 'commit', '-m', 'initial')
+  git(mine, 'push', '-u', 'origin', 'main')
+
+  git(base, 'clone', origin, theirs)
+  git(theirs, 'config', 'user.name', 'Theirs')
+  git(theirs, 'config', 'user.email', 'theirs@example.invalid')
+  await writeFile(join(theirs, 'remote.txt'), 'from the other machine\n', 'utf8')
+  git(theirs, 'add', '--', 'remote.txt')
+  git(theirs, 'commit', '-m', 'remote work')
+  git(theirs, 'push', 'origin', 'main')
+
+  await writeFile(join(mine, 'local.txt'), 'done locally\n', 'utf8')
+  git(mine, 'add', '--', 'local.txt')
+  git(mine, 'commit', '-m', 'local work')
+  git(mine, 'fetch', 'origin')
+  return { mine, theirs }
+}
+
+test('reports a diverged pull instead of dumping git hints', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-codecommit-diverged-'))
+  try {
+    const { mine } = await makeDivergedPair(base)
+    await assert.rejects(
+      () => gitUpdate(mine),
+      error => {
+        assert.equal(error.code, 'UPDATE_DIVERGED')
+        assert.equal(error.status, 409)
+        assert.equal(error.meta.ahead, 1)
+        assert.equal(error.meta.behind, 1)
+        assert.equal(error.meta.upstream, 'origin/main')
+        assert.match(error.message, /分叉/)
+        // The merged sentence must not keep git's repeated "hint: hint:" noise.
+        assert.doesNotMatch(error.message, /hint:/)
+        return true
+      },
+    )
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('rebases local work onto the remote when asked', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-codecommit-rebase-'))
+  try {
+    const { mine } = await makeDivergedPair(base)
+    const result = await gitUpdate(mine, 'rebase')
+    assert.equal(result.strategy, 'rebase')
+    assert.equal(result.upstream, 'origin/main')
+    // Both files survive and history is linear: one commit on top of the other.
+    assert.equal(git(mine, 'log', '--oneline').split('\n').length, 3)
+    assert.match(await readFile(join(mine, 'remote.txt'), 'utf8'), /^from the other machine\r?\n$/)
+    assert.match(await readFile(join(mine, 'local.txt'), 'utf8'), /^done locally\r?\n$/)
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('merges the remote when asked instead of rebasing', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-codecommit-merge-'))
+  try {
+    const { mine } = await makeDivergedPair(base)
+    const result = await gitUpdate(mine, 'merge')
+    assert.equal(result.strategy, 'merge')
+    const log = git(mine, 'log', '--oneline', '--merges')
+    assert.match(log, /Merge/)
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('flags a rebase that hits a conflict', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-codecommit-conflict-'))
+  try {
+    const { mine, theirs } = await makeDivergedPair(base)
+    // Both sides rewrite the same line of app.txt, so the rebase must stop.
+    await writeFile(join(mine, 'app.txt'), 'line one\nmine\n', 'utf8')
+    git(mine, 'commit', '-am', 'local edit')
+    await writeFile(join(theirs, 'app.txt'), 'line one\ntheirs\n', 'utf8')
+    git(theirs, 'commit', '-am', 'remote edit')
+    git(theirs, 'push', 'origin', 'main')
+    git(mine, 'fetch', 'origin')
+
+    await assert.rejects(
+      () => gitUpdate(mine, 'rebase'),
+      error => {
+        assert.equal(error.code, 'UPDATE_CONFLICT')
+        assert.match(error.message, /冲突/)
+        return true
+      },
+    )
+  } finally {
+    await rm(base, { recursive: true, force: true })
   }
 })

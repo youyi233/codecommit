@@ -36,10 +36,18 @@ async function readJson(request) {
 
 function failure(error) {
   const status = Number.isInteger(error?.status) ? error.status : 500
+  const detail = error?.detail
+  // A few failures carry structured numbers (ahead/behind, upstream, the git
+  // sentence) so the panel can offer 变基 / 合并 without parsing English text.
+  const meta = detail && typeof detail === 'object' && !Array.isArray(detail)
+    && JSON.stringify(detail).length <= 2_000
+    ? detail
+    : undefined
   return json({
     error: error?.message || '操作失败。',
     code: error?.code || 'INTERNAL_ERROR',
-    detail: typeof error?.detail === 'string' ? error.detail.slice(0, 8_000) : undefined,
+    detail: typeof detail === 'string' ? detail.slice(0, 8_000) : undefined,
+    meta,
   }, status)
 }
 
@@ -51,7 +59,7 @@ function installTools(ctx, service) {
   const properties = {
     action: {
       type: 'string',
-      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve', 'search', 'readfile', 'definition', 'ignore', 'restore', 'update', 'branches', 'checkout', 'history', 'commitdetail', 'compare', 'cherrypick', 'maven', 'mavenstatus', 'mavenbatch', 'batchstatus', 'detectmaven', 'package'],
+      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve', 'search', 'readfile', 'definition', 'ignore', 'restore', 'update', 'rebase', 'branches', 'checkout', 'history', 'commitdetail', 'compare', 'cherrypick', 'maven', 'mavenstatus', 'mavenbatch', 'batchstatus', 'detectmaven', 'package'],
       description: 'scan: 扫描工作区；status: 仓库状态；diff: 文件差异；commit: 提交；push: 推送；conflicts: 冲突列表；conflict: 读取冲突详情；resolve: 应用解决结果；search: 搜索文件名或内容；readfile: 读取文件预览；definition: 查找代码标识符的定义；ignore: 写入忽略规则；restore: 撤销改动并把文件恢复到上次提交；update: 更新仓库；branches: 分支列表；checkout: 切换分支；history: 提交记录；commitdetail: 提交详情；compare: 对比分支；cherrypick: 优选提交；maven: 启动 Maven install；mavenstatus: 查询 Maven 任务；mavenbatch: 依次构建多个仓库并打包 .rar 更新包；batchstatus: 查询批量构建进度；detectmaven: 自动识别 Maven 配置；package: 把多个仓库的 target 产物打成 .rar 更新包。',
     },
     workspaceDir: { type: 'string', description: '工作区绝对目录，省略时使用当前会话工作目录。' },
@@ -77,6 +85,8 @@ function installTools(ctx, service) {
     word: { type: 'string', description: '要跳转定义的标识符。' },
     branch: { type: 'string', description: '要切换到的 Git 分支。' },
     job: { type: 'string', description: 'Maven 任务 ID。' },
+    strategy: { type: 'string', enum: ['ff', 'rebase', 'merge'], description: '更新策略：ff 只允许快进；rebase 把本地提交变基到远端；merge 生成合并提交。' },
+    rebaseAction: { type: 'string', enum: ['continue', 'abort', 'skip'], description: '变基冲突后的处理：continue 继续、abort 中止并回到原状态、skip 跳过当前提交。' },
     hash: { type: 'string', description: '提交哈希或 SVN 版本号。' },
     commits: { type: 'array', items: { type: 'string' }, description: '要优选（cherry-pick）的提交哈希。' },
     repoDirs: { type: 'array', items: { type: 'string' }, description: '多个仓库目录，package 时一起收集 target 产物。' },
@@ -160,7 +170,9 @@ function installTools(ctx, service) {
             paths: args.paths,
           })
         case 'update':
-          return service.update({ repo: args.repoDir })
+          return service.update({ repo: args.repoDir, strategy: args.strategy })
+        case 'rebase':
+          return service.rebaseAction({ repo: args.repoDir, action: args.rebaseAction })
         case 'branches':
           return service.branches({ repo: args.repoDir })
         case 'checkout':
@@ -313,7 +325,12 @@ export function apply(ctx, config = {}) {
 
   route('/update', 'POST', async request => {
     const body = await readJson(request)
-    return json(await service.update({ repo: body.repo }))
+    return json(await service.update({ repo: body.repo, strategy: body.strategy }))
+  })
+
+  route('/rebase', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.rebaseAction({ repo: body.repo, action: body.action }))
   })
 
   route('/branches', 'POST', async request => {

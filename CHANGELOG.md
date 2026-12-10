@@ -4,6 +4,37 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.18.1] - 2026-12-10
+
+### Added
+
+- **分叉更新有解法了。** `git pull --ff-only` 因本地/远端都提交过而失败时，
+  弹出对话框显示「N 个本地提交未推送 / M 个远端提交未拉取」，并让用户选
+  **变基到远端**（`pull --rebase`）或 **合并远端**（`pull --no-ff`）。
+- **继续 / 中止变基。** 变基停在冲突时，仓库状态带 `rebaseInProgress`，
+  冲突页顶部横幅提供「继续变基」「中止变基」；接口 `POST /rebase`
+  （`action: continue|abort|skip`），工具动作 `rebase`。
+- 推送被拒（`[rejected]` / non-fast-forward）时提示「远端还有 N 个提交没有
+  拉取」，并询问是否先更新，而不是抛整段英文。
+
+### Changed
+
+- 更新失败不再把 git 的 `hint:` 提示墙原样塞进 toast：去掉重复前缀、
+  去掉「Disable this message」行，再用中文说明原因（分叉 / 工作区不干净 /
+  变基冲突）。
+
+### Fixed
+
+- 变基未完成时提交会被 Git 拒绝且提示难懂。现在单个提交与批量提交都会提前
+  拦住，提示先继续或中止变基。
+
+### Tests
+
+- 56 → **62 个用例**：真实 bare 远端上构造分叉，断言 `UPDATE_DIVERGED` 的
+  ahead/behind/upstream；`rebase` 策略成功、`merge` 策略生成合并提交；
+  变基冲突未解决时 `continue` 返回 `REBASE_UNRESOLVED`；解决后可继续、
+  `abort` 回到变基前的提交。
+
 ## [1.18.0] - 2026-12-10
 
 ### Added
