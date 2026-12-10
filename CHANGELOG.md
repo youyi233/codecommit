@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.2] - 2026-12-10
+
+### Fixed
+
+- **疑似已优选仍然漏报**：1.8.1 的兜底要求「改动文件集合完全相同」，但优选
+  时经常顺手多带一个文件。实测 `df9c915e`：两边共同改动的 2 个文件补丁逐字
+  相同，只是落库那条多改了 `SHPointPoolService.java`，于是被判成没优选。
+
+  现在改为比对**实际增删行的相似度**：对同作者、同标题的候选，取双方共同
+  改动的文件，用 `--unified=0` 取出各自的增删行做多重集 Dice 系数比对
+  （文件集合完全相同时阈值 0.8，不同时 0.92）。多带文件、冲突解决时的少量
+  人工调整都能命中，而「标题相同但内容不同」的提交相似度接近 0，仍然不会
+  误判。比对前先用增删总量做预筛，避免无谓的 `git diff`。
+
+  在 337 个提交、276 个已优选的实测仓库上，疑似已优选从 11 条增加到 21 条，
+  抽查 6 条全部确认为真实优选（包含 1 条优选时部分内容目标分支已存在、实际
+  只落库 69/270 行的情况）。
+
 ## [1.8.1] - 2026-12-10
 
 ### Fixed
