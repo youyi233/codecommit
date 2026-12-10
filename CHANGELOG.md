@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-10
+
+### Added
+
+- **分支代码优选**支持右键标记 **无需优选**：在任意提交上点右键，弹出小菜单，
+  可以把这条提交标记成不需要优选，再点一次取消。
+  - 标记后整条变淡并加删除线、带 **无需优选** 徽章，默认不勾选、不参与
+    **全选未优选**，但仍然可以手动勾选。
+  - 标记持久化在 `~/.dsh-codecommit/skips.json`，按仓库路径分组，重启 DSH
+    后仍然有效。
+  - 右键菜单跟随鼠标位置，越界会自动收进窗口；Esc、点击空白、窗口缩放都会关闭。
+- 新增 `POST /skip-commit` 接口（`repo`、`hash`、可选 `skipped`），对比接口的
+  每个提交新增 `skipped: boolean` 字段。
+
 ## [1.7.0] - 2026-12-10
 
 ### Added

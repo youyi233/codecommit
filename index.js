@@ -321,6 +321,15 @@ export function apply(ctx, config = {}) {
     return json(await service.compareBranch({ repo: body.repo, branch: body.branch }))
   })
 
+  route('/skip-commit', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.toggleSkip({
+      repo: body.repo,
+      hash: body.hash,
+      skipped: typeof body.skipped === 'boolean' ? body.skipped : undefined,
+    }))
+  })
+
   route('/cherry-pick', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.cherryPick({ repo: body.repo, commits: body.commits }))

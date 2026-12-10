@@ -1782,6 +1782,22 @@ window.__ModuleLoader__.load({
       const [comparing, setComparing] = useState(false)
       const [picking, setPicking] = useState(false)
       const [error, setError] = useState('')
+      const [menu, setMenu] = useState(null)
+      const [marking, setMarking] = useState('')
+
+      useEffect(() => {
+        if (!menu) return undefined
+        const close = () => setMenu(null)
+        const onKey = event => { if (event.key === 'Escape') setMenu(null) }
+        window.addEventListener('click', close)
+        window.addEventListener('keydown', onKey)
+        window.addEventListener('resize', close)
+        return () => {
+          window.removeEventListener('click', close)
+          window.removeEventListener('keydown', onKey)
+          window.removeEventListener('resize', close)
+        }
+      }, [menu])
 
       useEffect(() => {
         let active = true
@@ -1809,7 +1825,9 @@ window.__ModuleLoader__.load({
           .then(result => {
             if (!active) return
             setCompare(result)
-            setSelected(new Set((result.commits || []).filter(commit => !commit.picked).map(commit => commit.hash)))
+            setSelected(new Set((result.commits || [])
+              .filter(commit => !commit.picked && !commit.skipped)
+              .map(commit => commit.hash)))
           })
           .catch(compareError => { if (active) setError(compareError.message) })
           .finally(() => { if (active) setComparing(false) })
@@ -1840,7 +1858,60 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function toggleSkip(commit) {
+        setMenu(null)
+        if (!commit || marking) return
+        setMarking(commit.hash)
+        try {
+          const result = await api('/skip-commit', {
+            repo,
+            hash: commit.hash,
+            skipped: !commit.skipped,
+          })
+          setCompare(current => (current ? {
+            ...current,
+            commits: (current.commits || []).map(item => (
+              item.hash === commit.hash ? { ...item, skipped: result.skipped } : item
+            )),
+          } : current))
+          if (result.skipped) {
+            setSelected(current => {
+              const next = new Set(current)
+              next.delete(commit.hash)
+              return next
+            })
+          }
+        } catch (skipError) {
+          setError(skipError.message)
+        } finally {
+          setMarking('')
+        }
+      }
+
+      const commits = compare?.commits || []
+      const pickedCount = commits.filter(commit => commit.picked).length
+      const skippedCount = commits.filter(commit => commit.skipped).length
+      const menuCommit = menu ? commits.find(commit => commit.hash === menu.hash) : null
+
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '分支代码优选' },
+        menu ? h('div', {
+          className: 'cc-context-menu',
+          role: 'menu',
+          style: {
+            left: Math.max(8, Math.min(menu.x, window.innerWidth - 214)),
+            top: Math.max(8, Math.min(menu.y, window.innerHeight - 92)),
+          },
+          onClick: event => event.stopPropagation(),
+          onContextMenu: event => { event.preventDefault(); event.stopPropagation() },
+        },
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          disabled: Boolean(marking) || !menuCommit,
+          onClick: () => toggleSkip(menuCommit),
+        }, menuCommit?.skipped ? '取消「无需优选」' : '标记「无需优选」'),
+        h('span', { className: 'cc-context-hint' }, '标记后变灰、不参与全选，仍可手动勾选。')) : null,
         h('div', { className: 'cc-overlay-card cc-compare-card' },
           h('div', { className: 'cc-overlay-head' },
             h('div', null,
@@ -1880,18 +1951,28 @@ window.__ModuleLoader__.load({
                             type: 'button',
                             className: 'cc-link-button',
                             onClick: () => setSelected(current => {
-                              const pickable = compare.commits.filter(commit => !commit.picked)
+                              const pickable = compare.commits.filter(commit => !commit.picked && !commit.skipped)
                               if (pickable.length === 0) return current
                               const allPicked = pickable.every(commit => current.has(commit.hash))
                               return allPicked ? new Set() : new Set(pickable.map(commit => commit.hash))
                             }),
-                          }, compare.commits.some(commit => commit.picked) ? '全选未优选' : '全选')),
+                          }, pickedCount + skippedCount > 0 ? '全选未优选' : '全选')),
                         compare.commits.map(commit => h('label', {
                           key: commit.hash,
                           className: 'cc-compare-commit'
                             + (selected.has(commit.hash) ? ' is-selected' : '')
-                            + (commit.picked ? ' is-picked' : ''),
-                          title: commit.picked ? '这个提交的内容已经在当前分支里了（按 patch 比对），仍可手动勾选。' : null,
+                            + (commit.picked ? ' is-picked' : '')
+                            + (commit.skipped ? ' is-skipped' : ''),
+                          title: commit.skipped
+                            ? '已标记「无需优选」，默认不勾选。右键可取消标记。'
+                            : commit.picked
+                              ? '这个提交的内容已经在当前分支里了（按 patch 比对），仍可手动勾选。'
+                              : '右键可标记「无需优选」。',
+                          onContextMenu: event => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            setMenu({ hash: commit.hash, x: event.clientX, y: event.clientY })
+                          },
                         },
                         h('input', {
                           type: 'checkbox',
@@ -1907,14 +1988,19 @@ window.__ModuleLoader__.load({
                           h('strong', null, commit.subject),
                           h('small', null,
                             `${commit.shortHash} · ${commit.author} · ${String(commit.date || '').slice(0, 10)}`,
-                            commit.picked ? h('em', { className: 'cc-picked-tag' }, '已优选') : null)))))) : null,
+                            commit.picked ? h('em', { className: 'cc-picked-tag' }, '已优选') : null,
+                            commit.skipped ? h('em', { className: 'cc-picked-tag cc-skip-tag' }, '无需优选') : null)))))) : null,
                   error ? h('div', { className: 'cc-banner cc-banner-error' },
                     h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null)),
           h('div', { className: 'cc-compare-footer' },
             h('span', { className: 'cc-muted' }, comparing
               ? '正在对比…'
-              : compare?.commits?.some(commit => commit.picked)
-                ? `${compare.commits.filter(commit => commit.picked).length} 个提交已在当前分支存在（灰色，仍可勾选）。`
+              : pickedCount + skippedCount > 0
+                ? `${
+                  [pickedCount ? `${pickedCount} 个已优选` : '', skippedCount ? `${skippedCount} 个无需优选` : '']
+                    .filter(Boolean)
+                    .join(' · ')
+                }（灰色，仍可勾选）`
                 : '优选会直接在当前分支上创建 cherry-pick 提交。'),
             h('div', { className: 'cc-inline-actions' },
               h(Button, { onClick: onClose }, '关闭'),
@@ -3164,6 +3250,15 @@ window.__ModuleLoader__.load({
       .cc-compare-commit.is-picked.is-selected { opacity: .78; }
       .cc-compare-commit.is-picked strong { color: var(--cc-muted); font-weight: 500; }
       .cc-picked-tag { margin-left: 6px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--cc-line); color: var(--cc-muted); font-style: normal; font-size: 9.5px; }
+      .cc-compare-commit.is-skipped { opacity: .45; }
+      .cc-compare-commit.is-skipped.is-selected { opacity: .8; }
+      .cc-compare-commit.is-skipped strong { color: var(--cc-muted); font-weight: 500; text-decoration: line-through; }
+      .cc-skip-tag { border-style: dashed; }
+      .cc-context-menu { position: fixed; z-index: 200; min-width: 198px; padding: 5px; background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 9px; box-shadow: 0 12px 32px rgba(15,23,42,.18); display: flex; flex-direction: column; gap: 2px; }
+      .cc-context-item { display: block; width: 100%; padding: 6px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--cc-ink); font-family: inherit; font-size: 11.5px; text-align: left; cursor: pointer; }
+      .cc-context-item:hover:not(:disabled) { background: var(--cc-sunken); }
+      .cc-context-item:disabled { opacity: .5; cursor: default; }
+      .cc-context-hint { padding: 2px 9px 5px; color: var(--cc-muted); font-size: 10px; line-height: 1.45; }
       .cc-compare-commit input { margin-top: 2px; accent-color: var(--cc-accent); }
       .cc-compare-commit-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
       .cc-compare-commit-main strong { font-size: 11.5px; font-weight: 550; }
