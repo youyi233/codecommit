@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0] - 2026-12-10
+
+### Added
+
+- **提交行右侧的小眼睛**：鼠标悬停浮出这个提交改动的文件清单，带状态
+  （A 新增 / M 修改 / D 删除）、每文件增删行数和总计。超过 20 个文件只列前 20 个。
+  位置贴着眼睛按钮，下方空间不够时自动翻到上方。结果按提交缓存在前端，
+  第二次悬停不再请求；列表滚动或切换分支时自动关闭。
+- 新增 `POST /commit-files` 接口（`gitCommitFiles`）：只用
+  `git show --name-status --numstat` 取文件清单，不生成 patch 文本，
+  比 `/commit-detail` 轻得多。
+
+### Changed
+
+- **打开优选面板时不再预选提交。** 以前会自动勾选全部「未优选」提交，导致筛完只剩
+  2 条、只勾了 1 条，底部按钮还写着「优选 27 个提交」。现在初始为空，
+  按钮上的数字就是你勾的数量；要一次选全，点 **全选未优选**。
+
 ## [1.10.2] - 2026-12-10
 
 ### Fixed

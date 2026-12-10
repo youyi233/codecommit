@@ -27,6 +27,7 @@ window.__ModuleLoader__.load({
       svn: 'M4 5h16v14H4zM8 9v6M8 12h4M12 9v6',
       clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
       eyeOff: 'M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.1A10.9 10.9 0 0 1 12 5c6.5 0 10 7 10 7a17.8 17.8 0 0 1-3.1 4.1M6.1 6.1A17.6 17.6 0 0 0 2 12s3.5 7 10 7a10.8 10.8 0 0 0 5-1.2',
+      eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
       download: 'M12 4v11M7.5 11.5 12 16l4.5-4.5M5 20h14',
       package: 'M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zM12 12l8-4.5M12 12v9M12 12 4 7.5',
       settings: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z',
@@ -1789,6 +1790,9 @@ window.__ModuleLoader__.load({
       const [nameQuery, setNameQuery] = useState('')
       const [sinceDate, setSinceDate] = useState('')
       const [untilDate, setUntilDate] = useState('')
+      // Hover preview of the touched files, keyed by commit hash in `fileCache`.
+      const [fileTip, setFileTip] = useState(null)
+      const fileCache = useRef(new Map())
 
       // A new comparison makes the previous filters meaningless.
       useEffect(() => {
@@ -1797,6 +1801,7 @@ window.__ModuleLoader__.load({
         setNameQuery('')
         setSinceDate('')
         setUntilDate('')
+        setFileTip(null)
       }, [repo, target])
 
       useEffect(() => {
@@ -1839,9 +1844,9 @@ window.__ModuleLoader__.load({
           .then(result => {
             if (!active) return
             setCompare(result)
-            setSelected(new Set((result.commits || [])
-              .filter(commit => !commit.picked && !commit.likelyPicked && !commit.skipped && !commit.isMerge)
-              .map(commit => commit.hash)))
+            // Nothing is preselected: the footer count then always matches what
+            // the user actually ticked. `全选未优选` is one click away.
+            setSelected(new Set())
           })
           .catch(compareError => { if (active) setError(compareError.message) })
           .finally(() => { if (active) setComparing(false) })
@@ -1900,6 +1905,50 @@ window.__ModuleLoader__.load({
         } finally {
           setMarking('')
         }
+      }
+
+      /**
+       * Preview the files a commit touches. Positioned next to the eye button,
+       * flipping above it when there is no room below. Results are cached per
+       * commit so moving the mouse along the list never re-runs git.
+       */
+      async function showFileTip(commit, event) {
+        const rect = event.currentTarget.getBoundingClientRect()
+        const placeAbove = window.innerHeight - rect.bottom < 220
+        const style = {
+          left: Math.max(8, Math.min(rect.right - 300, window.innerWidth - 316)),
+          maxHeight: Math.max(140, placeAbove ? rect.top - 16 : window.innerHeight - rect.bottom - 16),
+          ...(placeAbove
+            ? { bottom: window.innerHeight - rect.top + 6 }
+            : { top: rect.bottom + 6 }),
+        }
+        const cached = fileCache.current.get(commit.hash)
+        if (cached) {
+          setFileTip({ hash: commit.hash, style, ...cached })
+          return
+        }
+        setFileTip({ hash: commit.hash, style, loading: true })
+        try {
+          const result = await api('/commit-files', { repo, hash: commit.hash })
+          const payload = {
+            files: result.files || [],
+            total: result.total ?? (result.files || []).length,
+            added: result.added ?? 0,
+            removed: result.removed ?? 0,
+          }
+          fileCache.current.set(commit.hash, payload)
+          setFileTip(current => (current && current.hash === commit.hash
+            ? { hash: commit.hash, style, ...payload }
+            : current))
+        } catch (tipError) {
+          setFileTip(current => (current && current.hash === commit.hash
+            ? { hash: commit.hash, style, error: tipError.message }
+            : current))
+        }
+      }
+
+      function hideFileTip(hash) {
+        setFileTip(current => (current && current.hash === hash ? null : current))
       }
 
       const commits = compare?.commits || []
@@ -1996,6 +2045,30 @@ window.__ModuleLoader__.load({
           onClick: () => toggleSkip(menuCommit),
         }, menuCommit?.skipped ? '取消「无需优选」' : '标记「无需优选」'),
         h('span', { className: 'cc-context-hint' }, '标记后变灰、不参与全选，仍可手动勾选。')) : null,
+        fileTip ? h('div', { className: 'cc-file-tip', role: 'tooltip', style: fileTip.style },
+          fileTip.loading
+            ? h('div', { className: 'cc-file-tip-empty' }, '正在读取改动文件…')
+            : fileTip.error
+              ? h('div', { className: 'cc-file-tip-empty' }, fileTip.error)
+              : h(React.Fragment, null,
+                h('div', { className: 'cc-file-tip-head' },
+                  h('b', null, `${fileTip.total} 个文件`),
+                  h('span', null, `+${fileTip.added} / -${fileTip.removed}`)),
+                fileTip.total === 0
+                  ? h('div', { className: 'cc-file-tip-empty' }, '这个提交没有文件改动。')
+                  : fileTip.files.slice(0, 20).map(file => h('div', {
+                    className: 'cc-file-tip-row',
+                    key: file.path,
+                  },
+                  h('span', {
+                    className: 'cc-file-tip-status'
+                      + (file.status === 'A' ? ' is-add' : file.status === 'D' ? ' is-del' : ' is-mod'),
+                  }, file.status === 'A' ? 'A' : file.status === 'D' ? 'D' : 'M'),
+                  h('span', { className: 'cc-file-tip-path', title: file.path }, file.path),
+                  h('span', { className: 'cc-file-tip-count' }, `+${file.added} -${file.removed}`))),
+                fileTip.total > 20
+                  ? h('div', { className: 'cc-file-tip-empty' }, `……还有 ${fileTip.total - 20} 个文件`)
+                  : null)) : null,
         h('div', { className: 'cc-overlay-card cc-compare-card' },
           h('div', { className: 'cc-overlay-head' },
             h('div', null,
@@ -2096,7 +2169,11 @@ window.__ModuleLoader__.load({
                             onClick: resetFilters,
                           }, `清空筛选（显示 ${filteredCommits.length} / ${compare.commits.length}）`)
                           : null,
-                        h('div', { className: 'cc-compare-commits' },
+                        h('div', {
+                          className: 'cc-compare-commits',
+                          // A fixed tooltip would drift away from its row.
+                          onScroll: () => setFileTip(null),
+                        },
                           h('div', { className: 'cc-compare-commits-head' },
                             h('strong', null, filtersActive
                               ? `筛选结果 ${filteredCommits.length} / ${compare.commits.length}`
@@ -2163,7 +2240,21 @@ window.__ModuleLoader__.load({
                             !commit.picked && commit.likelyPicked
                               ? h('em', { className: 'cc-picked-tag cc-likely-tag' }, '疑似已优选') : null,
                             commit.skipped ? h('em', { className: 'cc-picked-tag cc-skip-tag' }, '无需优选') : null,
-                            commit.isMerge ? h('em', { className: 'cc-picked-tag cc-merge-tag' }, 'Merge remote-tracking') : null))))))) : null,
+                            commit.isMerge ? h('em', { className: 'cc-picked-tag cc-merge-tag' }, 'Merge remote-tracking') : null)),
+                        h('button', {
+                          type: 'button',
+                          className: 'cc-file-eye',
+                          tabIndex: -1,
+                          'aria-label': '查看这个提交修改的文件',
+                          onClick: event => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                          },
+                          // The row is a <label>; without stopping the click the
+                          // checkbox would toggle when the eye is pressed.
+                          onMouseEnter: event => showFileTip(commit, event),
+                          onMouseLeave: () => hideFileTip(commit.hash),
+                        }, h(Icon, { name: 'eye', size: 13 }))))))) : null,
                   error ? h('div', { className: 'cc-banner cc-banner-error' },
                     h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null)),
           h('div', { className: 'cc-compare-footer' },
@@ -3472,6 +3563,20 @@ window.__ModuleLoader__.load({
       .cc-compare-commit-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
       .cc-compare-commit-main strong { font-size: 11.5px; font-weight: 550; }
       .cc-compare-commit-main small { color: var(--cc-muted); font-size: 10px; }
+      .cc-file-eye { margin-left: auto; flex: none; align-self: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--cc-muted); opacity: .45; display: inline-flex; align-items: center; justify-content: center; cursor: help; transition: opacity .12s ease, background .12s ease; }
+      .cc-compare-commit:hover .cc-file-eye, .cc-file-eye:focus-visible { opacity: 1; }
+      .cc-file-eye:hover { background: color-mix(in srgb, var(--cc-ink) 8%, transparent); color: var(--cc-ink); }
+      .cc-file-tip { position: fixed; z-index: 210; width: 300px; padding: 7px 9px; overflow: auto; background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 9px; box-shadow: 0 12px 32px rgba(15,23,42,.18); pointer-events: none; }
+      .cc-file-tip-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-bottom: 5px; margin-bottom: 4px; border-bottom: 1px solid var(--cc-line); color: var(--cc-muted); font-size: 10px; }
+      .cc-file-tip-head b { color: var(--cc-ink); font-size: 10.5px; font-weight: 600; }
+      .cc-file-tip-row { display: flex; align-items: baseline; gap: 6px; padding: 1.5px 0; font-size: 10.5px; line-height: 1.5; }
+      .cc-file-tip-status { flex: none; width: 9px; text-align: center; font-weight: 700; }
+      .cc-file-tip-status.is-add { color: #22a06b; }
+      .cc-file-tip-status.is-del { color: #d14343; }
+      .cc-file-tip-status.is-mod { color: var(--cc-accent); }
+      .cc-file-tip-path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-ink); }
+      .cc-file-tip-count { flex: none; color: var(--cc-muted); font-variant-numeric: tabular-nums; }
+      .cc-file-tip-empty { color: var(--cc-muted); font-size: 10.5px; padding: 2px 0; }
       .cc-compare-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 14px; flex: none; }
       .cc-history { display: grid; grid-template-columns: 330px minmax(0, 1fr); min-height: 540px; border-top: 1px solid var(--cc-line); }
       .cc-history-list { border-right: 1px solid var(--cc-line); min-width: 0; display: flex; flex-direction: column; max-height: 70vh; }

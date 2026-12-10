@@ -8,6 +8,7 @@ import {
   gitBranchCompare,
   gitCherryPick,
   gitCommitDetail,
+  gitCommitFiles,
   gitHistory,
 } from '../lib/history.js'
 import { detectMavenSettings } from '../lib/detect.js'
@@ -41,6 +42,13 @@ test('reads history, commit detail, branch comparison, and cherry-picks a commit
     const detail = await gitCommitDetail(root, history.commits[0].hash)
     assert.equal(detail.files[0].path, 'a.txt')
     assert.match(detail.diff, /\+one/)
+
+    const compact = await gitCommitFiles(root, history.commits[0].hash)
+    assert.equal(compact.total, 1)
+    assert.equal(compact.files[0].path, 'a.txt')
+    assert.equal(compact.files[0].status, 'A')
+    assert.equal(compact.added, 1)
+    assert.equal(compact.removed, 0)
 
     const compare = await gitBranchCompare(root, 'feature')
     assert.equal(compare.current, 'main')

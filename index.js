@@ -316,6 +316,11 @@ export function apply(ctx, config = {}) {
     }))
   })
 
+  route('/commit-files', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.commitFiles({ repo: body.repo, hash: body.hash }))
+  })
+
   route('/branch/compare', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.compareBranch({ repo: body.repo, branch: body.branch }))
