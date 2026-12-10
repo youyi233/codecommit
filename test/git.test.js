@@ -8,6 +8,7 @@ import {
   gitCommit,
   gitDiff,
   gitPush,
+  gitRestore,
   gitStage,
   gitStatus,
 } from '../lib/git.js'
@@ -131,6 +132,76 @@ test('commits a large selection through the pathspec file', async () => {
     await gitCommit(root, paths, 'add bulk files')
     const status = await gitStatus(root)
     assert.equal(status.files.some(file => file.path.startsWith('bulk/')), false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('undoes a stopped-tracking deletion and unstages a staged addition', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-restore-'))
+  try {
+    await makeRepo(root)
+    // The rule is what "忽略 + 停止跟踪" writes, and it is exactly why the file
+    // no longer shows up as untracked after its index entry is dropped.
+    await writeFile(join(root, '.gitignore'), '/app.txt\n', 'utf8')
+    git(root, 'add', '--', '.gitignore')
+    git(root, 'commit', '-m', 'ignore app')
+    git(root, 'update-index', '--force-remove', '--', 'app.txt')
+    await writeFile(join(root, 'fresh.txt'), 'new\n', 'utf8')
+    git(root, 'add', '--', 'fresh.txt')
+
+    const before = await gitStatus(root)
+    assert.equal(before.files.find(file => file.path === 'app.txt').index, 'D')
+    assert.equal(before.files.find(file => file.path === 'fresh.txt').index, 'A')
+
+    const result = await gitRestore(root, ['app.txt', 'fresh.txt'])
+    assert.deepEqual(result.restored, ['app.txt'])
+    assert.deepEqual(result.unstaged, ['fresh.txt'])
+
+    const after = await gitStatus(root)
+    assert.equal(after.files.some(file => file.path === 'app.txt'), false)
+    assert.equal(after.files.find(file => file.path === 'fresh.txt').untracked, true)
+    assert.match(await readFile(join(root, 'app.txt'), 'utf8'), /^line one\r?\nline two\r?\n$/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('throws away local edits and brings a deleted file back', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-discard-'))
+  try {
+    await makeRepo(root)
+    await writeFile(join(root, 'app.txt'), 'rewritten\n', 'utf8')
+    await rm(join(root, 'gone.txt'), { force: true })
+    await writeFile(join(root, 'gone.txt'), 'to be deleted\n', 'utf8')
+    git(root, 'add', '--', 'gone.txt')
+    git(root, 'commit', '-m', 'add gone')
+    await rm(join(root, 'gone.txt'))
+
+    const result = await gitRestore(root, ['app.txt', 'gone.txt'])
+    assert.deepEqual(result.restored.sort(), ['app.txt', 'gone.txt'])
+    const after = await gitStatus(root)
+    assert.equal(after.clean, true)
+    assert.match(await readFile(join(root, 'app.txt'), 'utf8'), /^line one\r?\nline two\r?\n$/)
+    assert.match(await readFile(join(root, 'gone.txt'), 'utf8'), /^to be deleted\r?\n$/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('unstages everything before the first commit', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-unborn-'))
+  try {
+    await mkdir(root, { recursive: true })
+    git(root, 'init', '-b', 'main')
+    await writeFile(join(root, 'first.txt'), 'hello\n', 'utf8')
+    git(root, 'add', '--', 'first.txt')
+
+    const result = await gitRestore(root, ['first.txt'])
+    assert.equal(result.headless, true)
+    const after = await gitStatus(root)
+    assert.equal(after.files.find(file => file.path === 'first.txt').untracked, true)
+    assert.equal(await readFile(join(root, 'first.txt'), 'utf8'), 'hello\n')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

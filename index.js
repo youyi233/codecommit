@@ -51,8 +51,8 @@ function installTools(ctx, service) {
   const properties = {
     action: {
       type: 'string',
-      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve', 'search', 'readfile', 'definition', 'ignore', 'update', 'branches', 'checkout', 'history', 'commitdetail', 'compare', 'cherrypick', 'maven', 'mavenstatus', 'detectmaven'],
-      description: 'scan: 扫描工作区；status: 仓库状态；diff: 文件差异；commit: 提交；push: 推送；conflicts: 冲突列表；conflict: 读取冲突详情；resolve: 应用解决结果；search: 搜索文件名或内容；readfile: 读取文件预览；definition: 查找代码标识符的定义；ignore: 写入忽略规则；update: 更新仓库；branches: 分支列表；checkout: 切换分支；history: 提交记录；commitdetail: 提交详情；compare: 对比分支；cherrypick: 优选提交；maven: 启动 Maven install；mavenstatus: 查询 Maven 任务；detectmaven: 自动识别 Maven 配置。',
+      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve', 'search', 'readfile', 'definition', 'ignore', 'restore', 'update', 'branches', 'checkout', 'history', 'commitdetail', 'compare', 'cherrypick', 'maven', 'mavenstatus', 'detectmaven'],
+      description: 'scan: 扫描工作区；status: 仓库状态；diff: 文件差异；commit: 提交；push: 推送；conflicts: 冲突列表；conflict: 读取冲突详情；resolve: 应用解决结果；search: 搜索文件名或内容；readfile: 读取文件预览；definition: 查找代码标识符的定义；ignore: 写入忽略规则；restore: 撤销改动并把文件恢复到上次提交；update: 更新仓库；branches: 分支列表；checkout: 切换分支；history: 提交记录；commitdetail: 提交详情；compare: 对比分支；cherrypick: 优选提交；maven: 启动 Maven install；mavenstatus: 查询 Maven 任务；detectmaven: 自动识别 Maven 配置。',
     },
     workspaceDir: { type: 'string', description: '工作区绝对目录，省略时使用当前会话工作目录。' },
     repoDir: { type: 'string', description: 'Git 或 SVN 工作副本绝对目录。' },
@@ -150,6 +150,11 @@ function installTools(ctx, service) {
             scope: args.scope,
             extensions: args.extensions,
             untrack: args.untrack === true,
+          })
+        case 'restore':
+          return service.restore({
+            repo: args.repoDir,
+            paths: args.paths,
           })
         case 'update':
           return service.update({ repo: args.repoDir })
@@ -406,6 +411,14 @@ export function apply(ctx, config = {}) {
       scope: body.scope,
       extensions: body.extensions,
       untrack: body.untrack === true,
+    }))
+  })
+
+  route('/restore', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.restore({
+      repo: body.repo,
+      paths: body.paths,
     }))
   })
 

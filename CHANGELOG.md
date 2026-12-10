@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.16.0] - 2026-12-10
+
+### Added
+
+- **已跟踪的文件现在真的能“忽略”了。** 忽略规则只对未被跟踪的路径生效，
+  之前勾到已跟踪文件时唯一的选项是「停止跟踪」，结果是文件变成一条
+  **D + 已暂存** 的删除记录：看着像还没处理完，再点忽略又毫无反应。
+  确认框现在给出三种处理方式：
+  - **撤销改动**（`POST /restore`）：Git 走 `git restore --source=HEAD --staged
+    --worktree`，SVN 走 `svn revert`。修改的文件丢弃改动、删除的文件放回仓库、
+    已暂存的新文件取消暂存 —— 之后它们从变更列表消失。
+  - **从仓库移除跟踪**：保持不变，但提示改成“提交这条删除记录后才从仓库移除”。
+  - **只写忽略规则**：什么都不动，并说明这些文件仍会跟着提交。
+- 选中的文件全是「已暂存 删除」时，确认框默认选中「撤销改动」，一次点击就
+  把停止跟踪留下的删除记录收回来。
+
+### Changed
+
+- 忽略确认框按文件状态决定规则：撤销改动时只给“之后仍未跟踪”的文件（未跟踪
+  的和已暂存新增的）写规则，被恢复的已跟踪文件不再写入无效规则。
+- 忽略对话框的主体区域改成可收缩的滚动区（`flex: 1 1 auto; min-height: 0`），
+  选项变多时不再把底部按钮挤出卡片。
+- 新增工具动作 `restore`，参数与其他动作一致（`repoDir` + `paths`）。
+
 ## [1.15.0] - 2026-12-10
 
 ### Changed

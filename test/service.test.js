@@ -194,3 +194,31 @@ test('service searches filenames and content, reads a preview, and ignores junk 
     await rm(workspace, { recursive: true, force: true })
   }
 })
+
+test('service can undo a stop-tracking deletion it produced earlier', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-service-restore-'))
+  try {
+    const root = join(workspace, 'app')
+    await mkdir(root, { recursive: true })
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'Code Commit Test')
+    git(root, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(root, 'page.html'), '<html></html>\n', 'utf8')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-m', 'initial')
+
+    const service = createCodeCommitService({ ctx: fakeContext(workspace, '') })
+    const ignored = await service.ignore({ repo: root, paths: ['page.html'], scope: 'file', untrack: true })
+    assert.deepEqual(ignored.untracked, ['page.html'])
+    // Exactly the state the user sees as "已暂存 删除": out of the index, still
+    // on disk, and hidden from `git status` by the rule that was just written.
+    assert.equal(ignored.status.files.find(file => file.path === 'page.html').index, 'D')
+
+    const restored = await service.restore({ repo: root, paths: ['page.html'] })
+    assert.deepEqual(restored.restored, ['page.html'])
+    assert.equal(restored.status.files.some(file => file.path === 'page.html'), false)
+    assert.match(await readFile(join(root, 'page.html'), 'utf8'), /<html>/)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})

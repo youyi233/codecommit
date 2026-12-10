@@ -1001,29 +1001,54 @@ window.__ModuleLoader__.load({
         })
       }
 
-      async function doIgnore(scope, untrack, extensions) {
+      async function doIgnore(scope, mode, extensions) {
         if (!ignoreState) return
         setIgnoreState(current => current ? { ...current, busy: true } : null)
         const byExtension = scope === 'ext'
+        const files = ignoreState.files || []
+        const trackedFiles = files.filter(file => !file.untracked)
+        // A rule can only hide a path Git does not track: once the tracked ones
+        // are restored, the staged additions and the already-untracked files are
+        // exactly the ones that still need a rule.
+        const ruleFiles = files.filter(file => file.untracked || file.index === 'A')
+        const action = byExtension ? 'keep' : mode
+        const parts = []
+        let result = null
         try {
-          const result = await api('/ignore', {
-            // Extension rules apply to the whole repo, so nothing is passed as a
-            // concrete path and no tracked file is dropped behind the user's back.
-            paths: byExtension ? [] : ignoreState.files.map(file => file.path),
-            repo: ignoreState.repo,
-            scope,
-            extensions: byExtension ? extensions : [],
-            untrack: byExtension ? false : untrack,
-          })
-          const parts = []
-          parts.push(result.added?.length
-            ? `已写入 ${result.ignoreFile}：${result.added.join('、')}`
-            : '忽略规则已经存在')
-          if (result.untracked?.length) {
-            parts.push(`已停止跟踪 ${result.untracked.length} 个文件，提交删除记录后生效`)
+          if (action === 'restore' && trackedFiles.length > 0) {
+            const restored = await api('/restore', {
+              repo: ignoreState.repo,
+              paths: trackedFiles.map(file => file.path),
+            })
+            if (restored.restored?.length) {
+              parts.push(`已恢复 ${restored.restored.length} 个文件到上次提交的样子`)
+            }
+            if (restored.unstaged?.length) {
+              parts.push(`已取消暂存 ${restored.unstaged.length} 个文件`)
+            }
           }
-          if (result.warnings?.length) {
-            showToast(`${parts.join('；')}。注意：${result.warnings[0]}`, 'error')
+          const rulePaths = byExtension
+            ? []
+            : (action === 'restore' ? ruleFiles.map(file => file.path) : files.map(file => file.path))
+          if (byExtension || rulePaths.length > 0) {
+            result = await api('/ignore', {
+              repo: ignoreState.repo,
+              paths: rulePaths,
+              scope,
+              extensions: byExtension ? extensions : [],
+              untrack: action === 'untrack',
+            })
+            parts.push(result.added?.length
+              ? `已写入 ${result.ignoreFile}：${result.added.join('、')}`
+              : '忽略规则已经存在')
+            if (result.untracked?.length) {
+              parts.push(`已停止跟踪 ${result.untracked.length} 个文件，提交这条删除记录后才从仓库移除`)
+            }
+          }
+          if (parts.length === 0) parts.push('这些文件没有需要改动的地方')
+          const warning = result?.warnings?.[0]
+          if (warning) {
+            showToast(`${parts.join('；')}。注意：${warning}`, 'error')
           } else {
             showToast(parts.join('；'), 'success')
           }
@@ -3146,11 +3171,20 @@ window.__ModuleLoader__.load({
       const dirs = state.dirs || []
       const extensions = state.extensions || []
       const [scope, setScope] = useState(state.defaultScope || 'file')
-      const [untrack, setUntrack] = useState(Boolean(state.tracked))
+      const trackedFiles = state.files.filter(file => !file.untracked)
+      const deletions = trackedFiles.filter(file => file.index === 'D')
+      // A selection made only of "已暂存 删除" rows is the leftover of an earlier
+      // stop-tracking: undo that, otherwise "ignore" has nothing left to do.
+      const [mode, setMode] = useState(
+        deletions.length > 0 && deletions.length === state.files.length ? 'restore' : 'keep',
+      )
       // Pre-tick the most common extension: that is what "ignore by suffix" is
       // usually after, and the rule list right below makes the effect obvious.
       const [chosen, setChosen] = useState(() => new Set(extensions.length > 0 ? [extensions[0].ext] : []))
       const byExtension = scope === 'ext'
+      const hasTracked = trackedFiles.length > 0 && !byExtension
+      // Only a path Git does not track can be hidden by a rule.
+      const ruleFiles = state.files.filter(file => file.untracked || file.index === 'A')
       const rules = byExtension
         ? [...chosen].map(ext => `*.${ext}`)
         : (scope === 'dir' ? dirs.map(dir => `/${dir}/`) : paths.map(path => `/${path}`))
@@ -3163,6 +3197,8 @@ window.__ModuleLoader__.load({
       const title = byExtension
         ? '按后缀忽略文件'
         : (paths.length === 1 ? '忽略这个文件？' : `忽略选中的 ${paths.length} 个文件？`)
+      const reverting = mode === 'restore' && !byExtension
+      const writingRules = byExtension || (reverting ? ruleFiles.length > 0 : rules.length > 0)
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '忽略文件' },
         h('div', { className: 'cc-overlay-card cc-ignore-card' },
           h('div', { className: 'cc-overlay-head' },
@@ -3170,7 +3206,7 @@ window.__ModuleLoader__.load({
               h('strong', null, title),
               h('p', null, byExtension
                 ? '按后缀写入规则，仓库里所有同名后缀的文件都不会再出现在变更列表里。'
-                : '写入忽略规则后，未跟踪文件会从变更列表中消失，不会出现在提交里。')),
+                : '未跟踪的文件会从列表里消失；已跟踪的文件请选择处理方式。')),
             h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭忽略对话框' },
               h(Icon, { name: 'close', size: 17 }))),
           h('div', { className: 'cc-ignore-body' },
@@ -3210,23 +3246,46 @@ window.__ModuleLoader__.load({
                 rules.length > 8 ? h('span', { className: 'cc-muted' }, `还有 ${rules.length - 8} 条…`) : null) : null),
             state.tracked && byExtension ? h('div', { className: 'cc-banner cc-banner-warn', style: { margin: 0 } },
               h(Icon, { name: 'alert', size: 15 }),
-              h('span', null, '选中的文件里有已被跟踪的。忽略规则对已跟踪文件不生效，要停止跟踪请在“只忽略这些文件”里勾选。')) : null,
-            state.tracked && !byExtension ? h('div', { className: 'cc-banner cc-banner-warn', style: { margin: 0 } },
-              h(Icon, { name: 'alert', size: 15 }),
-              h('span', null, '其中有已被跟踪的文件。只写规则不会让它们停止提交，需要同时停止跟踪；本地文件会保留，提交删除记录后生效。')) : null,
-            state.tracked && !byExtension ? h('label', { className: 'cc-ignore-untrack' },
-              h('input', { type: 'checkbox', checked: untrack, onChange: event => setUntrack(event.target.checked) }),
-              h('span', null, '同时停止跟踪这些文件（本地文件保留）')) : null),
+              h('span', null, '选中的文件里有已被跟踪的。忽略规则对已跟踪文件不生效，请切到“只忽略这些文件”再选处理方式。')) : null,
+            hasTracked ? h('div', { className: 'cc-ignore-mode' },
+              h('span', { className: 'cc-ignore-label' },
+                `${trackedFiles.length} 个文件已被仓库跟踪，忽略规则对它们不生效，选一种处理方式`),
+              h('div', { className: 'cc-ignore-options' },
+                h('label', { className: 'cc-ignore-option' + (mode === 'restore' ? ' is-checked' : '') },
+                  h('input', { type: 'radio', name: 'ignore-mode', checked: mode === 'restore', onChange: () => setMode('restore') }),
+                  h('span', null,
+                    h('strong', null, deletions.length > 0 ? '撤销改动，把删除的文件放回仓库' : '撤销改动，恢复成上次提交的样子'),
+                    h('small', null, deletions.length > 0
+                      ? `这 ${deletions.length} 个文件已经不在索引里，恢复后重新被跟踪；其他文件的修改会一并丢弃`
+                      : '本地对这个文件的修改会丢弃，之后它从变更列表里消失'))),
+                h('label', { className: 'cc-ignore-option' + (mode === 'untrack' ? ' is-checked' : '') },
+                  h('input', { type: 'radio', name: 'ignore-mode', checked: mode === 'untrack', onChange: () => setMode('untrack') }),
+                  h('span', null,
+                    h('strong', null, '从仓库移除跟踪'),
+                    h('small', null, '本地文件保留；暂存区会留下删除记录，提交后文件才真正从仓库移除'))),
+                h('label', { className: 'cc-ignore-option' + (mode === 'keep' ? ' is-checked' : '') },
+                  h('input', { type: 'radio', name: 'ignore-mode', checked: mode === 'keep', onChange: () => setMode('keep') }),
+                  h('span', null,
+                    h('strong', null, deletions.length > 0 ? '保留删除记录，照常提交' : '只写忽略规则，先不动这些文件'),
+                    h('small', null, deletions.length > 0
+                      ? '删除记录留在暂存区，这次提交就会把文件从仓库删掉'
+                      : '它们仍会出现在列表里，也会跟着提交')))),
+              deletions.length > 0 ? h('div', { className: 'cc-ignore-hint' },
+                h('span', null, `「已暂存 删除」是停止跟踪的结果：文件已从索引移除，只等这笔删除记录被提交。要退回来就选第一项。`)) : null) : null),
           h('div', { className: 'cc-ignore-footer' },
-            h('span', { className: 'cc-muted' }, '规则会写入仓库的忽略配置，不会自动提交。'),
+            h('span', { className: 'cc-muted' }, reverting
+              ? '文件会回到上次提交的内容，这个文件上的本地修改不保留。'
+              : '规则会写入仓库的忽略配置，不会自动提交。'),
             h('div', { className: 'cc-inline-actions' },
               h(Button, { onClick: onClose, disabled: state.busy }, '取消'),
               h(Button, {
                 tone: 'primary',
-                icon: 'eyeOff',
-                disabled: state.busy || rules.length === 0,
-                onClick: () => onConfirm(scope, untrack, [...chosen]),
-              }, state.busy ? '写入中…' : '写入忽略规则')))))
+                icon: reverting ? 'refresh' : 'eyeOff',
+                disabled: state.busy || (!reverting && !writingRules),
+                onClick: () => onConfirm(scope, mode, [...chosen]),
+              }, state.busy ? '处理中…' : (reverting
+                ? (writingRules ? '撤销改动并忽略' : '撤销改动')
+                : '写入忽略规则'))))))
     }
 
     function ChangesPane({
@@ -4291,8 +4350,8 @@ window.__ModuleLoader__.load({
       .cc-definition-empty { padding: 8px 12px 12px; color: var(--cc-muted); font-size: 11.5px; }
       .cc-viewer-more { padding: 7px 14px; border-top: 1px solid var(--cc-line); color: var(--cc-muted); font-size: 10.5px; flex: none; }
       .cc-ignore-card { width: min(580px, 94%); }
-      .cc-ignore-body { padding: 14px 15px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
-      .cc-ignore-paths { display: flex; flex-direction: column; gap: 3px; max-height: 126px; overflow: auto; }
+      .cc-ignore-body { padding: 14px 15px; display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; overflow: auto; }
+      .cc-ignore-paths { display: flex; flex-direction: column; gap: 3px; max-height: 140px; overflow: auto; }
       .cc-ignore-paths code { display: block; background: var(--cc-sunken); border: 1px solid var(--cc-line); border-radius: 5px; padding: 3px 6px; font: 11px/1.4 Consolas, monospace; color: var(--cc-faint); }
       .cc-ignore-options { display: flex; flex-direction: column; gap: 6px; }
       .cc-ignore-option { display: flex; align-items: flex-start; gap: 8px; padding: 8px 9px; border: 1px solid var(--cc-line); border-radius: 8px; cursor: pointer; }
@@ -4314,8 +4373,8 @@ window.__ModuleLoader__.load({
       .cc-path-toggle { border: 1px solid var(--cc-line); background: var(--cc-raised); color: var(--cc-muted); border-radius: 6px; padding: 3px 7px; font-size: 11px; cursor: pointer; flex: none; }
       .cc-path-toggle:hover { color: var(--cc-ink); }
       .cc-path-toggle.is-active { border-color: color-mix(in srgb, var(--cc-accent) 50%, var(--cc-line)); color: var(--cc-accent); background: color-mix(in srgb, var(--cc-accent) 8%, transparent); }
-      .cc-ignore-untrack { display: flex; align-items: flex-start; gap: 7px; color: var(--cc-faint); font-size: 12px; }
-      .cc-ignore-untrack input { margin-top: 2px; accent-color: var(--cc-accent); }
+      .cc-ignore-mode { display: flex; flex-direction: column; gap: 6px; padding-top: 9px; border-top: 1px dashed var(--cc-line); }
+      .cc-ignore-hint { color: var(--cc-warn); font-size: 11px; line-height: 1.5; }
       .cc-ignore-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 15px; }
       .cc-overlay-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 13px 15px; border-bottom: 1px solid var(--cc-line); flex: none; }
       .cc-overlay-head strong { font-size: 13.5px; }
