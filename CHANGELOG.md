@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.19.1] - 2026-12-10
+
+### Fixed
+
+- **冲突详情页右侧整片被裁。** 标题行的类名
+  `SZCGPurchaseContractOrderConfirmDeliveryAction.java` 中间没有空格、不能断行，
+  它把内容区撑得比面板还宽：`全部采用当前 / 全部采用传入`、两侧代码列看起来都
+  「展示不全」，实际是整页出现了看不见的横向滚动。
+- 标题区改成网格（`minmax(0,1fr) auto`）：左列可收缩、文件名任意位置断行，
+  **第二行补上完整相对路径**（等宽小字、可断行），右列「AI 帮我解决」不再被压缩。
+  只显示文件名时，几个模块里同名的 `*Action.java` 根本分不出来。
+- 「逐段选择保留哪一侧」这类提示文字在窄窗口下以省略号收尾，两个批量按钮固定
+  不被挤出右边界。
+- 冲突块头（`文件第 639-660 行` + `未选择` 标签）与两侧代码区标题
+  （`传入分支 · 82e1010696（【永川】商品合并个性化，使用期望单价）`）允许换行，
+  长分支说明不再把面板撑宽。
+
 ## [1.19.0] - 2026-12-10
 
 ### Added

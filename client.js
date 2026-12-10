@@ -4386,8 +4386,11 @@ window.__ModuleLoader__.load({
           h(Icon, { name: 'alert', size: 16 }), h('span', null, conflictState.error))
       } else {
         const head = h('div', { className: 'cc-conflict-head' },
-          h('div', null,
+          h('div', { className: 'cc-conflict-title' },
             h('h3', null, shortPath(data.path)),
+            // 只给文件名时，几个模块里同名的 *Action.java 分不出来，所以同时把
+            // 相对路径完整摊开（可折行，不裁剪）。
+            h('p', { className: 'cc-conflict-path', title: data.path }, data.path),
             h('p', null, `${blocks.length} 处冲突${data.binary ? ' · 二进制文件' : ''}${data.tooLarge ? ' · 内容较长，已截断' : ''}`)),
           h('div', { className: 'cc-conflict-head-actions' },
             h(Button, {
@@ -4403,8 +4406,8 @@ window.__ModuleLoader__.load({
               h(Button, { size: 'sm', onClick: () => onWhole('ours'), disabled: Boolean(busy) }, '整文件采用当前'),
               h(Button, { size: 'sm', onClick: () => onWhole('theirs'), disabled: Boolean(busy) }, '整文件采用传入')))
           : h('div', { className: 'cc-conflict-tools' },
-            h('span', { className: 'cc-muted' }, allChosen ? '所有冲突都已选择' : '逐段选择保留哪一侧'),
-            h('div', { className: 'cc-inline-actions' },
+            h('span', { className: 'cc-conflict-tools-hint cc-muted' }, allChosen ? '所有冲突都已选择' : '逐段选择保留哪一侧'),
+            h('div', { className: 'cc-inline-actions cc-conflict-tools-actions' },
               h(Button, { size: 'sm', onClick: () => onSetAll('ours') }, '全部采用当前'),
               h(Button, { size: 'sm', onClick: () => onSetAll('theirs') }, '全部采用传入')))
 
@@ -5063,14 +5066,20 @@ window.__ModuleLoader__.load({
       .cc-conflict-file-dir { grid-column: 2; color: var(--cc-muted); font-size: 10px; font-weight: 400; line-height: 1.4; overflow-wrap: anywhere; word-break: break-all; }
       .cc-conflict-body { min-height: 0; overflow: auto; }
       .cc-conflict-inner { padding: 16px 18px 26px; }
-      .cc-conflict-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-      .cc-conflict-head h3 { margin: 0; font-size: 15px; }
+      .cc-conflict-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; margin-bottom: 12px; }
+      .cc-conflict-title { min-width: 0; }
+      .cc-conflict-head h3 { margin: 0; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; word-break: break-word; }
       .cc-conflict-head p { margin: 3px 0 0; color: var(--cc-muted); font-size: 11.5px; }
+      .cc-conflict-head .cc-conflict-path { color: var(--cc-faint); font: 10.5px/1.5 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; overflow-wrap: anywhere; word-break: break-all; }
+      .cc-conflict-head-actions { flex: none; display: flex; align-items: flex-start; }
       .cc-conflict-tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 7px 0 12px; }
+      .cc-conflict-tools-hint { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-conflict-tools-actions { flex: none; flex-wrap: nowrap; }
       .cc-inline-actions { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
       .cc-block { border: 1px solid var(--cc-line); border-radius: 11px; background: var(--cc-raised); margin-bottom: 12px; overflow: hidden; }
       .cc-block.is-chosen { border-color: color-mix(in srgb, var(--cc-accent) 35%, var(--cc-line)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--cc-accent) 8%, transparent); }
-      .cc-block-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--cc-line); background: color-mix(in srgb, var(--cc-ink) 2.5%, var(--cc-raised)); }
+      .cc-block-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border-bottom: 1px solid var(--cc-line); background: color-mix(in srgb, var(--cc-ink) 2.5%, var(--cc-raised)); }
+      .cc-block-head .cc-muted { min-width: 0; overflow-wrap: anywhere; }
       .cc-block-index { font-weight: 700; font-size: 11.5px; }
       .cc-block-choice { margin-left: auto; font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: var(--cc-accent-soft); color: var(--cc-accent); }
       .cc-block-choice-empty { background: color-mix(in srgb, var(--cc-ink) 6%, transparent); color: var(--cc-muted); }
@@ -5082,10 +5091,10 @@ window.__ModuleLoader__.load({
       .cc-side-btn-theirs.is-active { color: var(--cc-accent); border-color: color-mix(in srgb, var(--cc-accent) 40%, transparent); background: var(--cc-accent-soft); }
       .cc-block-columns { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 1px; background: var(--cc-line); border-top: 1px solid var(--cc-line); }
       .cc-side { min-width: 0; background: var(--cc-surface); }
-      .cc-side-label { display: flex; align-items: center; gap: 6px; padding: 6px 9px; font-size: 10.5px; font-weight: 650; color: var(--cc-muted); border-bottom: 1px solid var(--cc-line); }
+      .cc-side-label { display: flex; align-items: flex-start; gap: 6px; padding: 6px 9px; font-size: 10.5px; font-weight: 650; line-height: 1.45; color: var(--cc-muted); border-bottom: 1px solid var(--cc-line); overflow-wrap: anywhere; word-break: break-word; }
       .cc-side[data-tone=ours] .cc-side-label { color: var(--cc-ok); background: var(--cc-ok-soft); }
       .cc-side[data-tone=theirs] .cc-side-label { color: var(--cc-accent); background: var(--cc-accent-soft); }
-      .cc-side-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+      .cc-side-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; margin-top: 4px; }
       .cc-side-code { margin: 0; padding: 5px 0; max-height: 260px; overflow: auto; font: 11.5px/1.6 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; background: var(--cc-surface); }
       .cc-code-line { display: flex; min-width: max-content; }
       .cc-line-no { width: 34px; flex: none; text-align: right; padding-right: 9px; color: var(--cc-muted); user-select: none; font-size: 10px; opacity: .8; }
