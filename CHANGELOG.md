@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.1] - 2026-12-10
+
+### Fixed
+
+- **已优选判定漏报**：优选时如果解决过冲突，cherry-pick 出来的提交和原提交
+  patch 不完全一致（实测：21 个改动文件完全相同，只差 3 行），`git cherry`
+  会判成 `+`，界面就显示成没优选过。
+
+  现在加了一层兜底判定：当前分支上存在**同作者、同标题、改动文件集合完全
+  相同**的提交时，标记为 **疑似已优选**（点线边框徽章、更淡的灰），同样默认
+  不勾选、不参与全选，但仍可手动勾选。文件集合比对能挡住「标题相同但内容
+  不同」的重复提交，光比标题挡不住。
+
+- 对比接口的每个提交新增 `likelyPicked: boolean`。
+
 ## [1.8.0] - 2026-12-10
 
 ### Added

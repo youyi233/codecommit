@@ -1826,7 +1826,7 @@ window.__ModuleLoader__.load({
             if (!active) return
             setCompare(result)
             setSelected(new Set((result.commits || [])
-              .filter(commit => !commit.picked && !commit.skipped)
+              .filter(commit => !commit.picked && !commit.likelyPicked && !commit.skipped)
               .map(commit => commit.hash)))
           })
           .catch(compareError => { if (active) setError(compareError.message) })
@@ -1890,6 +1890,7 @@ window.__ModuleLoader__.load({
 
       const commits = compare?.commits || []
       const pickedCount = commits.filter(commit => commit.picked).length
+      const likelyCount = commits.filter(commit => commit.likelyPicked && !commit.picked).length
       const skippedCount = commits.filter(commit => commit.skipped).length
       const menuCommit = menu ? commits.find(commit => commit.hash === menu.hash) : null
 
@@ -1951,23 +1952,27 @@ window.__ModuleLoader__.load({
                             type: 'button',
                             className: 'cc-link-button',
                             onClick: () => setSelected(current => {
-                              const pickable = compare.commits.filter(commit => !commit.picked && !commit.skipped)
+                              const pickable = compare.commits
+                                .filter(commit => !commit.picked && !commit.likelyPicked && !commit.skipped)
                               if (pickable.length === 0) return current
                               const allPicked = pickable.every(commit => current.has(commit.hash))
                               return allPicked ? new Set() : new Set(pickable.map(commit => commit.hash))
                             }),
-                          }, pickedCount + skippedCount > 0 ? '全选未优选' : '全选')),
+                          }, pickedCount + likelyCount + skippedCount > 0 ? '全选未优选' : '全选')),
                         compare.commits.map(commit => h('label', {
                           key: commit.hash,
                           className: 'cc-compare-commit'
                             + (selected.has(commit.hash) ? ' is-selected' : '')
                             + (commit.picked ? ' is-picked' : '')
+                            + (!commit.picked && commit.likelyPicked ? ' is-likely' : '')
                             + (commit.skipped ? ' is-skipped' : ''),
                           title: commit.skipped
                             ? '已标记「无需优选」，默认不勾选。右键可取消标记。'
                             : commit.picked
-                              ? '这个提交的内容已经在当前分支里了（按 patch 比对），仍可手动勾选。'
-                              : '右键可标记「无需优选」。',
+                              ? '这个提交的内容已经在当前分支里了（patch 完全一致），仍可手动勾选。'
+                              : commit.likelyPicked
+                                ? '当前分支上有同作者、同标题、改动文件完全相同的提交，应该是优选过但内容有细微差异（例如解决过冲突），仍可手动勾选。'
+                                : '右键可标记「无需优选」。',
                           onContextMenu: event => {
                             event.preventDefault()
                             event.stopPropagation()
@@ -1989,17 +1994,21 @@ window.__ModuleLoader__.load({
                           h('small', null,
                             `${commit.shortHash} · ${commit.author} · ${String(commit.date || '').slice(0, 10)}`,
                             commit.picked ? h('em', { className: 'cc-picked-tag' }, '已优选') : null,
+                            !commit.picked && commit.likelyPicked
+                              ? h('em', { className: 'cc-picked-tag cc-likely-tag' }, '疑似已优选') : null,
                             commit.skipped ? h('em', { className: 'cc-picked-tag cc-skip-tag' }, '无需优选') : null)))))) : null,
                   error ? h('div', { className: 'cc-banner cc-banner-error' },
                     h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null)),
           h('div', { className: 'cc-compare-footer' },
             h('span', { className: 'cc-muted' }, comparing
               ? '正在对比…'
-              : pickedCount + skippedCount > 0
+              : pickedCount + likelyCount + skippedCount > 0
                 ? `${
-                  [pickedCount ? `${pickedCount} 个已优选` : '', skippedCount ? `${skippedCount} 个无需优选` : '']
-                    .filter(Boolean)
-                    .join(' · ')
+                  [
+                    pickedCount ? `${pickedCount} 个已优选` : '',
+                    likelyCount ? `${likelyCount} 个疑似已优选` : '',
+                    skippedCount ? `${skippedCount} 个无需优选` : '',
+                  ].filter(Boolean).join(' · ')
                 }（灰色，仍可勾选）`
                 : '优选会直接在当前分支上创建 cherry-pick 提交。'),
             h('div', { className: 'cc-inline-actions' },
@@ -3254,6 +3263,10 @@ window.__ModuleLoader__.load({
       .cc-compare-commit.is-skipped.is-selected { opacity: .8; }
       .cc-compare-commit.is-skipped strong { color: var(--cc-muted); font-weight: 500; text-decoration: line-through; }
       .cc-skip-tag { border-style: dashed; }
+      .cc-likely-tag { border-style: dotted; }
+      .cc-compare-commit.is-likely { opacity: .62; }
+      .cc-compare-commit.is-likely.is-selected { opacity: .85; }
+      .cc-compare-commit.is-likely strong { color: var(--cc-muted); font-weight: 500; }
       .cc-context-menu { position: fixed; z-index: 200; min-width: 198px; padding: 5px; background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 9px; box-shadow: 0 12px 32px rgba(15,23,42,.18); display: flex; flex-direction: column; gap: 2px; }
       .cc-context-item { display: block; width: 100%; padding: 6px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--cc-ink); font-family: inherit; font-size: 11.5px; text-align: left; cursor: pointer; }
       .cc-context-item:hover:not(:disabled) { background: var(--cc-sunken); }
