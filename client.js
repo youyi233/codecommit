@@ -313,13 +313,13 @@ window.__ModuleLoader__.load({
         if (!repoMenu) return undefined
         const close = () => setRepoMenu(null)
         const onKey = event => { if (event.key === 'Escape') close() }
-        window.addEventListener('click', close)
-        window.addEventListener('contextmenu', close)
+        // pointerdown, not click: a right-click must be able to move the menu to
+        // another repo, so the opener has to run after this closer.
+        window.addEventListener('pointerdown', close)
         window.addEventListener('resize', close)
         window.addEventListener('keydown', onKey)
         return () => {
-          window.removeEventListener('click', close)
-          window.removeEventListener('contextmenu', close)
+          window.removeEventListener('pointerdown', close)
           window.removeEventListener('resize', close)
           window.removeEventListener('keydown', onKey)
         }
@@ -1274,6 +1274,7 @@ window.__ModuleLoader__.load({
               top: Math.max(8, Math.min(repoMenu.y, window.innerHeight - 300)),
             },
             onClick: event => event.stopPropagation(),
+            onPointerDown: event => event.stopPropagation(),
             onContextMenu: event => { event.preventDefault(); event.stopPropagation() },
           },
           h('span', { className: 'cc-context-title' }, menuRepo.name),
