@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.16.1] - 2026-12-10
+
+### Fixed
+
+- **层级 / 平铺切换没反应。** `listState` 不看 `tree` 状态，无论选中哪个视图
+  都拿 `flattenTree()` 的结果去渲染，于是切到「平铺」以后目录行原封不动，
+  只是文件名旁边多出一截重复的目录前缀——按钮文字变了，列表没变。
+  平铺分支现在直接用过滤后的文件数组生成单层行，目录行彻底消失。
+- 平铺视图的文件名被拆成两个兄弟节点：目录前缀在 `<button>` 里、文件名在
+  按钮外，点击文件名不会打开差异，路径还会错位。两者现在都在名称按钮内，
+  由 `cc-file-dir-lead` 前缀 + 文件名组成完整相对路径。
+- `cc-file-dir-lead` 继承了 `.cc-file-dir` 的 `direction: rtl`，尾部斜杠会被
+  甩到目录名左边（`main/src/` 显示成 `/main/src`），平铺视图单独覆盖为
+  `direction: ltr`。
+
 ## [1.16.0] - 2026-12-10
 
 ### Added

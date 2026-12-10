@@ -3337,6 +3337,17 @@ window.__ModuleLoader__.load({
       }, [repo.path])
       const needle = query.trim().toLowerCase()
       const listState = useMemo(() => {
+        // Flat mode really has to drop the folder rows: keeping the tree and only
+        // changing how the name renders makes the toggle look dead.
+        if (!tree) {
+          const list = needle
+            ? sorted.filter(file => String(file.path || '').toLowerCase().includes(needle))
+            : sorted
+          return {
+            rows: list.map(file => ({ kind: 'file', key: file.path, file, depth: 0 })),
+            total: list.length,
+          }
+        }
         const root = needle ? filterFileTree(treeRoot, needle) : treeRoot
         if (!root) return { rows: [], total: 0 }
         const stats = measureTree(root, selectedPaths)
@@ -3344,7 +3355,7 @@ window.__ModuleLoader__.load({
           rows: flattenTree(root, stats, needle ? new Set() : collapsed),
           total: stats.get('')?.count || 0,
         }
-      }, [treeRoot, needle, collapsed, selectedPaths])
+      }, [tree, treeRoot, sorted, needle, collapsed, selectedPaths])
       const rows = listState.rows
       const visibleRows = rows.slice(0, visible)
       const toggleDir = key => setCollapsed(current => {
@@ -3546,10 +3557,12 @@ window.__ModuleLoader__.load({
             },
             tree
               ? h('span', { className: 'cc-file-base' }, shortPath(file.path))
-              : h('span', { className: 'cc-file-dir cc-file-dir-lead' }, dirOf(file.path) ? `${dirOf(file.path)}/` : ''),
-            tree
-              ? null
-              : h('span', { className: 'cc-file-base' }, shortPath(file.path))),
+              : [
+                dirOf(file.path)
+                  ? h('span', { className: 'cc-file-dir cc-file-dir-lead', key: 'dir' }, `${dirOf(file.path)}/`)
+                  : null,
+                h('span', { className: 'cc-file-base', key: 'base' }, shortPath(file.path)),
+              ]),
             h('span', { className: 'cc-file-flags' },
               file.conflicted ? h('span', { className: 'cc-flag cc-flag-danger' }, '冲突')
                 : file.untracked ? h('span', { className: 'cc-flag cc-flag-info' }, '未跟踪')
@@ -3997,7 +4010,10 @@ window.__ModuleLoader__.load({
       .cc-file-base { font-weight: 600; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .cc-file-dir { color: var(--cc-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 44%; direction: rtl; text-align: left; }
       .cc-file-name.is-full-path { gap: 0; }
-      .cc-file-dir-lead { max-width: 64%; font-size: 11px; }
+      /* The lead prefix keeps its natural left-to-right order; the shared
+         .cc-file-dir rule flips to rtl for tail truncation, which would put the
+         trailing slash on the wrong side of the folder name. */
+      .cc-file-dir-lead { max-width: 64%; font-size: 11px; direction: ltr; text-align: left; flex: 0 1 auto; }
       .cc-file-flags { display: flex; gap: 4px; flex: none; }
       .cc-flag { font-size: 9.5px; padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, var(--cc-ink) 6%, transparent); color: var(--cc-muted); white-space: nowrap; }
       .cc-flag-ok { background: var(--cc-ok-soft); color: var(--cc-ok); }
