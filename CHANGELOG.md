@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.3] - 2026-12-10
+
+### Fixed
+
+- **分支代码优选**：提交较多时（例如目标分支独有 325 个提交）列表无法滚动，
+  下面的提交和底部操作按钮被裁掉，看不到也点不到。提交列表现在是独立的滚动
+  区域，表头 **目标分支独有提交（N）/ 全选** 用 `position: sticky` 固定在顶部；
+  弹窗高度改为跟随父级可视区域（原来的 `88vh` 在有侧栏的面板里会超出容器），
+  列表容器允许收缩（`min-height: 0`），脚部按钮不再被压缩。
+
 ## [1.6.2] - 2026-12-09
 
 ### Changed

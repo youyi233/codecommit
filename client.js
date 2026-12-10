@@ -3136,23 +3136,23 @@ window.__ModuleLoader__.load({
       .cc-branch-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .cc-branch-row em { color: var(--cc-muted); font-size: 10px; font-style: normal; }
       .cc-branch-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 14px 14px; }
-      .cc-compare-card { width: min(760px, 95%); max-height: 88vh; }
-      .cc-compare-body { padding: 13px 15px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+      .cc-compare-card { width: min(760px, 95%); max-height: 100%; }
+      .cc-compare-body { padding: 13px 15px; overflow: auto; display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; }
       .cc-compare-select-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 11.5px; color: var(--cc-faint); }
       .cc-compare-select { width: 280px; max-width: 55vw; }
       .cc-compare-select .cc-select-trigger { width: 100%; max-width: none; }
       .cc-compare-select .cc-select-pop { left: 0; right: auto; }
       .cc-compare-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 9px; background: var(--cc-sunken); border-radius: 7px; color: var(--cc-faint); font-size: 11px; }
       .cc-compare-count { margin-left: auto; color: var(--cc-accent); }
-      .cc-compare-commits { border: 1px solid var(--cc-line); border-radius: 8px; overflow: hidden; }
-      .cc-compare-commits-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; background: var(--cc-sunken); font-size: 11.5px; }
+      .cc-compare-commits { border: 1px solid var(--cc-line); border-radius: 8px; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+      .cc-compare-commits-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; background: var(--cc-sunken); font-size: 11.5px; position: sticky; top: 0; z-index: 1; flex: none; }
       .cc-compare-commit { display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; border-top: 1px solid var(--cc-line); cursor: pointer; }
       .cc-compare-commit.is-selected { background: color-mix(in srgb, var(--cc-accent) 5%, transparent); }
       .cc-compare-commit input { margin-top: 2px; accent-color: var(--cc-accent); }
       .cc-compare-commit-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
       .cc-compare-commit-main strong { font-size: 11.5px; font-weight: 550; }
       .cc-compare-commit-main small { color: var(--cc-muted); font-size: 10px; }
-      .cc-compare-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 14px; }
+      .cc-compare-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 14px; flex: none; }
       .cc-history { display: grid; grid-template-columns: 330px minmax(0, 1fr); min-height: 540px; border-top: 1px solid var(--cc-line); }
       .cc-history-list { border-right: 1px solid var(--cc-line); min-width: 0; display: flex; flex-direction: column; max-height: 70vh; }
       .cc-history-list-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 11px 7px; }

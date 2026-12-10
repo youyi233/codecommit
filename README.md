@@ -63,7 +63,7 @@ dsh plugin --profile web add github:youyi233/codecommit
 
 - **本地目录**：**插件 → 添加插件**，选择 `D:\githubPro\DSHc\codecommit`。
 - **离线包**：**插件 → 添加插件**，选择
-  `dsh-codecommit-1.6.2.tgz`。
+  `dsh-codecommit-1.6.3.tgz`。
 - 安装后确认 **代码提交** 已启用。
 
 ### 安装后检查
