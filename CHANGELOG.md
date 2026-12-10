@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.0] - 2026-12-10
+
+### Added
+
+- **待推送的提交列表。** 顶部统计说「1 个仓库待推送」、仓库行也有 `↑1`，
+  但工作区是干净的，变更页只剩一句「还没有选择文件」——看不到到底哪个提交没推。
+  现在分支比远程多出提交时，变更列表上方多一条 **待推送 N 个提交** 横条：
+  标题是 `sh-mock → origin/sh-mock`，展开后逐条列出短哈希、提交说明、作者、日期，
+  横条上直接能点 **推送**。没有 upstream 的仓库显示「还没有推送到远程」，
+  推送时一并设置上游。展开状态在干净工作区默认打开，有改动时默认收起。
+- 新增 `POST /pending` 接口（`gitPendingCommits`）：`git rev-parse @{u}` 拿上游，
+  `git log <upstream>..HEAD` 拿待推送提交，`git rev-list --count` 拿总数
+  （列表最多返回 50 条，总数照实给）。没有 upstream 时退回最近 50 个提交并置
+  `firstPush`。
+- **仓库右键菜单。** 左侧仓库列表任意仓库右键即可 **更新（拉取）**、
+  **切换分支…**、**优选…**、**推送**、**Maven install…**、**复制仓库路径**，
+  不必先切到那个仓库。推送项带待推送数量，无待推送或 SVN 仓库时置灰；
+  右键会顺带选中该仓库，`Esc` / 点击别处收起。
+
+### Changed
+
+- `doPush` 支持指定仓库路径，右键菜单推送不会误推到当前选中的仓库。
+
 ## [1.12.0] - 2026-12-10
 
 ### Fixed

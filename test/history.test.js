@@ -10,6 +10,7 @@ import {
   gitCommitDetail,
   gitCommitFiles,
   gitHistory,
+  gitPendingCommits,
 } from '../lib/history.js'
 import { detectMavenSettings } from '../lib/detect.js'
 
@@ -207,6 +208,56 @@ test('marks content applied by a differently titled commit as likely picked', as
     assert.equal(commit.likelyPicked, true)
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('lists the commits a push would send, with or without an upstream', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-pending-'))
+  const remote = await mkdtemp(join(tmpdir(), 'dsh-codecommit-pending-remote-'))
+  try {
+    git(remote, 'init', '--bare', '-b', 'main')
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'Code Commit Test')
+    git(root, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(root, 'a.txt'), 'one\n', 'utf8')
+    git(root, 'add', '--', 'a.txt')
+    git(root, 'commit', '-m', 'first')
+
+    // No upstream yet: everything is waiting for the first push.
+    const before = await gitPendingCommits(root)
+    assert.equal(before.branch, 'main')
+    assert.equal(before.upstream, '')
+    assert.equal(before.firstPush, true)
+    assert.equal(before.total, 1)
+    assert.equal(before.commits[0].subject, 'first')
+
+    git(root, 'remote', 'add', 'origin', remote)
+    git(root, 'push', '-u', 'origin', 'main')
+    const synced = await gitPendingCommits(root)
+    assert.equal(synced.firstPush, false)
+    assert.equal(synced.upstream, 'origin/main')
+    assert.equal(synced.total, 0)
+    assert.equal(synced.commits.length, 0)
+
+    await writeFile(join(root, 'a.txt'), 'one\ntwo\n', 'utf8')
+    git(root, 'add', '--', 'a.txt')
+    git(root, 'commit', '-m', 'second')
+    await writeFile(join(root, 'a.txt'), 'one\ntwo\nthree\n', 'utf8')
+    git(root, 'add', '--', 'a.txt')
+    git(root, 'commit', '-m', 'third')
+
+    const ahead = await gitPendingCommits(root)
+    assert.equal(ahead.total, 2)
+    assert.equal(ahead.commits.length, 2)
+    assert.equal(ahead.commits[0].subject, 'third')
+    assert.equal(ahead.commits[1].subject, 'second')
+
+    const limited = await gitPendingCommits(root, { limit: 1 })
+    assert.equal(limited.commits.length, 1)
+    assert.equal(limited.total, 2)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(remote, { recursive: true, force: true })
   }
 })
 

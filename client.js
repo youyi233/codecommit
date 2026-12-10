@@ -297,6 +297,7 @@ window.__ModuleLoader__.load({
       const [aiState, setAiState] = useState(null)
       const [ignoreState, setIgnoreState] = useState(null)
       const [confirmState, setConfirmState] = useState(null)
+      const [repoMenu, setRepoMenu] = useState(null)
       const [toast, showToast, hideToast] = useToast()
       const selectionRepo = useRef('')
       const abortRef = useRef(null)
@@ -307,6 +308,22 @@ window.__ModuleLoader__.load({
       const files = repo?.files || []
       const conflictFiles = files.filter(file => file.conflicted)
       const selectedCount = selectedPaths.size
+
+      useEffect(() => {
+        if (!repoMenu) return undefined
+        const close = () => setRepoMenu(null)
+        const onKey = event => { if (event.key === 'Escape') close() }
+        window.addEventListener('click', close)
+        window.addEventListener('contextmenu', close)
+        window.addEventListener('resize', close)
+        window.addEventListener('keydown', onKey)
+        return () => {
+          window.removeEventListener('click', close)
+          window.removeEventListener('contextmenu', close)
+          window.removeEventListener('resize', close)
+          window.removeEventListener('keydown', onKey)
+        }
+      }, [repoMenu])
 
       const loadWorkspaces = useCallback(async () => {
         try {
@@ -539,19 +556,21 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function doPush() {
-        if (!repo) return
-        setBusy('push')
+      async function doPush(targetPath) {
+        const repoPath = targetPath || repo?.path
+        if (!repoPath) return
+        const name = (repos.find(candidate => candidate.path === repoPath) || repo)?.name || '仓库'
+        setBusy(targetPath && targetPath !== repo?.path ? `push:${repoPath}` : 'push')
         try {
-          const result = await api('/push', { repo: repo.path })
+          const result = await api('/push', { repo: repoPath })
           if (result.unsupported) {
             showToast(result.message, 'info')
           } else {
-            showToast(`已推送到 ${result.remote}。`, 'success')
+            showToast(`${name} 已推送到 ${result.remote}。`, 'success')
           }
           await refreshAfterAction()
         } catch (pushError) {
-          showToast(pushError.message, 'error')
+          showToast(`${name} 推送失败：${pushError.message}`, 'error')
         } finally {
           setBusy('')
         }
@@ -933,6 +952,9 @@ window.__ModuleLoader__.load({
       })
 
       const canPush = repo?.kind === 'git' && ((repo?.ahead || 0) > 0 || (!repo?.upstream && repo?.hasCommits))
+      const menuRepo = repoMenu ? repos.find(item => item.path === repoMenu.path) || null : null
+      const menuPushable = Boolean(menuRepo && menuRepo.kind === 'git'
+        && ((menuRepo.ahead || 0) > 0 || (!menuRepo.upstream && menuRepo.hasCommits)))
       const scanWarnings = (scan?.warnings || []).filter(warning => !String(warning).includes('最大扫描深度'))
 
       return h('div', { className: 'cc-root' },
@@ -1022,6 +1044,12 @@ window.__ModuleLoader__.load({
                     tabIndex: 0,
                     className: 'cc-repo' + (item.path === selectedRepoPath ? ' is-active' : ''),
                     onClick: () => selectRepo(item.path),
+                    onContextMenu: event => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      selectRepo(item.path)
+                      setRepoMenu({ path: item.path, x: event.clientX, y: event.clientY })
+                    },
                     onKeyDown: event => {
                       if (event.key === 'Enter' || event.key === ' ') {
                         event.preventDefault()
@@ -1029,6 +1057,7 @@ window.__ModuleLoader__.load({
                       }
                     },
                     'aria-current': item.path === selectedRepoPath ? 'true' : undefined,
+                    title: `${item.name} · 右键可更新、切换分支、优选、推送`,
                   },
                   h('span', { className: 'cc-repo-top' },
                     h('input', {
@@ -1236,6 +1265,83 @@ window.__ModuleLoader__.load({
             onDone: refreshAfterAction,
           }) : null,
           confirmState ? h(ConfirmOverlay, { state: confirmState, onClose: () => setConfirmState(null) }) : null,
+          repoMenu && menuRepo ? h('div', {
+            className: 'cc-context-menu',
+            role: 'menu',
+            'aria-label': `${menuRepo.name} 的仓库操作`,
+            style: {
+              left: Math.max(8, Math.min(repoMenu.x, window.innerWidth - 232)),
+              top: Math.max(8, Math.min(repoMenu.y, window.innerHeight - 300)),
+            },
+            onClick: event => event.stopPropagation(),
+            onContextMenu: event => { event.preventDefault(); event.stopPropagation() },
+          },
+          h('span', { className: 'cc-context-title' }, menuRepo.name),
+          h('button', {
+            type: 'button',
+            className: 'cc-context-item',
+            role: 'menuitem',
+            disabled: !menuRepo.ok || busy === `update:${menuRepo.path}`,
+            onClick: () => { setRepoMenu(null); void doUpdate(menuRepo.path) },
+          }, busy === `update:${menuRepo.path}` ? '更新中…' : '更新（拉取）'),
+          h('button', {
+            type: 'button',
+            className: 'cc-context-item',
+            role: 'menuitem',
+            disabled: menuRepo.kind !== 'git',
+            onClick: () => { setRepoMenu(null); void openBranches(menuRepo.path) },
+          }, '切换分支…'),
+          h('button', {
+            type: 'button',
+            className: 'cc-context-item',
+            role: 'menuitem',
+            disabled: menuRepo.kind !== 'git',
+            onClick: () => { setRepoMenu(null); openCompare(menuRepo.path) },
+          }, '优选…'),
+          h('button', {
+            type: 'button',
+            className: 'cc-context-item',
+            role: 'menuitem',
+            disabled: menuRepo.kind !== 'git' || !menuPushable || Boolean(busy),
+            onClick: () => {
+              setRepoMenu(null)
+              setConfirmState({
+                title: '推送这个仓库？',
+                body: menuRepo.ahead > 0
+                  ? `将把 ${menuRepo.name} 当前分支的 ${menuRepo.ahead} 个提交推送到远程。`
+                  : `将为 ${menuRepo.name} 首次推送并设置上游。`,
+                confirmLabel: '推送',
+                onConfirm: () => { setConfirmState(null); void doPush(menuRepo.path) },
+              })
+            },
+          }, menuRepo.kind !== 'git'
+            ? '推送（SVN 提交即推送）'
+            : menuPushable
+              ? (menuRepo.ahead > 0 ? `推送（${menuRepo.ahead} 个提交）` : '推送（首次，设置上游）')
+              : '没有待推送的提交'),
+          h('span', { className: 'cc-context-sep' }),
+          h('button', {
+            type: 'button',
+            className: 'cc-context-item',
+            role: 'menuitem',
+            onClick: () => { setRepoMenu(null); openMaven(menuRepo.path) },
+          }, 'Maven install…'),
+          h('button', {
+            type: 'button',
+            className: 'cc-context-item',
+            role: 'menuitem',
+            onClick: () => {
+              setRepoMenu(null)
+              const text = menuRepo.path
+              if (navigator.clipboard?.writeText) {
+                navigator.clipboard.writeText(text)
+                  .then(() => showToast('已复制仓库路径。', 'success'))
+                  .catch(() => showToast(text, 'info'))
+              } else {
+                showToast(text, 'info')
+              }
+            },
+          }, '复制仓库路径')) : null,
           toast ? h('div', { className: 'cc-toast', 'data-tone': toast.tone, role: 'status' },
             h(Icon, { name: toast.tone === 'error' ? 'alert' : toast.tone === 'success' ? 'check' : 'clock', size: 15 }),
             h('span', null, toast.message),
@@ -2862,11 +2968,33 @@ window.__ModuleLoader__.load({
     }) {
       const [query, setQuery] = useState('')
       const [visible, setVisible] = useState(240)
+      const [pending, setPending] = useState(null)
+      const [pendingOpen, setPendingOpen] = useState(false)
       useEffect(() => setVisible(240), [filter, query])
       useEffect(() => {
         setQuery('')
         setVisible(240)
+        // A clean worktree is exactly the case where the user cannot see what a
+        // push would send, so open the list by default.
+        setPendingOpen(files.length === 0)
       }, [repo.path])
+
+      // Only git can have commits waiting for a push, and only when the branch is
+      // ahead of its upstream (or has never been pushed).
+      const hasPending = repo.kind === 'git'
+        && ((repo.ahead || 0) > 0 || (!repo.upstream && repo.hasCommits))
+      useEffect(() => {
+        if (!hasPending) {
+          setPending(null)
+          return undefined
+        }
+        let cancelled = false
+        setPending({ loading: true, error: '', data: null })
+        api('/pending', { repo: repo.path, limit: 50 })
+          .then(data => { if (!cancelled) setPending({ loading: false, error: '', data }) })
+          .catch(error => { if (!cancelled) setPending({ loading: false, error: error.message, data: null }) })
+        return () => { cancelled = true }
+      }, [repo.path, repo.ahead, repo.branch, repo.upstream, hasPending])
       const sorted = useMemo(() => [...files].sort((left, right) => {
         if (left.conflicted !== right.conflicted) return left.conflicted ? -1 : 1
         return left.path.localeCompare(right.path)
@@ -2900,8 +3028,58 @@ window.__ModuleLoader__.load({
               title: '把选中的文件写入忽略规则',
             }, '忽略选中'),
             h(Button, { size: 'sm', onClick: onToggleAll, disabled: allCommittable === 0 }, selectedCount === allCommittable ? '取消全选' : `全选 ${allCommittable}`))),
+        hasPending ? h('div', { className: 'cc-pending' },
+          h('div', { className: 'cc-pending-head' },
+            h('span', { className: 'cc-pending-icon' }, h(Icon, { name: 'push', size: 14 })),
+            h('div', { className: 'cc-pending-title' },
+              h('b', null, (repo.ahead || 0) > 0 ? `待推送 ${repo.ahead} 个提交` : '还没有推送到远程'),
+              h('small', null, pending?.data?.upstream
+                ? `${pending.data.branch || repo.branch || 'HEAD'} → ${pending.data.upstream}`
+                : `${repo.branch || '当前分支'} → 首次推送并设置上游`)),
+            h('div', { className: 'cc-pending-actions' },
+              h('button', {
+                type: 'button',
+                className: 'cc-link-button',
+                onClick: () => setPendingOpen(current => !current),
+              }, pendingOpen ? '收起' : '查看提交'),
+              h(Button, {
+                size: 'sm',
+                icon: 'push',
+                tone: 'primary',
+                onClick: onPush,
+                disabled: Boolean(busy),
+              }, busy === 'push' ? '推送中…' : '推送'))),
+          pendingOpen
+            ? (pending?.loading
+              ? h('div', { className: 'cc-pending-note' }, '正在读取待推送的提交…')
+              : pending?.error
+                ? h('div', { className: 'cc-pending-note cc-pending-error' }, pending.error)
+                : (pending?.data?.commits || []).length === 0
+                  ? h('div', { className: 'cc-pending-note' }, '没有待推送的提交。')
+                  : h('div', { className: 'cc-pending-list', role: 'list' },
+                    pending.data.commits.map(commit => h('div', {
+                      key: commit.hash,
+                      className: 'cc-pending-row',
+                      role: 'listitem',
+                      title: `${commit.hash}\n${commit.subject}`,
+                    },
+                    h('code', { className: 'cc-pending-hash' }, commit.shortHash),
+                    h('span', { className: 'cc-pending-subject' }, commit.subject),
+                    h('span', { className: 'cc-pending-meta' },
+                      `${commit.author} · ${String(commit.date || '').slice(0, 10)}`))),
+                    pending.data.total > pending.data.commits.length
+                      ? h('div', { className: 'cc-pending-note' },
+                        `还有 ${pending.data.total - pending.data.commits.length} 个更早的提交，推送时会一起发送。`)
+                      : null))
+            : null) : null,
         sorted.length === 0
-          ? h(Empty, { icon: 'check', title: repo.clean ? '工作区是干净的' : '这个筛选下没有文件', children: repo.clean ? '没有未提交的修改。' : '切换筛选条件看看。' })
+          ? h(Empty, {
+            icon: 'check',
+            title: repo.clean ? '工作区是干净的' : '这个筛选下没有文件',
+            children: repo.clean
+              ? (hasPending ? '没有未提交的修改，但还有提交没推到远程——上面可以直接推送。' : '没有未提交的修改。')
+              : '切换筛选条件看看。',
+          })
           : matched.length === 0
             ? h(Empty, { icon: 'search', title: '没有匹配的文件', children: '换一个文件名片段试试。' })
           : h('div', { className: 'cc-files', role: 'list' },
@@ -3364,6 +3542,22 @@ window.__ModuleLoader__.load({
       .cc-icon-btn { width: 26px; height: 26px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--cc-muted); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
       .cc-icon-btn:hover { background: color-mix(in srgb, var(--cc-ink) 7%, transparent); color: var(--cc-ink); }
       .cc-commit-box { margin-top: 14px; border: 1px solid var(--cc-line); border-radius: 10px; background: var(--cc-raised); padding: 10px; }
+      .cc-pending { margin-bottom: 10px; border: 1px solid color-mix(in srgb, var(--cc-info) 26%, var(--cc-line)); border-radius: 10px; background: color-mix(in srgb, var(--cc-info) 5%, var(--cc-raised)); }
+      .cc-pending-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; flex-wrap: wrap; }
+      .cc-pending-icon { width: 22px; height: 22px; flex: none; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: var(--cc-info-soft); color: var(--cc-info); }
+      .cc-pending-title { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+      .cc-pending-title b { font-size: 12.5px; font-weight: 600; }
+      .cc-pending-title small { color: var(--cc-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-pending-actions { display: flex; align-items: center; gap: 9px; flex: none; }
+      .cc-pending-list { max-height: 224px; overflow: auto; border-top: 1px solid color-mix(in srgb, var(--cc-info) 18%, var(--cc-line)); }
+      .cc-pending-row { display: flex; align-items: baseline; gap: 8px; padding: 5px 10px; border-bottom: 1px solid var(--cc-line); }
+      .cc-pending-row:last-child { border-bottom: 0; }
+      .cc-pending-row:hover { background: color-mix(in srgb, var(--cc-ink) 3.5%, transparent); }
+      .cc-pending-hash { flex: none; font: 600 10.5px/1.5 Consolas, monospace; color: var(--cc-info); }
+      .cc-pending-subject { min-width: 0; flex: 1; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-pending-meta { flex: none; color: var(--cc-muted); font-size: 10px; }
+      .cc-pending-note { padding: 7px 10px; color: var(--cc-muted); font-size: 10.5px; border-top: 1px solid color-mix(in srgb, var(--cc-info) 18%, var(--cc-line)); }
+      .cc-pending-error { color: var(--cc-danger); }
       .cc-message { width: 100%; resize: vertical; min-height: 62px; max-height: 180px; border: 1px solid var(--cc-line); border-radius: 8px; padding: 8px 9px; outline: none; background: var(--cc-surface); color: var(--cc-ink); font-size: 12.5px; line-height: 1.5; }
       .cc-message:focus { border-color: var(--cc-accent); box-shadow: 0 0 0 2px var(--cc-accent-soft); }
       .cc-commit-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 9px; flex-wrap: wrap; }
@@ -3558,6 +3752,8 @@ window.__ModuleLoader__.load({
       .cc-context-item { display: block; width: 100%; padding: 6px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--cc-ink); font-family: inherit; font-size: 11.5px; text-align: left; cursor: pointer; }
       .cc-context-item:hover:not(:disabled) { background: var(--cc-sunken); }
       .cc-context-item:disabled { opacity: .5; cursor: default; }
+      .cc-context-title { padding: 3px 9px 4px; color: var(--cc-muted); font-size: 10px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-context-sep { height: 1px; margin: 3px 4px; background: var(--cc-line); }
       .cc-context-hint { padding: 2px 9px 5px; color: var(--cc-muted); font-size: 10px; line-height: 1.45; }
       .cc-compare-commit input { margin-top: 2px; accent-color: var(--cc-accent); }
       .cc-compare-commit-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
