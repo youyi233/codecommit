@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.29.0] - 2026-12-11
+
+### Added
+
+- **跨仓库依赖：先更新并构建上游仓库。** 缺失的类定义在另一个仓库时，`clean` 和 `-U`
+  都没用——本地仓库里那个 jar 就没人重新发布。诊断现在按缺失符号在工作区里找定义，
+  命中别的仓库时把「先更新并构建上游仓库」放到修复列表第一位：队列先对上游仓库
+  `git pull`（ff）再 `mvn install`，然后重跑本仓库；上游行只进 `~/.m2`，不进更新包
+  （`pack: false`）。拉取失败（本地有改动、分叉）不阻断构建，行的备注里写明原因。
+- **报错定位：`文件:行:列` 可点。** 每条 `javac` 报错解析成一条 issue，日志里的绝对路径
+  换算成仓库内相对路径；不在本仓库时保留 `src/...` 尾部和模块名。点击打开文件查看器并
+  定位到行，符号名作为查找词高亮。诊断标题也改成「编译在 Foo.java:26 报错」。
+- **只编译这个模块。** 新增修复 `compile-module`：`mvn -pl <module> -am compile -q`，
+  跳过其它模块和打包，改完代码立刻能验证。模块名只接受 `[A-Za-z0-9_.-]`，带空格或
+  `-D` 的值会被拒绝（`MAVEN_FIX_NO_MODULE`）。
+- **AI 排查。** 新增 `POST /batch/maven/ai`（工具动作 `batchai`）：把错误行、结构化
+  诊断、出错源码前后 45 行发给当前 DSH 模型，返回根因、分析、编号步骤和文件位置；
+  文件位置可点击。没有可用模型时返回 `AI_UNAVAILABLE` / `AI_NO_MODEL`，不会假成功。
+
+### Changed
+
+- `符号: 变量 xxx` 与 `符号: 类 xxx` 同等对待；之前只认「类」，截图里那种字段未注入的
+  错误提取不到符号名。
+- 跨仓库查找只对首字母大写的符号（类/接口）生效：缺失的字段按名字去别的仓库匹配是巧合，
+  重建无关模块没有意义。命中的仓库最多 3 个。
+
 ## [1.28.0] - 2026-12-11
 
 ### Added

@@ -552,13 +552,133 @@ test('diagnose explains a failed batch per repo', async () => {
     const batch = await service.startBatchMaven({ repos: [{ path: root, name: 'sh-mall' }] })
     await waitForBatch(service, batch.id)
 
-    const result = service.batchMavenDiagnose({ id: batch.id })
+    const result = await service.batchMavenDiagnose({ id: batch.id })
     assert.equal(result.rows.length, 1)
     const diagnosis = result.rows[0].diagnosis
     assert.equal(diagnosis.kind, 'compile')
     assert.deepEqual(diagnosis.symbols, ['DemoDto'])
     assert.ok(diagnosis.fixes.length >= 2)
     assert.equal(diagnosis.fixes.filter(fix => fix.recommended).length, 1)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('compile-module becomes -pl on the Maven command line', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-compile-one-'))
+  try {
+    const root = join(workspace, 'sh-mall')
+    await mkdir(root, { recursive: true })
+    git(root, 'init', '-b', 'main')
+    await writeFile(join(root, 'pom.xml'), '<project></project>\n', 'utf8')
+
+    const runner = fakeMavenRunner('success')
+    const service = createCodeCommitService({
+      ctx: fakeContext(workspace, ''),
+      options: {
+        configPath: join(workspace, '.dsh-config.json'),
+        skipPath: join(workspace, '.dsh-skip.json'),
+        mavenRunner: runner,
+      },
+    })
+
+    const batch = await service.startBatchMaven({
+      repos: [{
+        path: root,
+        name: 'sh-mall',
+        fix: { id: 'compile-module', module: 'sh-mall-action' },
+      }],
+    })
+    const done = await waitForBatch(service, batch.id)
+    assert.equal(done.rows[0].status, 'done')
+    assert.equal(done.rows[0].fix.module, 'sh-mall-action')
+    // The runner only sees config; the -pl mapping happens in buildPlan().
+    assert.equal(runner.started[0].config.mavenModule, 'sh-mall-action')
+    assert.equal(runner.started[0].config.mavenGoals, 'compile')
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('a failed module name is refused instead of reaching mvn', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-compile-bad-'))
+  try {
+    const root = join(workspace, 'sh-mall')
+    await mkdir(root, { recursive: true })
+    git(root, 'init', '-b', 'main')
+    await writeFile(join(root, 'pom.xml'), '<project></project>\n', 'utf8')
+
+    const service = createCodeCommitService({
+      ctx: fakeContext(workspace, ''),
+      options: {
+        configPath: join(workspace, '.dsh-config.json'),
+        skipPath: join(workspace, '.dsh-skip.json'),
+        mavenRunner: fakeMavenRunner('success'),
+      },
+    })
+    const error = await service.startBatchMaven({
+      repos: [{ path: root, fix: { id: 'compile-module', module: '-Dfoo=bar' } }],
+    }).then(() => null, issue => issue)
+    assert.equal(error?.code, 'MAVEN_FIX_NO_MODULE')
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('a class defined in another repo is reported as the upstream to build first', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-upstream-'))
+  try {
+    const api = join(workspace, 'sh-mall-api')
+    await mkdir(join(api, 'src/main/java/demo'), { recursive: true })
+    git(api, 'init', '-b', 'main')
+    await writeFile(join(api, 'pom.xml'), '<project></project>\n', 'utf8')
+    await writeFile(join(api, 'src/main/java/demo/DemoDto.java'), 'package demo;\npublic class DemoDto {}\n', 'utf8')
+    git(api, 'add', '-A')
+
+    const action = join(workspace, 'sh-mall-action')
+    await mkdir(join(action, 'src/main/java/demo'), { recursive: true })
+    git(action, 'init', '-b', 'main')
+    await writeFile(join(action, 'pom.xml'), '<project></project>\n', 'utf8')
+    await writeFile(join(action, 'src/main/java/demo/Demo.java'), 'package demo;\nclass Demo { DemoDto dto; }\n', 'utf8')
+    git(action, 'add', '-A')
+
+    const brokenFile = join(action, 'src/main/java/demo/Demo.java').replace(/\\/g, '/')
+    const runner = fakeMavenRunner('failed', [
+      '[INFO] BUILD FAILURE',
+      '[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.3:compile '
+        + '(default-compile) on project sh-mall-action: Compilation failure',
+      `[ERROR] ${brokenFile}:[2,20] 找不到符号`,
+      '[ERROR]   符号:   类 DemoDto',
+    ].join('\n'))
+
+    const service = createCodeCommitService({
+      ctx: fakeContext(workspace, ''),
+      options: {
+        configPath: join(workspace, '.dsh-config.json'),
+        skipPath: join(workspace, '.dsh-skip.json'),
+        mavenRunner: runner,
+      },
+    })
+
+    const batch = await service.startBatchMaven({ repos: [{ path: action, name: 'sh-mall-action' }] })
+    await waitForBatch(service, batch.id)
+
+    const result = await service.batchMavenDiagnose({ id: batch.id })
+    const diagnosis = result.rows[0].diagnosis
+    // The path from javac is absolute and Windows-shaped; the UI needs it
+    // relative to the repo it belongs to.
+    assert.equal(diagnosis.issues[0].path, 'src/main/java/demo/Demo.java')
+    assert.equal(diagnosis.issues[0].insideRepo, true)
+    assert.equal(diagnosis.issues[0].line, 2)
+
+    const fix = diagnosis.fixes[0]
+    assert.equal(fix.id, 'build-upstream')
+    assert.equal(fix.recommended, true)
+    assert.equal(fix.upstreams[0].repo, api)
+    assert.equal(fix.upstreams[0].symbol, 'DemoDto')
+    assert.match(fix.detail, /sh-mall-api/)
+    // Only one fix may be recommended.
+    assert.equal(diagnosis.fixes.filter(item => item.recommended).length, 1)
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }

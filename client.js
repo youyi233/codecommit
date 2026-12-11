@@ -948,6 +948,7 @@ window.__ModuleLoader__.load({
       const [conflictState, setConflictState] = useState(null)
       const [choices, setChoices] = useState({})
       const [aiState, setAiState] = useState(null)
+      const [mavenFile, setMavenFile] = useState(null)
       const [ignoreState, setIgnoreState] = useState(null)
       const [confirmState, setConfirmState] = useState(null)
       const [repoMenu, setRepoMenu] = useState(null)
@@ -2222,10 +2223,22 @@ window.__ModuleLoader__.load({
             batchId: batchMaven.batchId || '',
             onClose: () => setBatchMaven(null),
             onDone: refreshAfterAction,
+            onOpenFile: target => setMavenFile(target),
             onStarted: id => {
               setTaskWatch(true)
               setBatchMaven(current => (current ? { ...current, batchId: id } : current))
             },
+          }) : null,
+          mavenFile ? h(FileViewer, {
+            state: mavenFile,
+            onClose: () => setMavenFile(null),
+            onJump: target => setMavenFile({
+              repo: target.repo,
+              path: target.path,
+              name: target.name,
+              line: target.line || 1,
+              query: target.word || '',
+            }),
           }) : null,
           updateState ? h(UpdateDivergedDialog, {
             state: updateState,
@@ -3667,7 +3680,7 @@ window.__ModuleLoader__.load({
               h(Button, { onClick: onClose, disabled: busy }, '取消')))))
     }
 
-    function BatchMavenDialog({ repos, batchId, onClose, onDone, onStarted }) {
+    function BatchMavenDialog({ repos, batchId, onClose, onDone, onStarted, onOpenFile }) {
       const [batch, setBatch] = useState(null)
       const [id, setId] = useState(batchId || '')
       const [packDir, setPackDir] = useState('')
@@ -3678,6 +3691,7 @@ window.__ModuleLoader__.load({
       const [restarting, setRestarting] = useState(false)
       const [fixing, setFixing] = useState('')
       const [diagnosis, setDiagnosis] = useState(null)
+      const [ai, setAi] = useState(null)
       const [onlyErrors, setOnlyErrors] = useState(false)
       const [error, setError] = useState('')
       const logRef = useRef(null)
@@ -3713,6 +3727,12 @@ window.__ModuleLoader__.load({
       const failedOnly = finishedAll && !packed
       const packing = running && String(batch?.note || '').includes('打包')
       const failedDiagnosis = diagnosis?.rows?.length ? diagnosis.rows[0].diagnosis : null
+      // The diagnosis is per repo; links and upstream rows follow the first
+      // failed repo the card is describing.
+      const diagRow = diagnosis?.rows?.length ? diagnosis.rows[0] : null
+      const diagIssues = failedDiagnosis?.issues || []
+      const upstreamFix = failedDiagnosis?.fixes?.find(fix => fix.upstreams) || null
+      const diagUpstreams = upstreamFix?.upstreams || []
 
       useEffect(() => {
         if (!id) return undefined
@@ -3751,6 +3771,7 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!failedOnly || !id) {
           setDiagnosis(null)
+          setAi(null)
           return undefined
         }
         let active = true
@@ -3814,8 +3835,13 @@ window.__ModuleLoader__.load({
 
       /**
        * Rerun the failed repos with one of the fixes the diagnosis proposed:
-       * force snapshot refresh, clean rebuild, or delete the stale local
-       * artifact first. The server maps the id to the actual `mvn` arguments.
+       * force snapshot refresh, clean rebuild, compile one module, or delete the
+       * stale local artifact first. The server maps the id to the actual `mvn`
+       * arguments.
+       *
+       * `build-upstream` is different: it queues the repos that define the
+       * missing symbols *before* this one, each pulled to the newest commit and
+       * installing into ~/.m2, and keeps them out of the update package.
        */
       async function applyFix(fix) {
         if (!fix || fixing) return
@@ -3823,12 +3849,26 @@ window.__ModuleLoader__.load({
         setError('')
         try {
           const targets = diagnosis?.rows?.length ? diagnosis.rows : failedRows
-          const created = await api('/batch/maven/start', {
-            repos: targets.map(row => ({
+          const upstreams = fix.upstreams || []
+          const queue = [
+            ...upstreams.map(item => ({
+              repo: item.repo,
+              name: item.name,
+              pull: true,
+              pack: false,
+            })),
+            ...targets.map(row => ({
               repo: row.path,
               name: row.name,
-              fix: { id: fix.id, label: fix.label, artifact: fix.purge || undefined },
+              // The dependency repos are built with their own defaults; only this
+              // repo gets the fix (and `build-upstream` needs no arguments here).
+              fix: upstreams.length > 0
+                ? undefined
+                : { id: fix.id, label: fix.label, artifact: fix.purge || undefined, module: fix.module || undefined },
             })),
+          ]
+          const created = await api('/batch/maven/start', {
+            repos: queue,
             directory: (batch?.directory || packDir.trim()) || undefined,
             name: (batch?.name || packName.trim()) || undefined,
           })
@@ -3839,6 +3879,18 @@ window.__ModuleLoader__.load({
           setError(fixError.message)
         } finally {
           setFixing('')
+        }
+      }
+
+      /** Hand the failed log and the offending source to the selected model. */
+      async function askAi() {
+        if (!id || ai?.loading) return
+        setAi({ loading: true })
+        setError('')
+        try {
+          setAi({ data: await api('/batch/maven/ai', { id }) })
+        } catch (aiError) {
+          setAi({ error: aiError.message })
         }
       }
 
@@ -3912,6 +3964,45 @@ window.__ModuleLoader__.load({
                 ? h('span', { className: 'cc-muted' }, `另 ${diagnosis.rows.length - 1} 个仓库也失败了`)
                 : null),
             h('p', null, failedDiagnosis.detail),
+            diagIssues.length > 0 ? h('div', { className: 'cc-diag-block' },
+              h('div', { className: 'cc-diag-label' }, `问题代码（${diagIssues.length} 处，点击打开）`),
+              h('div', { className: 'cc-diag-list' },
+                diagIssues.slice(0, 8).map(issue => h('button', {
+                  type: 'button',
+                  key: `${issue.path}:${issue.line}:${issue.column}`,
+                  className: 'cc-diag-file',
+                  title: `${issue.file}:${issue.line}:${issue.column}`,
+                  disabled: !onOpenFile,
+                  onClick: () => onOpenFile?.({
+                    repo: diagRow.path,
+                    path: issue.path,
+                    name: String(issue.path).split('/').pop(),
+                    line: issue.line,
+                    query: issue.symbol || '',
+                  }),
+                },
+                h('span', { className: 'cc-diag-file-msg' },
+                  issue.message || (issue.symbol ? `找不到符号 ${issue.symbol}` : '编译错误')),
+                h('code', null, `${issue.path}:${issue.line}:${issue.column}`),
+                issue.symbol ? h('span', { className: 'cc-diag-file-sym' }, issue.symbol) : null)))) : null,
+            diagUpstreams.length > 0 ? h('div', { className: 'cc-diag-block' },
+              h('div', { className: 'cc-diag-label' }, '缺失的类在另一个仓库（点击查看定义）'),
+              h('div', { className: 'cc-diag-list' },
+                diagUpstreams.map(item => h('button', {
+                  type: 'button',
+                  key: item.repo,
+                  className: 'cc-diag-file',
+                  disabled: !onOpenFile,
+                  onClick: () => onOpenFile?.({
+                    repo: item.repo,
+                    path: item.path,
+                    name: String(item.path).split('/').pop(),
+                    line: item.line,
+                    query: item.symbol,
+                  }),
+                },
+                h('span', { className: 'cc-diag-file-msg' }, `${item.symbol} 定义在 ${item.name}`),
+                h('code', null, `${item.path}:${item.line}`))))) : null,
             h('div', { className: 'cc-diagnose-fixes' },
               failedDiagnosis.fixes.map(fix => h('button', {
                 type: 'button',
@@ -3924,7 +4015,43 @@ window.__ModuleLoader__.load({
               h('b', null, fixing === fix.id ? '正在重跑…' : fix.label),
               h('small', null, fix.detail)))),
             h('p', { className: 'cc-muted cc-diagnose-note' },
-              '修复会重跑一次构建，命令打在下面的日志第一行；不保证成功，但比手动改配置要快。'))
+              '修复会重跑一次构建，命令打在下面的日志第一行；不保证成功，但比手动改配置要快。'),
+            h('div', { className: 'cc-diag-ai' },
+              h('div', { className: 'cc-diag-ai-head' },
+                h('span', { className: 'cc-diag-label' }, 'AI 排查'),
+                h(Button, {
+                  size: 'sm',
+                  icon: 'search',
+                  onClick: askAi,
+                  disabled: Boolean(ai?.loading),
+                }, ai?.loading ? '分析中…' : ai?.data ? '重新分析' : '分析这次失败')),
+              ai?.error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
+                h(Icon, { name: 'alert', size: 15 }), h('span', null, ai.error)) : null,
+              ai?.loading ? h('p', { className: 'cc-muted' }, '正在把错误日志和出错源码发给当前模型…') : null,
+              ai?.data ? h('div', { className: 'cc-diag-ai-body' },
+                h('b', null, ai.data.cause || '模型没有给出明确的结论'),
+                ai.data.analysis ? h('p', null, ai.data.analysis) : null,
+                ai.data.steps?.length > 0
+                  ? h('ol', null, ai.data.steps.map((step, index) => h('li', { key: index }, step)))
+                  : null,
+                ai.data.files?.length > 0 ? h('div', { className: 'cc-diag-list' },
+                  ai.data.files.slice(0, 6).map((file, index) => h('button', {
+                    type: 'button',
+                    key: `${file.path}:${file.line}:${index}`,
+                    className: 'cc-diag-file',
+                    disabled: !onOpenFile,
+                    onClick: () => onOpenFile?.({
+                      repo: ai.data.repo,
+                      path: file.path,
+                      name: String(file.path).split('/').pop(),
+                      line: file.line,
+                    }),
+                  },
+                  h('span', { className: 'cc-diag-file-msg' }, 'AI 指出的位置'),
+                  h('code', null, `${file.path}:${file.line}`)))) : null,
+                h('small', { className: 'cc-muted' },
+                  `${ai.data.provider} / ${ai.data.model}`
+                  + (ai.data.truncated ? ' · 输出被截断，建议重新分析' : ''))) : null))
             : failedOnly ? h('div', { className: 'cc-banner cc-banner-warn', style: { margin: 0 } },
               h(Icon, { name: 'alert', size: 16 }),
               h('span', null, '失败多半是编译错误：改完点「重新构建」。如果出错的模块不是这次要发的，'
@@ -3938,7 +4065,12 @@ window.__ModuleLoader__.load({
             rows.map(row => h('div', { key: row.path, className: 'cc-pick-row' },
               h('div', { className: 'cc-pick-name' },
                 h('b', null, row.name),
-                h('small', { title: row.path }, row.fix ? `修复：${row.fix.label} · ${row.note}` : row.note)),
+                h('small', { title: row.path }, [
+                  row.fix ? `修复：${row.fix.label} · ` : '',
+                  row.pullNote ? `${row.pullNote} · ` : '',
+                  row.pack === false ? '依赖模块（不打包） · ' : '',
+                  row.note,
+                ].join(''))),
               h('span', {
                 className: 'cc-maven-status',
                 'data-status': row.status === 'done' ? 'success' : row.status,
@@ -6419,6 +6551,21 @@ window.__ModuleLoader__.load({
       .cc-diagnose-fix:disabled { opacity: .55; cursor: default; }
       .cc-diagnose-fix.is-primary { border-color: color-mix(in srgb, var(--cc-accent) 45%, var(--cc-line)); background: var(--cc-accent-soft); }
       .cc-diagnose-note { font-size: 11px; }
+      .cc-diag-block { display: flex; flex-direction: column; gap: 5px; }
+      .cc-diag-label { font-size: 11.5px; color: var(--cc-muted); }
+      .cc-diag-list { display: flex; flex-direction: column; gap: 4px; }
+      .cc-diag-file { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border: 1px dashed var(--cc-line); border-radius: 7px; background: var(--cc-surface); text-align: left; font: inherit; cursor: pointer; min-width: 0; }
+      .cc-diag-file:hover:not(:disabled) { border-color: var(--cc-accent); }
+      .cc-diag-file:disabled { cursor: default; }
+      .cc-diag-file-msg { flex: 1 1 auto; min-width: 0; font-size: 11.5px; line-height: 1.45; color: var(--cc-ink); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+      .cc-diag-file code { flex: 0 1 auto; max-width: 55%; font: 10.5px/1.4 Consolas, "Cascadia Code", monospace; color: var(--cc-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .cc-diag-file-sym { flex: none; padding: 1px 5px; border-radius: 5px; font: 10.5px/1.4 Consolas, "Cascadia Code", monospace; color: var(--cc-danger); background: var(--cc-accent-soft); }
+      .cc-diag-ai { display: flex; flex-direction: column; gap: 7px; padding-top: 9px; border-top: 1px dashed var(--cc-line); }
+      .cc-diag-ai-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .cc-diag-ai-body { display: flex; flex-direction: column; gap: 6px; font-size: 12px; line-height: 1.6; }
+      .cc-diag-ai-body p { margin: 0; }
+      .cc-diag-ai-body b { color: var(--cc-ink); }
+      .cc-diag-ai-body ol { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
       .cc-maven-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 14px; flex: none; }
       .cc-pick-list { display: flex; flex-direction: column; gap: 6px; max-height: 34vh; overflow: auto; }
       .cc-pick-row { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); }

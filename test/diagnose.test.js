@@ -29,12 +29,49 @@ test('names the compile error that stopped the reactor', () => {
   assert.deepEqual(result.symbols, ['CqYcOrderInfoDto'])
   assert.match(result.title, /编译失败/)
   assert.match(result.title, /CqYcOrderInfoDto/)
-  // The fix list must lead with clean install: a stale target is the usual cause.
-  assert.equal(result.fixes[0].id, 'clean-rebuild')
-  assert.equal(result.fixes[0].goals, 'clean install')
-  assert.match(result.fixes[0].args, /-U/)
-  assert.equal(result.fixes[0].recommended, true)
+  // Fastest answer first: compile the one module, skip packaging entirely.
+  assert.equal(result.fixes[0].id, 'compile-module')
+  assert.equal(result.fixes[0].goals, 'compile')
+  assert.equal(result.fixes[0].module, 'ztb-mall-tenant-cqyongchuanmall-action')
+  // Then the full rebuild, which is what actually produces the jar.
+  const clean = result.fixes.find(fix => fix.id === 'clean-rebuild')
+  assert.equal(clean.goals, 'clean install')
+  assert.match(clean.args, /-U/)
   assert.equal(result.fixes.filter(fix => fix.recommended).length, 1)
+})
+
+test('reports the file and line javac complained about', () => {
+  const result = diagnoseMavenLog(COMPILE_LOG, { name: 'ztb-mall' })
+  assert.equal(result.issues.length, 1)
+  const [issue] = result.issues
+  // Windows separators are normalised so the UI can open the path in the repo.
+  assert.equal(issue.file, '/D:/Epoint/gitProject/fuliMallProject/dzjy-mall/mall-component/ztb-mall-tenant/'
+    + 'ztb-mall-tenant-cqyongchuanmall/ztb-mall-tenant-cqyongchuanmall-action/src/main/java/com/epoint/mall/'
+    + 'rest/spordersubmit/service/CqYcOrderSubmitService.java')
+  assert.equal(issue.line, 38)
+  assert.equal(issue.column, 29)
+  assert.equal(issue.symbol, 'CqYcOrderInfoDto')
+  assert.match(issue.location, /CqYcOrderSubmitService/)
+  assert.match(issue.message, /找不到符号/)
+})
+
+test('reads a missing variable the same way as a missing class', () => {
+  // Straight from a real log: the field was never injected, not a missing jar.
+  const log = [
+    '[INFO] BUILD FAILURE',
+    '[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.3:compile '
+      + '(default-compile) on project ztb-mall-tenant-shukemall-service: Compilation failure',
+    '[ERROR] /D:/Epoint/gitProject/fuliMallProject/dzjy-mall/mall-component/ztb-mall-tenant/'
+      + 'ztb-mall-tenant-shukemall/ztb-mall-tenant-shukemall-service/src/main/java/com/epoint/mall/rest/'
+      + 'index/checkout/ShukelLocalFulfillment.java:[26,35] 找不到符号',
+    '[ERROR]   符号:   变量 iframeConfigService',
+    '[ERROR]   位置: 类 com.epoint.mall.rest.index.checkout.ShukelLocalFulfillment',
+  ].join('\n')
+  const result = diagnoseMavenLog(log, { name: 'sh-mall' })
+  assert.deepEqual(result.symbols, ['iframeConfigService'])
+  assert.equal(result.issues[0].line, 26)
+  assert.equal(result.issues[0].symbol, 'iframeConfigService')
+  assert.match(result.detail, /ShukelLocalFulfillment\.java:26/)
 })
 
 test('picks up an artifact that Maven refuses to download a second time', () => {
@@ -60,7 +97,10 @@ test('a mojibake log still yields the right kind and a usable fix', () => {
   const garbled = COMPILE_LOG.replace(/找不到符号/g, '\uFFFD\uFFFD\uFFFD')
   const result = diagnoseMavenLog(garbled, { name: 'ztb-mall' })
   assert.equal(result.kind, 'compile')
-  assert.equal(result.fixes[0].id, 'clean-rebuild')
+  // The module comes from the FAILURE line, which is language neutral; the
+  // single-module compile is still offered even with unreadable Chinese.
+  assert.equal(result.fixes[0].id, 'compile-module')
+  assert.ok(result.fixes.some(fix => fix.id === 'clean-rebuild'))
 })
 
 test('an unrecognised failure still offers the generic retries', () => {
@@ -74,7 +114,7 @@ test('an unrecognised failure still offers the generic retries', () => {
 test('every fix carries arguments the server can execute', () => {
   for (const log of [COMPILE_LOG, DEPENDENCY_LOG, '[ERROR] BUILD FAILURE']) {
     for (const fix of diagnoseMavenLog(log).fixes) {
-      assert.ok(['update-snapshots', 'clean-rebuild', 'purge-local'].includes(fix.id))
+      assert.ok(['update-snapshots', 'clean-rebuild', 'purge-local', 'compile-module'].includes(fix.id))
       assert.ok(fix.goals || fix.args, `${fix.id} 必须带上要执行的参数`)
       assert.equal(typeof fix.label, 'string')
       assert.equal(typeof fix.detail, 'string')

@@ -339,3 +339,61 @@ test('repack of an unknown batch returns null', async () => {
   })
   assert.equal(await batchRunner.repack('missing'), null)
 })
+
+test('a dependency row is pulled before it is installed', async () => {
+  const pulled = []
+  const runner = fakeMaven({ '/repo/upstream': 'success', '/repo/current': 'success' })
+  const batchRunner = createBatchMavenRunner({
+    mavenRunner: runner,
+    prepare,
+    pull: async path => {
+      pulled.push(path)
+      return { message: '已拉取 origin/main' }
+    },
+    pack: async input => ({ archive: '/out/x.rar', files: input.repos.map(repo => ({ path: `${repo.name}.jar` })), empty: [] }),
+    pollMs: 2,
+  })
+
+  const started = batchRunner.start({
+    repos: [
+      // The repo that publishes the missing jar: update it, build it, but do
+      // not put its jar in the update package.
+      { repo: '/repo/upstream', name: 'sh-mall-api', pull: true, pack: false },
+      { repo: '/repo/current', name: 'sh-mall-action' },
+    ],
+  })
+  const done = await waitFor(() => {
+    const current = batchRunner.status(started.id)
+    return current.status === 'done' ? current : null
+  })
+
+  assert.deepEqual(pulled, ['/repo/upstream'])
+  assert.match(done.rows[0].pullNote, /已拉取/)
+  assert.equal(done.rows[0].pack, false)
+  // Only the repo the user actually ships ends up in the rar.
+  assert.deepEqual(done.packed.files.map(file => file.path), ['sh-mall-action.jar'])
+})
+
+test('a pull that cannot fast-forward does not stop the build', async () => {
+  const runner = fakeMaven({ '/repo/upstream': 'success' })
+  const batchRunner = createBatchMavenRunner({
+    mavenRunner: runner,
+    prepare,
+    pull: async () => {
+      throw new Error('工作区有未提交的改动')
+    },
+    pack: async () => ({ archive: '/x.rar', files: [], empty: [] }),
+    pollMs: 2,
+  })
+
+  const started = batchRunner.start({ repos: [{ repo: '/repo/upstream', name: 'api', pull: true }] })
+  const done = await waitFor(() => {
+    const current = batchRunner.status(started.id)
+    return current.status === 'done' ? current : null
+  })
+  // Local edits are normal; the note records the skip instead of failing the
+  // repo before Maven ever runs.
+  assert.equal(done.rows[0].status, 'done')
+  assert.match(done.rows[0].pullNote, /拉取失败/)
+  assert.match(done.rows[0].pullNote, /未提交/)
+})
