@@ -3923,6 +3923,7 @@ window.__ModuleLoader__.load({
       const [diagError, setDiagError] = useState('')
       const [diagTick, setDiagTick] = useState(0)
       const [onlyErrors, setOnlyErrors] = useState(false)
+      const [revealNote, setRevealNote] = useState('')
       const [error, setError] = useState('')
       const logRef = useRef(null)
 
@@ -4124,6 +4125,45 @@ window.__ModuleLoader__.load({
           setError(fixError.message)
         } finally {
           setFixing('')
+        }
+      }
+
+      /**
+       * Show the finished archive in the OS file manager.
+       *
+       * The host's own opener runs inside Electron main, so it does not depend
+       * on this Node process being allowed to start a GUI program — the previous
+       * implementation spawned `explorer.exe` here, reported success before
+       * knowing, and produced literally nothing when the spawn was refused.
+       * The route stays as a fallback for hosts that expose no session API.
+       */
+      async function revealArchive(target) {
+        setError('')
+        setRevealNote('')
+        let hostReason = ''
+        try {
+          // `remote` is the generated namespace facade of the host API; the
+          // path-based reveal lives on the session namespace and runs natively.
+          const opened = await hostCtx?.get?.('remote')?.session?.openWorkspacePath?.(
+            { path: target, action: 'reveal' },
+          )
+          if (opened?.ok !== false) {
+            setRevealNote('已在资源管理器里选中这个文件')
+            return
+          }
+          hostReason = opened?.error?.message || '宿主拒绝了这个路径'
+        } catch (hostError) {
+          hostReason = hostError?.message || ''
+        }
+        try {
+          const result = await api('/reveal', { path: target })
+          if (result?.opened) {
+            setRevealNote('已让资源管理器打开这个文件')
+            return
+          }
+          setError([result?.reason || '无法打开文件夹。', hostReason && `宿主：${hostReason}`].filter(Boolean).join(' '))
+        } catch (revealError) {
+          setError([revealError.message, hostReason && `宿主：${hostReason}`].filter(Boolean).join(' '))
         }
       }
 
@@ -4376,12 +4416,11 @@ window.__ModuleLoader__.load({
             h(Button, {
               size: 'sm',
               icon: 'folder',
-              onClick: () => api('/reveal', { path: packed.archive })
-                .then(result => {
-                  if (!result?.opened) setError(result?.reason || '无法打开文件夹。')
-                })
-                .catch(revealError => setError(revealError.message)),
+              onClick: () => { void revealArchive(packed.archive) },
             }, '打开文件夹')) : null,
+          packed && revealNote
+            ? h('small', { className: 'cc-muted cc-pack-note' }, revealNote)
+            : null,
           lastLog
             ? h(React.Fragment, null,
               h('div', { className: 'cc-log-head' },
@@ -6860,6 +6899,7 @@ window.__ModuleLoader__.load({
       .cc-pack-result { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 10px; border: 1px solid color-mix(in srgb, var(--cc-ok) 30%, var(--cc-line)); border-radius: 8px; background: var(--cc-ok-soft); }
       .cc-pack-result b { font-size: 12px; color: var(--cc-ink); }
       .cc-pack-result small { color: var(--cc-muted); font-size: 10.5px; }
+      .cc-pack-note { display: block; margin-top: -3px; }
       .cc-pack-result code { flex: 1 1 260px; min-width: 0; font: 10.5px Consolas, monospace; color: var(--cc-ink); overflow-wrap: anywhere; }
       .cc-conflict-wrap { display: flex; flex-direction: column; min-height: 0; flex: 1; }
       .cc-rebase-banner { display: flex; align-items: center; gap: 9px; margin: 10px 12px 0; padding: 9px 11px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--cc-warn) 34%, var(--cc-line)); background: var(--cc-warn-soft); color: var(--cc-warn); flex: none; }

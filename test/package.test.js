@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { findArtifacts, locateRar, packageArtifacts } from '../lib/package.js'
+import { findArtifacts, locateRar, packageArtifacts, revealPath } from '../lib/package.js'
 
 async function makeModuleTree(root) {
   await mkdir(join(root, 'mall-web/target'), { recursive: true })
@@ -131,4 +131,13 @@ test('a jar whose name is already taken keeps its path instead of overwriting', 
     await rm(root, { recursive: true, force: true })
     await rm(output, { recursive: true, force: true })
   }
+})
+
+test('revealing a missing path reports the reason instead of claiming success', async () => {
+  // The old implementation returned `{ opened: true }` right after spawning,
+  // so a refused explorer left the button looking dead with no message at all.
+  const missing = join(tmpdir(), `dsh-codecommit-reveal-${Date.now()}`, 'nope.rar')
+  const result = await revealPath(missing)
+  assert.equal(result.opened, false)
+  assert.equal(result.reason, '路径不存在')
 })

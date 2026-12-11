@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.35.0] - 2026-12-11
+
+### Fixed
+
+- **「打开文件夹」点了没反应。** 两个问题叠在一起：①服务端 spawn `explorer.exe /select,...`
+  之后**立刻就返回 `{opened:true}`**，而 `child.on('error')` 被一个空函数吃掉 —— 进程起不来、
+  窗口不出现，面板一律报成功，连一句错误都没有；②客户端只走这一条路。
+  现在分层处理：先在客户端调宿主原生的 `ctx.remote.session.openWorkspacePath({ path, action:
+  'reveal' })`（在 Electron 主进程里执行，等同于 DSH 自己的「在文件夹显示」，不受插件进程能不能
+  起 GUI 程序影响）；失败再落到 `/reveal`，那里改成**先开目录**（比 `/select,` 稳），不行再试
+  `/select,`，最后用系统 `start`；每一步都等进程结果，失败把原因（含宿主的拒绝理由）显示在
+  对话框的红色横幅上，不再假装成功。
+- **成功也有反馈。** 打包结果下方会出现「已在资源管理器里选中这个文件」，点的动作不再无声无息。
+
+### Changed
+
+- `revealPath()` 返回值加 `via`（`explorer` / `start`）与 `assumed`，并在路径不存在时直接说明。
+
 ## [1.34.0] - 2026-12-11
 
 ### Fixed
