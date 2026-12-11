@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.36.0] - 2026-12-11
+
+### Added
+
+- **搜索结果右键打开所在文件夹。** 在文件搜索结果上右键弹出菜单：**在资源管理器中显示**、
+  **复制完整路径**、**在此预览**，菜单底部给出拼好的绝对路径。走的是宿主原生
+  `openWorkspacePath({ action: 'reveal' })`，失败再落 `/reveal`；文件已不存在时自动退到打开
+  它所在的目录。成功和失败都会在结果区顶部给出一条提示（失败带具体原因），不再点了没反应。
+
+### Changed
+
+- 结果区加了「右键结果可在资源管理器里打开」的提示，行 `title` 也显示完整路径。
+
 ## [1.35.0] - 2026-12-11
 
 ### Fixed

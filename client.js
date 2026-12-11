@@ -310,6 +310,19 @@ window.__ModuleLoader__.load({
       return parts.join('/')
     }
 
+    /**
+     * `repo` is absolute, `path` is posix-relative; the OS needs one absolute
+     * path. Keep the repo's own separator so `D:\x` stays a Windows path.
+     */
+    function joinRepoPath(repo, relative) {
+      const base = String(repo || '').replace(/[\\/]+$/, '')
+      const tail = String(relative || '').replace(/^[\\/]+/, '')
+      if (!base) return tail
+      if (!tail) return base
+      const sep = base.includes('\\') ? '\\' : '/'
+      return `${base}${sep}${tail.split('/').join(sep)}`
+    }
+
     function extensionOf(path) {
       const base = shortPath(path)
       const dot = base.lastIndexOf('.')
@@ -4741,6 +4754,9 @@ window.__ModuleLoader__.load({
       const [loading, setLoading] = useState(false)
       const [error, setError] = useState('')
       const [viewer, setViewer] = useState(null)
+      // Right-clicking a hit is how people ask for "把我在资源管理器里带到这个文件".
+      const [menu, setMenu] = useState(null)
+      const [note, setNote] = useState(null)
       const inputRef = useRef(null)
 
       useEffect(() => {
@@ -4750,7 +4766,26 @@ window.__ModuleLoader__.load({
         setData(null)
         setError('')
         setViewer(null)
+        setMenu(null)
+        setNote(null)
       }, [workspace])
+
+      useEffect(() => {
+        if (!menu) return undefined
+        const dismiss = () => setMenu(null)
+        window.addEventListener('pointerdown', dismiss)
+        window.addEventListener('blur', dismiss)
+        return () => {
+          window.removeEventListener('pointerdown', dismiss)
+          window.removeEventListener('blur', dismiss)
+        }
+      }, [menu])
+
+      useEffect(() => {
+        if (!note) return undefined
+        const timer = setTimeout(() => setNote(null), 4000)
+        return () => clearTimeout(timer)
+      }, [note])
 
       useEffect(() => {
         if (repoFilter && !repos.some(repo => repo.path === repoFilter)) {
@@ -4814,6 +4849,66 @@ window.__ModuleLoader__.load({
           line: item.line || 1,
           query: markQuery,
         })
+      }
+
+      /**
+       * Show a hit in the OS file manager.
+       *
+       * Same two lanes as the archive reveal: the host's own opener runs in
+       * Electron main, so it works even when this process may not start a GUI
+       * program; `/reveal` is the fallback. The failing reason is surfaced
+       * instead of swallowed — a silent button is worse than an error.
+       */
+      async function revealResult(item) {
+        setNote(null)
+        const target = joinRepoPath(item.repo, item.path)
+        let hostReason = ''
+        try {
+          const opened = await hostCtx?.get?.('remote')?.session?.openWorkspacePath?.(
+            { path: target, action: 'reveal' },
+          )
+          if (opened?.ok !== false) {
+            setNote({ tone: 'ok', text: `已在资源管理器里选中 ${item.name}` })
+            return
+          }
+          hostReason = opened?.error?.message || '宿主拒绝了这个路径'
+        } catch (hostError) {
+          hostReason = hostError?.message || ''
+        }
+        try {
+          const result = await api('/reveal', { path: target })
+          if (result?.opened) {
+            setNote({ tone: 'ok', text: `已让资源管理器打开 ${item.name}` })
+            return
+          }
+          // The hit may point at a file that is gone (stale index, deleted in
+          // the working copy). Opening the folder still gets the user there.
+          if (item.dir) {
+            const folder = await api('/reveal', { path: joinRepoPath(item.repo, item.dir) })
+            if (folder?.opened) {
+              setNote({ tone: 'ok', text: `文件不在了，已打开所在目录 ${item.dir}` })
+              return
+            }
+          }
+          setNote({
+            tone: 'error',
+            text: [result?.reason || '无法打开文件夹。', hostReason && `宿主：${hostReason}`].filter(Boolean).join(' '),
+          })
+        } catch (revealError) {
+          setNote({
+            tone: 'error',
+            text: [revealError.message, hostReason && `宿主：${hostReason}`].filter(Boolean).join(' '),
+          })
+        }
+      }
+
+      async function copyResultPath(item) {
+        try {
+          await navigator.clipboard.writeText(joinRepoPath(item.repo, item.path))
+          setNote({ tone: 'ok', text: '已复制完整路径' })
+        } catch {
+          setNote({ tone: 'error', text: '复制失败，请检查剪贴板权限。' })
+        }
       }
 
       return h('div', { className: 'cc-search-page' },
@@ -4892,7 +4987,16 @@ window.__ModuleLoader__.load({
                         ? h('span', { className: 'cc-muted' }, '没有同名文件，改按接口路径匹配')
                         : null,
                       h('span', { className: 'cc-muted' }, `${data.searchedRepos} 个仓库 · ${data.elapsedMs} ms`),
+                      data.totalMatches > 0
+                        ? h('span', { className: 'cc-muted cc-search-tip' }, '右键结果可在资源管理器里打开')
+                        : null,
                       data.truncated ? h('span', { className: 'cc-search-truncated' }, '仅显示前 200 条，请缩小关键词') : null),
+                    note
+                      ? h('div', {
+                        className: 'cc-search-note' + (note.tone === 'error' ? ' is-error' : ''),
+                        role: 'status',
+                      }, h(Icon, { name: note.tone === 'error' ? 'alert' : 'check', size: 14 }), h('span', null, note.text))
+                      : null,
                     data.results.length === 0
                       ? h(Empty, { icon: 'search', title: '没有匹配结果', children: '换一个文件名片段或内容关键词试试。' })
                       : h('div', { className: 'cc-search-results' },
@@ -4900,7 +5004,17 @@ window.__ModuleLoader__.load({
                           type: 'button',
                           key: `${item.repo}:${item.path}:${item.line || 0}`,
                           className: 'cc-search-result',
+                          title: `${joinRepoPath(item.repo, item.path)}（右键可打开所在文件夹）`,
                           onClick: () => openResult(item),
+                          onContextMenu: event => {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            setMenu({
+                              item,
+                              x: event.clientX,
+                              y: event.clientY,
+                            })
+                          },
                         },
                         h('span', { className: 'cc-result-icon' }, h(Icon, { name: 'file', size: 16 })),
                         h('span', { className: 'cc-result-main' },
@@ -4910,6 +5024,39 @@ window.__ModuleLoader__.load({
                           item.text ? h('span', { className: 'cc-result-snippet' }, MarkText({ text: item.text, query: markQuery })) : null,
                           h('span', { className: 'cc-result-path' }, item.path)),
                         h('span', { className: 'cc-result-repo' }, item.repoName))))) : null),
+        menu ? h('div', {
+          className: 'cc-context-menu',
+          role: 'menu',
+          'aria-label': `${menu.item.name} 的结果操作`,
+          style: {
+            left: Math.max(8, Math.min(menu.x, window.innerWidth - 250)),
+            top: Math.max(8, Math.min(menu.y, window.innerHeight - 190)),
+          },
+          onClick: event => event.stopPropagation(),
+          onPointerDown: event => event.stopPropagation(),
+          onContextMenu: event => { event.preventDefault(); event.stopPropagation() },
+        },
+        h('span', { className: 'cc-context-title' }, menu.item.name),
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          onClick: () => { setMenu(null); void revealResult(menu.item) },
+        }, '在资源管理器中显示'),
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          onClick: () => { setMenu(null); void copyResultPath(menu.item) },
+        }, '复制完整路径'),
+        h('span', { className: 'cc-context-sep' }),
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          onClick: () => { setMenu(null); openResult(menu.item) },
+        }, '在此预览'),
+        h('span', { className: 'cc-context-hint cc-context-path' }, joinRepoPath(menu.item.repo, menu.item.path))) : null,
         viewer ? h(FileViewer, {
           state: viewer,
           onClose: () => setViewer(null),
@@ -6634,6 +6781,10 @@ window.__ModuleLoader__.load({
       .cc-search-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 2px 2px 10px; font-size: 11.5px; }
       .cc-search-meta strong { font-size: 12.5px; }
       .cc-search-truncated { color: var(--cc-warn); background: var(--cc-warn-soft); border-radius: 4px; padding: 1px 6px; }
+      .cc-search-tip { opacity: .8; }
+      .cc-search-note { display: flex; align-items: flex-start; gap: 7px; margin: 0 0 10px; padding: 7px 10px; border-radius: 8px; background: var(--cc-ok-soft); color: var(--cc-ink); font-size: 11.5px; line-height: 1.5; }
+      .cc-search-note.is-error { background: var(--cc-danger-soft); color: var(--cc-danger); }
+      .cc-search-note span { min-width: 0; overflow-wrap: anywhere; }
       .cc-search-results { border: 1px solid var(--cc-line); border-radius: 10px; overflow: hidden; background: var(--cc-raised); }
       .cc-search-result { width: 100%; border: 0; border-bottom: 1px solid var(--cc-line); background: transparent; color: var(--cc-ink); display: grid; grid-template-columns: 25px minmax(0, 1fr) auto; align-items: center; gap: 9px; padding: 9px 11px; text-align: left; cursor: pointer; }
       .cc-search-result:last-child { border-bottom: 0; }
@@ -6787,6 +6938,7 @@ window.__ModuleLoader__.load({
       .cc-context-title { padding: 3px 9px 4px; color: var(--cc-muted); font-size: 10px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .cc-context-sep { height: 1px; margin: 3px 4px; background: var(--cc-line); }
       .cc-context-hint { padding: 2px 9px 5px; color: var(--cc-muted); font-size: 10px; line-height: 1.45; }
+      .cc-context-path { max-width: 300px; white-space: normal; overflow-wrap: anywhere; }
       .cc-compare-commit input { margin-top: 2px; accent-color: var(--cc-accent); }
       .cc-compare-commit-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
       .cc-compare-commit-main strong { font-size: 11.5px; font-weight: 550; }
