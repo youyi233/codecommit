@@ -77,7 +77,7 @@ test('refuses to pack when no target produced an artifact', async t => {
   }
 })
 
-test('writes the archive next to the requested directory and keeps module layout', async t => {
+test('drops jars at the archive root and keeps the tree for war output', async t => {
   if (!locateRar()) {
     t.skip('没有安装 WinRAR，跳过真实打包')
     return
@@ -88,11 +88,45 @@ test('writes the archive next to the requested directory and keeps module layout
     await makeModuleTree(root)
     const result = await packageArtifacts({ repos: [{ path: root, name: 'shop' }], directory: output, name: 'pkg-1' })
     assert.equal(result.name, 'pkg-1.rar')
+    // The jar lands in the lib directory of the deployment, so its module/target
+    // path is noise; the war is unpacked as a front-end tree, so it keeps one.
     assert.deepEqual(result.files.map(file => file.path), [
-      'mall-api/target/api.jar',
-      'mall-web/target/shop.war',
+      'api.jar',
+      'shop/mall-web/target/shop.war',
     ])
     assert.ok(await readFile(result.archive).then(buffer => buffer.length > 100))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(output, { recursive: true, force: true })
+  }
+})
+
+test('a jar whose name is already taken keeps its path instead of overwriting', async t => {
+  if (!locateRar()) {
+    t.skip('没有安装 WinRAR，跳过真实打包')
+    return
+  }
+  const root = await mkdtemp(join(tmpdir(), 'dsh-package-collide-'))
+  const output = await mkdtemp(join(tmpdir(), 'dsh-package-collide-out-'))
+  try {
+    // Two repos shipping a jar with the same name but different bytes: flattening
+    // both would lose one without a word.
+    for (const [repo, bytes] of [['first', 'aaa'], ['second', 'bbb']]) {
+      await mkdir(join(root, repo, 'target'), { recursive: true })
+      await writeFile(join(root, repo, 'target/common.jar'), bytes)
+    }
+    const result = await packageArtifacts({
+      repos: [
+        { path: join(root, 'first'), name: 'first' },
+        { path: join(root, 'second'), name: 'second' },
+      ],
+      directory: output,
+      name: 'collide',
+    })
+    assert.deepEqual(result.files.map(file => file.path), [
+      'common.jar',
+      'second/target/common.jar',
+    ])
   } finally {
     await rm(root, { recursive: true, force: true })
     await rm(output, { recursive: true, force: true })

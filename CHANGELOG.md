@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.24.0] - 2026-12-11
+
+### Changed
+
+- **更新包里的 jar 平铺到根目录，不再套 `仓库名/模块/target`。** jar 最终是丢进
+  部署目录的 lib 里，那串层级只让人多点三层文件夹。`war` / `zip` 保留目录结构——
+  前端产物在 war 里，要按目录解压部署。两个仓库产出同名 jar 时，后一个退回带路径
+  的位置（`仓库2/target/xxx.jar`），不会静默覆盖前一个。
+
+### Fixed
+
+- **点「打开文件夹」没反应。** `revealPath()` 调用 explorer 时带了 `windowsHide`，
+  而 explorer 认 `STARTF_USESHOWWINDOW`：窗口真的创建了，但以 SW_HIDE 隐藏——进程
+  在任务管理器里能看到，桌面上什么都没有。Windows 分支不再传这个标志（explorer 是
+  GUI 程序，本来也不会闪黑框），并改成 detached 启动，不再让宿主进程为那 200ms
+  卡住。
+
 ## [1.23.2] - 2026-12-11
 
 ### Fixed
