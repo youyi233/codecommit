@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.33.0] - 2026-12-11
+
+### Added
+
+- **本地分支右键更新。** 在「切换分支」弹窗里右键任意本地分支，选 **拉取最新（快进）**：先
+  `fetch`，再把这个分支的指针快进到上游，**不切换分支、不动工作区**。优选前先把源分支更新，
+  比来回切分支省事，也避免从过期分支挑到一个缺提交的补丁。分叉时（本地有未推送提交、远端又
+  有新提交）直接拒绝，不重写本地历史；当前分支走 `merge --ff-only`；分支被别的工作区检出时
+  明确报错；没有 upstream 的分支提示先设置上游。
+- **分支行显示落后/领先。** `gitBranches` 用 `for-each-ref %(upstream:track)` 一次性取回每个
+  本地分支的 `ahead` / `behind`，弹窗在分支名右侧标出 **落后 N · 领先 M**；上游已被删除显示
+  「上游已删除」。过期分支不用点开就知道。
+
+### Changed
+
+- 新增 `POST /branch/update`（工具动作 `branchupdate`）与 `lib/git.js` 的 `gitUpdateBranch()`。
+
 ## [1.32.0] - 2026-12-11
 
 ### Fixed

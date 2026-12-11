@@ -1603,6 +1603,37 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /**
+       * Fast-forward a local branch in place. `git pull` only works on the
+       * checked-out branch, and switching just to update one loses the work
+       * context, so this uses the branch-update route.
+       */
+      async function updateBranch(branch) {
+        const repo = branchState?.repo
+        if (!repo) return
+        setBranchState(current => current ? { ...current, busy: `update|${branch}`, error: '' } : null)
+        try {
+          const result = await api('/branch/update', { repo, branch })
+          showToast(
+            result.updated
+              ? `${branch} 已更新：快进 ${result.behind} 个提交（${result.previous} → ${result.head}）`
+              : `${branch} 已经是最新的${result.ahead ? `，本地领先 ${result.ahead} 个提交` : ''}。`,
+            'success',
+          )
+        } catch (updateError) {
+          showToast(`${branch} 更新失败：${updateError.message}`, 'error')
+        } finally {
+          // Reload so the ahead/behind badges reflect the new state instead of
+          // the numbers from when the dialog opened.
+          try {
+            const data = await api('/branches', { repo })
+            setBranchState(current => current ? { ...current, loading: false, data, busy: '' } : null)
+          } catch {
+            setBranchState(current => current ? { ...current, busy: '' } : null)
+          }
+        }
+      }
+
       function openMaven(repoPath) {
         setMavenState({ repo: repoPath })
         setTaskWatch(true)
@@ -2231,6 +2262,7 @@ window.__ModuleLoader__.load({
             state: branchState,
             onClose: () => setBranchState(null),
             onCheckout: checkoutBranch,
+            onUpdate: updateBranch,
           }) : null,
           compareState ? h(CompareDialog, {
             repo: compareState.repo,
@@ -2684,10 +2716,36 @@ window.__ModuleLoader__.load({
             saving ? '保存中…' : '保存配置')))
     }
 
-    function BranchDialog({ state, onClose, onCheckout }) {
+    function BranchDialog({ state, onClose, onCheckout, onUpdate }) {
       const [query, setQuery] = useState('')
+      const [menu, setMenu] = useState(null)
       const data = state.data
       const current = data?.current || ''
+      const tracking = data?.tracking || {}
+
+      // Right-click menus elsewhere in the panel close on the next pointerdown;
+      // this one has to do the same or it stays glued to the dialog.
+      useEffect(() => {
+        if (!menu) return undefined
+        const dismiss = () => setMenu(null)
+        window.addEventListener('pointerdown', dismiss)
+        window.addEventListener('blur', dismiss)
+        return () => {
+          window.removeEventListener('pointerdown', dismiss)
+          window.removeEventListener('blur', dismiss)
+        }
+      }, [menu])
+
+      /** `落后 3 · 领先 1` — what makes a stale cherry-pick source obvious. */
+      function trackingLabel(branch) {
+        const info = tracking[branch]
+        if (!info) return ''
+        if (info.gone) return '上游已删除'
+        const parts = []
+        if (info.behind) parts.push(`落后 ${info.behind}`)
+        if (info.ahead) parts.push(`领先 ${info.ahead}`)
+        return parts.join(' · ')
+      }
       const keyword = query.trim().toLowerCase()
       const local = (data?.local || []).filter(branch => !keyword || branch.toLowerCase().includes(keyword))
       const remote = (data?.remote || [])
@@ -2719,12 +2777,25 @@ window.__ModuleLoader__.load({
               type: 'button',
               key: `local-${branch}`,
               className: 'cc-branch-row' + (branch === current ? ' is-current' : ''),
+              title: '右键可以更新这个分支',
               onClick: () => branch !== current && onCheckout(branch),
+              onContextMenu: event => {
+                event.preventDefault()
+                event.stopPropagation()
+                setMenu({ branch, x: event.clientX, y: event.clientY })
+              },
               disabled: Boolean(state.busy) || branch === current,
             },
             h(Icon, { name: 'branch', size: 14 }),
             h('span', null, branch),
-            h('em', null, branch === current ? '当前' : state.busy === branch ? '切换中…' : '本地'),
+            trackingLabel(branch)
+              ? h('span', { className: 'cc-branch-track' }, trackingLabel(branch))
+              : null,
+            h('em', null, branch === current
+              ? '当前'
+              : state.busy === `update|${branch}`
+                ? '更新中…'
+                : state.busy === branch ? '切换中…' : '本地'),
             branch === current ? h(Icon, { name: 'check', size: 14 }) : null)),
             remote.map(branch => h('button', {
               type: 'button',
@@ -2749,7 +2820,35 @@ window.__ModuleLoader__.load({
           h('div', { className: 'cc-branch-body' }, content),
           h('div', { className: 'cc-branch-footer' },
             h('span', { className: 'cc-muted' }, '切换前请确认工作区没有未提交的改动；Git 会拒绝有冲突的切换。'),
-            h(Button, { onClick: onClose }, '关闭'))))
+            h(Button, { onClick: onClose }, '关闭'))),
+        menu ? h('div', {
+          className: 'cc-context-menu',
+          role: 'menu',
+          'aria-label': `${menu.branch} 的分支操作`,
+          style: {
+            left: Math.max(8, Math.min(menu.x, window.innerWidth - 250)),
+            top: Math.max(8, Math.min(menu.y, window.innerHeight - 160)),
+          },
+          onPointerDown: event => event.stopPropagation(),
+          onContextMenu: event => { event.preventDefault(); event.stopPropagation() },
+        },
+        h('span', { className: 'cc-context-title' }, menu.branch),
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          disabled: Boolean(state.busy) || tracking[menu.branch]?.behind === 0,
+          title: tracking[menu.branch]?.upstream
+            ? `快进到 ${tracking[menu.branch].upstream}，不切换分支`
+            : '快进到这个分支的上游',
+          onClick: () => {
+            const target = menu.branch
+            setMenu(null)
+            onUpdate?.(target)
+          },
+        }, tracking[menu.branch]?.behind === 0 ? '已是最新' : '拉取最新（快进）'),
+        h('span', { className: 'cc-context-hint' },
+          '只移动分支指针，不切换分支、不改工作区；和上游分叉时不会强推。')) : null)
     }
 
     function MavenDialog({ repo, onClose, onDone }) {
@@ -6559,6 +6658,7 @@ window.__ModuleLoader__.load({
       .cc-branch-row:disabled { cursor: default; opacity: .75; }
       .cc-branch-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .cc-branch-row em { color: var(--cc-muted); font-size: 10px; font-style: normal; }
+      .cc-branch-row .cc-branch-track { color: var(--cc-warn); font-size: 10px; flex: none; white-space: nowrap; }
       .cc-branch-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 14px 14px; }
       .cc-compare-card { width: min(760px, 95%); max-height: 100%; }
       .cc-compare-body { padding: 13px 15px; overflow: auto; display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; }
