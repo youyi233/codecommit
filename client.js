@@ -3676,6 +3676,8 @@ window.__ModuleLoader__.load({
       const [cancelling, setCancelling] = useState(false)
       const [repacking, setRepacking] = useState(false)
       const [restarting, setRestarting] = useState(false)
+      const [fixing, setFixing] = useState('')
+      const [diagnosis, setDiagnosis] = useState(null)
       const [onlyErrors, setOnlyErrors] = useState(false)
       const [error, setError] = useState('')
       const logRef = useRef(null)
@@ -3710,6 +3712,7 @@ window.__ModuleLoader__.load({
       const finishedAll = Boolean(batch) && !running
       const failedOnly = finishedAll && !packed
       const packing = running && String(batch?.note || '').includes('打包')
+      const failedDiagnosis = diagnosis?.rows?.length ? diagnosis.rows[0].diagnosis : null
 
       useEffect(() => {
         if (!id) return undefined
@@ -3742,6 +3745,20 @@ window.__ModuleLoader__.load({
         if (!logRef.current) return
         logRef.current.scrollTop = logRef.current.scrollHeight
       }, [lastLog])
+
+      // Ask why it failed as soon as the queue stops without a package. The
+      // diagnosis is what turns "构建失败" into a fix the user can click.
+      useEffect(() => {
+        if (!failedOnly || !id) {
+          setDiagnosis(null)
+          return undefined
+        }
+        let active = true
+        api('/batch/maven/diagnose', { id })
+          .then(result => { if (active) setDiagnosis(result) })
+          .catch(() => { if (active) setDiagnosis(null) })
+        return () => { active = false }
+      }, [failedOnly, id])
 
       async function start() {
         setStarting(true)
@@ -3792,6 +3809,36 @@ window.__ModuleLoader__.load({
           setError(retryError.message)
         } finally {
           setRestarting(false)
+        }
+      }
+
+      /**
+       * Rerun the failed repos with one of the fixes the diagnosis proposed:
+       * force snapshot refresh, clean rebuild, or delete the stale local
+       * artifact first. The server maps the id to the actual `mvn` arguments.
+       */
+      async function applyFix(fix) {
+        if (!fix || fixing) return
+        setFixing(fix.id)
+        setError('')
+        try {
+          const targets = diagnosis?.rows?.length ? diagnosis.rows : failedRows
+          const created = await api('/batch/maven/start', {
+            repos: targets.map(row => ({
+              repo: row.path,
+              name: row.name,
+              fix: { id: fix.id, label: fix.label, artifact: fix.purge || undefined },
+            })),
+            directory: (batch?.directory || packDir.trim()) || undefined,
+            name: (batch?.name || packName.trim()) || undefined,
+          })
+          setBatch(created)
+          setId(created.id)
+          onStarted?.(created.id)
+        } catch (fixError) {
+          setError(fixError.message)
+        } finally {
+          setFixing('')
         }
       }
 
@@ -3857,10 +3904,31 @@ window.__ModuleLoader__.load({
             h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
           batch?.error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
             h(Icon, { name: 'alert', size: 16 }), h('span', null, batch.error)) : null,
-          failedOnly ? h('div', { className: 'cc-banner cc-banner-warn', style: { margin: 0 } },
-            h(Icon, { name: 'alert', size: 16 }),
-            h('span', null, '失败多半是编译错误：改完点「重新构建」。如果出错的模块不是这次要发的，'
-              + '可以直接用其余模块刚编好的产物打包——出错模块自己的 jar 是上一次构建留下的。')) : null,
+          failedOnly && failedDiagnosis ? h('div', { className: 'cc-diagnose' },
+            h('div', { className: 'cc-diagnose-head' },
+              h(Icon, { name: 'alert', size: 15 }),
+              h('strong', null, failedDiagnosis.title),
+              diagnosis.rows.length > 1
+                ? h('span', { className: 'cc-muted' }, `另 ${diagnosis.rows.length - 1} 个仓库也失败了`)
+                : null),
+            h('p', null, failedDiagnosis.detail),
+            h('div', { className: 'cc-diagnose-fixes' },
+              failedDiagnosis.fixes.map(fix => h('button', {
+                type: 'button',
+                key: fix.id,
+                className: 'cc-diagnose-fix' + (fix.recommended ? ' is-primary' : ''),
+                disabled: Boolean(fixing) || restarting,
+                title: fix.detail,
+                onClick: () => { void applyFix(fix) },
+              },
+              h('b', null, fixing === fix.id ? '正在重跑…' : fix.label),
+              h('small', null, fix.detail)))),
+            h('p', { className: 'cc-muted cc-diagnose-note' },
+              '修复会重跑一次构建，命令打在下面的日志第一行；不保证成功，但比手动改配置要快。'))
+            : failedOnly ? h('div', { className: 'cc-banner cc-banner-warn', style: { margin: 0 } },
+              h(Icon, { name: 'alert', size: 16 }),
+              h('span', null, '失败多半是编译错误：改完点「重新构建」。如果出错的模块不是这次要发的，'
+                + '可以直接用其余模块刚编好的产物打包——出错模块自己的 jar 是上一次构建留下的。')) : null,
           batch ? h('div', { className: 'cc-task-track' },
             h('span', {
               className: 'cc-task-bar',
@@ -3870,7 +3938,7 @@ window.__ModuleLoader__.load({
             rows.map(row => h('div', { key: row.path, className: 'cc-pick-row' },
               h('div', { className: 'cc-pick-name' },
                 h('b', null, row.name),
-                h('small', { title: row.path }, row.note)),
+                h('small', { title: row.path }, row.fix ? `修复：${row.fix.label} · ${row.note}` : row.note)),
               h('span', {
                 className: 'cc-maven-status',
                 'data-status': row.status === 'done' ? 'success' : row.status,
@@ -6339,6 +6407,18 @@ window.__ModuleLoader__.load({
       .cc-log-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
       .cc-log-filter { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--cc-muted); cursor: pointer; }
       .cc-log-filter input { margin: 0; cursor: pointer; }
+      .cc-diagnose { display: flex; flex-direction: column; gap: 8px; padding: 11px 12px; border: 1px solid var(--cc-line); border-radius: 9px; background: var(--cc-sunken); }
+      .cc-diagnose-head { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--cc-danger); }
+      .cc-diagnose-head strong { flex: 1; min-width: 0; }
+      .cc-diagnose > p { margin: 0; font-size: 12px; color: var(--cc-ink); line-height: 1.55; }
+      .cc-diagnose-fixes { display: flex; flex-direction: column; gap: 6px; }
+      .cc-diagnose-fix { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 8px 10px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); cursor: pointer; font: inherit; }
+      .cc-diagnose-fix b { font-size: 12px; color: var(--cc-ink); }
+      .cc-diagnose-fix small { font-size: 11px; color: var(--cc-muted); line-height: 1.45; }
+      .cc-diagnose-fix:hover:not(:disabled) { border-color: var(--cc-accent); }
+      .cc-diagnose-fix:disabled { opacity: .55; cursor: default; }
+      .cc-diagnose-fix.is-primary { border-color: color-mix(in srgb, var(--cc-accent) 45%, var(--cc-line)); background: var(--cc-accent-soft); }
+      .cc-diagnose-note { font-size: 11px; }
       .cc-maven-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 14px; flex: none; }
       .cc-pick-list { display: flex; flex-direction: column; gap: 6px; max-height: 34vh; overflow: auto; }
       .cc-pick-row { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); }

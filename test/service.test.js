@@ -36,7 +36,7 @@ async function makeConflictRepo(root) {
   assert.notEqual(merge.status, 0)
 }
 
-function fakeMavenRunner(status = 'success') {
+function fakeMavenRunner(status = 'success', log = '') {
   const jobs = new Map()
   const started = []
   return {
@@ -47,9 +47,9 @@ function fakeMavenRunner(status = 'success') {
       // (reading 'mavenCommand')" before Maven ever ran.
       assert.equal(typeof config, 'object')
       assert.notEqual(config, null)
-      started.push({ path: repo.path, command: String(config.mavenCommand || 'mvn') })
+      started.push({ path: repo.path, command: String(config.mavenCommand || 'mvn'), config })
       const id = `job-${started.length}`
-      jobs.set(id, { id, repo: repo.path, status, log: `building ${repo.path}` })
+      jobs.set(id, { id, repo: repo.path, status, log: log || `building ${repo.path}` })
       return { id }
     },
     status(id) {
@@ -410,6 +410,155 @@ test('a failed one-click build can still hand over the jar it did produce', asyn
     assert.ok(packed.packed, `用现有产物打包应当成功：${packed.error}`)
     assert.deepEqual(packed.packed.files.map(file => file.path), ['mall-api.jar'])
     assert.equal(packed.forcedPack, true)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('a diagnosed fix reaches Maven as real arguments', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-fix-'))
+  try {
+    const root = join(workspace, 'sh-mall')
+    await mkdir(root, { recursive: true })
+    git(root, 'init', '-b', 'main')
+    await writeFile(join(root, 'pom.xml'), '<project></project>\n', 'utf8')
+
+    const runner = fakeMavenRunner('success')
+    const service = createCodeCommitService({
+      ctx: fakeContext(workspace, ''),
+      options: {
+        configPath: join(workspace, '.dsh-config.json'),
+        skipPath: join(workspace, '.dsh-skip.json'),
+        mavenRunner: runner,
+      },
+    })
+
+    const batch = await service.startBatchMaven({
+      repos: [{ path: root, name: 'sh-mall', fix: { id: 'clean-rebuild' } }],
+      directory: join(workspace, 'out'),
+    })
+    const done = await waitForBatch(service, batch.id)
+    assert.equal(done.rows[0].status, 'done')
+
+    // The fix id is mapped to arguments on the server; the client never sends
+    // a goal string of its own.
+    assert.equal(runner.started[0].config.mavenGoals, 'clean install')
+    assert.match(runner.started[0].config.mavenArgs, /-U/)
+    assert.equal(done.rows[0].fix.id, 'clean-rebuild')
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('purge-local removes the stale artifact before rebuilding', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-purge-'))
+  try {
+    const root = join(workspace, 'sh-mall')
+    await mkdir(root, { recursive: true })
+    git(root, 'init', '-b', 'main')
+    await writeFile(join(root, 'pom.xml'), '<project></project>\n', 'utf8')
+
+    const localRepo = join(workspace, 'm2')
+    const stale = join(localRepo, 'com', 'epoint', 'sh-mall-api', '1.0.1-SNAPSHOT')
+    await mkdir(stale, { recursive: true })
+    await writeFile(join(stale, 'sh-mall-api-1.0.1-SNAPSHOT.jar'), 'old', 'utf8')
+
+    const runner = fakeMavenRunner('success')
+    runner.buildPlan = () => ({ localRepository: localRepo })
+    const service = createCodeCommitService({
+      ctx: fakeContext(workspace, ''),
+      options: {
+        configPath: join(workspace, '.dsh-config.json'),
+        skipPath: join(workspace, '.dsh-skip.json'),
+        mavenRunner: runner,
+      },
+    })
+
+    const batch = await service.startBatchMaven({
+      repos: [{
+        path: root,
+        name: 'sh-mall',
+        fix: { id: 'purge-local', artifact: { group: 'com.epoint', artifact: 'sh-mall-api', version: '1.0.1-SNAPSHOT' } },
+      }],
+      directory: join(workspace, 'out'),
+    })
+    const done = await waitForBatch(service, batch.id)
+    assert.equal(done.rows[0].status, 'done')
+    // Gone before Maven ran, so the next resolve has to download it again.
+    await assert.rejects(readFile(join(stale, 'sh-mall-api-1.0.1-SNAPSHOT.jar')))
+    assert.equal(done.rows[0].fix.purged, stale)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('rejects a fix id it does not implement', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-fix-bad-'))
+  try {
+    const root = join(workspace, 'sh-mall')
+    await mkdir(root, { recursive: true })
+    git(root, 'init', '-b', 'main')
+    await writeFile(join(root, 'pom.xml'), '<project></project>\n', 'utf8')
+
+    const service = createCodeCommitService({
+      ctx: fakeContext(workspace, ''),
+      options: {
+        configPath: join(workspace, '.dsh-config.json'),
+        skipPath: join(workspace, '.dsh-skip.json'),
+        mavenRunner: fakeMavenRunner('success'),
+      },
+    })
+
+    const error = await service.startBatchMaven({
+      repos: [{ path: root, fix: { id: 'rm -rf /' } }],
+    }).then(() => null, issue => issue)
+    assert.equal(error?.code, 'MAVEN_FIX_UNKNOWN')
+
+    // purge-local without coordinates must not delete anything either.
+    const second = await service.startBatchMaven({
+      repos: [{ path: root, fix: { id: 'purge-local' } }],
+    }).then(() => null, issue => issue)
+    assert.equal(second?.code, 'MAVEN_FIX_NO_ARTIFACT')
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('diagnose explains a failed batch per repo', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-diagnose-'))
+  try {
+    const root = join(workspace, 'sh-mall')
+    await mkdir(root, { recursive: true })
+    git(root, 'init', '-b', 'main')
+    await writeFile(join(root, 'pom.xml'), '<project></project>\n', 'utf8')
+
+    // A failing job's log is what the diagnosis reads.
+    const runner = fakeMavenRunner('failed', [
+      '[INFO] BUILD FAILURE',
+      '[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.3:compile on project sh-mall-action: Compilation failure',
+      '[ERROR] /repo/sh-mall-action/src/main/java/Demo.java:[7,9] 找不到符号',
+      '[ERROR]   符号:   类 DemoDto',
+    ].join('\n'))
+
+    const service = createCodeCommitService({
+      ctx: fakeContext(workspace, ''),
+      options: {
+        configPath: join(workspace, '.dsh-config.json'),
+        skipPath: join(workspace, '.dsh-skip.json'),
+        mavenRunner: runner,
+      },
+    })
+
+    const batch = await service.startBatchMaven({ repos: [{ path: root, name: 'sh-mall' }] })
+    await waitForBatch(service, batch.id)
+
+    const result = service.batchMavenDiagnose({ id: batch.id })
+    assert.equal(result.rows.length, 1)
+    const diagnosis = result.rows[0].diagnosis
+    assert.equal(diagnosis.kind, 'compile')
+    assert.deepEqual(diagnosis.symbols, ['DemoDto'])
+    assert.ok(diagnosis.fixes.length >= 2)
+    assert.equal(diagnosis.fixes.filter(fix => fix.recommended).length, 1)
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }

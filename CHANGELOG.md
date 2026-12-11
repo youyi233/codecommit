@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.28.0] - 2026-12-11
+
+### Added
+
+- **构建失败会自动诊断，并给出点了就能跑的修复。** 以前失败后只能自己猜：是源码错、
+  依赖没下到，还是本地仓库里那个 SNAPSHOT 是旧的。现在对话框顶部直接给结论：
+  - `依赖解析失败：com.epoint:sh-mall-api:1.0.1-SNAPSHOT`
+  - `xxx-action 编译失败：找不到符号 CqYcOrderInfoDto`
+  - 并附一句为什么（`Maven 本地缓存了上次解析失败的结果，不会自动重试` 等）。
+  诊断从日志里认三类证据：依赖解析（`Could not find/resolve artifact`、
+  `was cached in the local repository`）、编译（`Compilation failure` + `符号:`/`symbol:`）、
+  插件（`Failed to execute goal`）。
+- **三个可点的修复**（都会重跑一次构建，跑的就是失败的那些仓库）：
+  | 动作 | 实际执行 | 治什么 |
+  |:--|:--|:--|
+  | 强制更新快照 | `-U` | 远程 SNAPSHOT 是新的，本地缓存过期或记着上次失败 |
+  | 清理重编 | `clean install -U` | target 里是旧 class / 旧 jar |
+  | 删掉本地仓库里的 xxx 再重试 | 删除 `~/.m2/.../<group>/<artifact>/<version>` + `-U` | 本地 jar 缺文件、损坏，或 Maven 拒绝重新下载 |
+  参数由服务端按 id 白名单映射，客户端只能选 id、不能塞 `mvn` 目标；删除目标的坐标
+  必须先通过 `group:artifact:version` 字符校验。
+
+### Fixed
+
+- **Maven 日志里的中文不再是 `����`。** Windows 控制台按 GBK 输出，插件却按 UTF-8
+  解码，于是 `找不到符号`、`程序包不存在` 全变成一串替换字符——恰恰是唯一能说明原因的
+  那行。现在原始字节先留底、读取时再判定编码（UTF-8 失败就按 GBK 解），并给 Maven JVM
+  加 `-Dsun.stdout.encoding=UTF-8`（不动 `file.encoding`，避免改掉 javac 读源码的编码）。
+- 日志缓冲从字符串改成 Buffer，长构建不再因为按字符截断而把多字节汉字切成两半。
+
 ## [1.27.0] - 2026-12-11
 
 ### Added
