@@ -93,3 +93,42 @@ test('streams the model answer into a usable diagnosis', async () => {
   assert.equal(result.provider, 'test')
   assert.equal(result.truncated, false)
 })
+
+test('a thinking model that never writes the answer still gives the user its reasoning', async () => {
+  // The reported failure: 4k completion budget, the whole of it spent on
+  // reasoning, zero text-delta — the panel showed "AI 没有返回内容".
+  const result = await diagnoseWithAi({
+    getLlm: () => ({
+      async *stream() {
+        yield { type: 'reasoning-delta', text: '先看日志：符号 DemoDto 不在本模块。' }
+        yield { type: 'reasoning-delta', text: '它应该在 mall-api 里，先 install 那个模块。' }
+        yield { type: 'finish', reason: { kind: 'max-tokens' } }
+      },
+    }),
+    getModel: () => ({ provider: 'test', model: 'thinking' }),
+    repoName: 'sh-mall',
+    log: LOG,
+    diagnosis: { kind: 'compile', symbols: ['DemoDto'], issues: [] },
+  })
+  assert.equal(result.cause, '')
+  assert.equal(result.thinkingOnly, true)
+  assert.equal(result.truncated, true)
+  assert.match(result.analysis, /mall-api/)
+})
+
+test('an empty answer with no reasoning names the real cause', async () => {
+  const silent = () => ({
+    async *stream() {
+      yield { type: 'finish', reason: { kind: 'max-tokens' } }
+    },
+  })
+  await assert.rejects(
+    diagnoseWithAi({
+      getLlm: silent,
+      getModel: () => ({ provider: 'test', model: 'fake' }),
+      repoName: 'sh-mall',
+      log: LOG,
+    }),
+    issue => issue.code === 'AI_EMPTY' && /token/.test(issue.message),
+  )
+})

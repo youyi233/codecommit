@@ -3965,26 +3965,36 @@ window.__ModuleLoader__.load({
                 : null),
             h('p', null, failedDiagnosis.detail),
             diagIssues.length > 0 ? h('div', { className: 'cc-diag-block' },
-              h('div', { className: 'cc-diag-label' }, `问题代码（${diagIssues.length} 处，点击打开）`),
+              h('div', { className: 'cc-diag-label' },
+                `问题代码（${diagIssues.length} 处`
+                + `${diagIssues.some(issue => issue.insideRepo !== false) ? '，点击打开' : '，文件不在本仓库'}）`),
               h('div', { className: 'cc-diag-list' },
-                diagIssues.slice(0, 8).map(issue => h('button', {
-                  type: 'button',
-                  key: `${issue.path}:${issue.line}:${issue.column}`,
-                  className: 'cc-diag-file',
-                  title: `${issue.file}:${issue.line}:${issue.column}`,
-                  disabled: !onOpenFile,
-                  onClick: () => onOpenFile?.({
-                    repo: diagRow.path,
-                    path: issue.path,
-                    name: String(issue.path).split('/').pop(),
-                    line: issue.line,
-                    query: issue.symbol || '',
-                  }),
-                },
-                h('span', { className: 'cc-diag-file-msg' },
-                  issue.message || (issue.symbol ? `找不到符号 ${issue.symbol}` : '编译错误')),
-                h('code', null, `${issue.path}:${issue.line}:${issue.column}`),
-                issue.symbol ? h('span', { className: 'cc-diag-file-sym' }, issue.symbol) : null)))) : null,
+                diagIssues.slice(0, 8).map(issue => {
+                  // javac can point at a file that lives in another checkout; a
+                  // link there used to fail with "文件路径必须是仓库内的相对路径".
+                  const inRepo = issue.insideRepo !== false
+                  const where = !inRepo && issue.module ? `${issue.module} · ${issue.path}` : issue.path
+                  return h('button', {
+                    type: 'button',
+                    key: `${issue.path}:${issue.line}:${issue.column}`,
+                    className: 'cc-diag-file' + (inRepo ? '' : ' is-outside'),
+                    title: inRepo
+                      ? `${issue.path}:${issue.line}:${issue.column}`
+                      : `${issue.file}:${issue.line} — 这个文件不在当前仓库，先在定义它的仓库或模块里构建`,
+                    disabled: !onOpenFile || !inRepo,
+                    onClick: () => onOpenFile?.({
+                      repo: diagRow.path,
+                      path: issue.path,
+                      name: String(issue.path).split('/').pop(),
+                      line: issue.line,
+                      query: issue.symbol || '',
+                    }),
+                  },
+                  h('span', { className: 'cc-diag-file-msg' },
+                    issue.message || (issue.symbol ? `找不到符号 ${issue.symbol}` : '编译错误')),
+                  h('code', null, `${where}:${issue.line}:${issue.column}`),
+                  issue.symbol ? h('span', { className: 'cc-diag-file-sym' }, issue.symbol) : null)
+                }))) : null,
             diagUpstreams.length > 0 ? h('div', { className: 'cc-diag-block' },
               h('div', { className: 'cc-diag-label' }, '缺失的类在另一个仓库（点击查看定义）'),
               h('div', { className: 'cc-diag-list' },
@@ -4029,7 +4039,12 @@ window.__ModuleLoader__.load({
                 h(Icon, { name: 'alert', size: 15 }), h('span', null, ai.error)) : null,
               ai?.loading ? h('p', { className: 'cc-muted' }, '正在把错误日志和出错源码发给当前模型…') : null,
               ai?.data ? h('div', { className: 'cc-diag-ai-body' },
-                h('b', null, ai.data.cause || '模型没有给出明确的结论'),
+                h('b', null, ai.data.cause
+                  || (ai.data.thinkingOnly ? '模型只输出了推理过程，没给出结论' : '模型没有给出明确的结论')),
+                ai.data.thinkingOnly
+                  ? h('small', { className: 'cc-muted' },
+                    '下面是它的思考摘录（可能被上限截断），只能当线索，不要把其中的猜测当结论。')
+                  : null,
                 ai.data.analysis ? h('p', null, ai.data.analysis) : null,
                 ai.data.steps?.length > 0
                   ? h('ol', null, ai.data.steps.map((step, index) => h('li', { key: index }, step)))
@@ -6557,6 +6572,7 @@ window.__ModuleLoader__.load({
       .cc-diag-file { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border: 1px dashed var(--cc-line); border-radius: 7px; background: var(--cc-surface); text-align: left; font: inherit; cursor: pointer; min-width: 0; }
       .cc-diag-file:hover:not(:disabled) { border-color: var(--cc-accent); }
       .cc-diag-file:disabled { cursor: default; }
+      .cc-diag-file.is-outside { border-style: solid; opacity: .7; }
       .cc-diag-file-msg { flex: 1 1 auto; min-width: 0; font-size: 11.5px; line-height: 1.45; color: var(--cc-ink); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
       .cc-diag-file code { flex: 0 1 auto; max-width: 55%; font: 10.5px/1.4 Consolas, "Cascadia Code", monospace; color: var(--cc-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .cc-diag-file-sym { flex: none; padding: 1px 5px; border-radius: 5px; font: 10.5px/1.4 Consolas, "Cascadia Code", monospace; color: var(--cc-danger); background: var(--cc-accent-soft); }

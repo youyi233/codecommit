@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.30.0] - 2026-12-11
+
+### Fixed
+
+- **点开「问题代码」报「文件路径必须是仓库内的相对路径」。** javac 打印的路径在
+  Windows 上会出现三种写法：`D:/proj/src/Foo.java`、`/D:/proj/src/Foo.java`（Git Bash
+  启动的 Maven），以及 `C:/D:/proj/src/Foo.java`（POSIX 形式被按当前盘符解析后的残留）。
+  旧代码直接拿它做 `path.relative()`，第三种会得到一条**绝对路径**，而判断条件只看
+  有没有以 `..` 开头，于是被当成「在仓库内」，链接把绝对路径发给 `/file`，直接报错。
+  现在先规范化盘符（去掉前导 `/`、去掉重复盘符），并用 `isAbsolute()` 判定；判定为
+  仓库外时按钮置灰并注明「文件不在当前仓库」，不再给出会失败的链接。
+- **AI 排查报「AI 没有返回内容」。** 带思考的模型会把 completion 预算先花在
+  reasoning 上，`4000` token 有时一点正文都不剩，流以 `max-tokens` 结束。现在：
+  - `reasoning-delta` 也会被收集，正文为空但有思考时，把思考摘录交给面板展示，并标明
+    「只输出了推理过程，当线索看」，不再是红色空错误；
+  - 预算提到 `8000` token；
+  - 真的什么都没输出时，错误文案直接说明是 token 上限被思考吃掉了。
+
+### Changed
+
+- 诊断里「问题代码」的标题按情况变化：都能点时写「点击打开」，全在仓库外时写
+  「文件不在本仓库」；仓库外的条目在代码位置上显示 `模块 · src/...`，便于判断该先构建谁。
+
 ## [1.29.0] - 2026-12-11
 
 ### Added

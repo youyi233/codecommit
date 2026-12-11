@@ -683,3 +683,53 @@ test('a class defined in another repo is reported as the upstream to build first
     await rm(workspace, { recursive: true, force: true })
   }
 })
+
+test('javac paths in POSIX or double-drive shape still resolve inside the repo', async () => {
+  // Windows only: the shapes being normalised are Win32 drive prefixes.
+  if (process.platform !== 'win32') return
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-paths-'))
+  try {
+    const root = join(workspace, 'sh-mall')
+    await mkdir(join(root, 'src/main/java/demo'), { recursive: true })
+    git(root, 'init', '-b', 'main')
+    await writeFile(join(root, 'pom.xml'), '<project></project>\n', 'utf8')
+    await writeFile(join(root, 'src/main/java/demo/Demo.java'), 'package demo;\nclass Demo { int x = missing; }\n', 'utf8')
+    git(root, 'add', '-A')
+
+    const native = join(root, 'src/main/java/demo/Demo.java').replace(/\\/g, '/')
+    const drive = /^([A-Za-z]):/.exec(native)[1]
+    // What a Git Bash spawned Maven prints, and the residue a POSIX path leaves
+    // when it gets resolved against the current drive.
+    const posix = `/${native}`
+    const doubled = native.replace(/^([A-Za-z]):/, `$1:/${drive}:`)
+
+    const runner = fakeMavenRunner('failed', [
+      '[INFO] BUILD FAILURE',
+      '[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.3:compile on project sh-mall: Compilation failure',
+      `[ERROR] ${posix}:[2,20] 找不到符号`,
+      '[ERROR]   符号:   变量 missing',
+      `[ERROR] ${doubled}:[2,29] 找不到符号`,
+      '[ERROR]   符号:   变量 missing',
+    ].join('\n'))
+
+    const service = createCodeCommitService({
+      ctx: fakeContext(workspace, ''),
+      options: {
+        configPath: join(workspace, '.dsh-config.json'),
+        skipPath: join(workspace, '.dsh-skip.json'),
+        mavenRunner: runner,
+      },
+    })
+
+    const batch = await service.startBatchMaven({ repos: [{ path: root, name: 'sh-mall' }] })
+    await waitForBatch(service, batch.id)
+    const diagnosis = (await service.batchMavenDiagnose({ id: batch.id })).rows[0].diagnosis
+    const paths = diagnosis.issues.map(issue => issue.path)
+    assert.deepEqual(paths, ['src/main/java/demo/Demo.java', 'src/main/java/demo/Demo.java'])
+    assert.ok(diagnosis.issues.every(issue => issue.insideRepo === true))
+    // The polluted prefix must not leak into the link the user clicks.
+    assert.ok(diagnosis.issues.every(issue => !/:\/[A-Za-z]:\//.test(issue.path)))
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
