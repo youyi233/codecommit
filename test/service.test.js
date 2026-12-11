@@ -371,3 +371,46 @@ test('one repo through the batch queue builds and packs an update package', asyn
     await rm(workspace, { recursive: true, force: true })
   }
 })
+
+test('a failed one-click build can still hand over the jar it did produce', async t => {
+  if (!locateRar()) {
+    t.skip('没有安装 WinRAR，跳过真实打包')
+    return
+  }
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-repack-'))
+  try {
+    const root = join(workspace, 'ztb-mall')
+    // The action module failed to compile, but api and service did build and
+    // left fresh jars behind — exactly the screenshot that started this.
+    await mkdir(join(root, 'mall-api', 'target'), { recursive: true })
+    git(root, 'init', '-b', 'main')
+    await writeFile(join(root, 'pom.xml'), '<project></project>\n', 'utf8')
+    await writeFile(join(root, 'mall-api', 'target', 'mall-api.jar'), 'jar-bytes', 'utf8')
+
+    const service = createCodeCommitService({
+      ctx: fakeContext(workspace, ''),
+      options: {
+        configPath: join(workspace, '.dsh-config.json'),
+        skipPath: join(workspace, '.dsh-skip.json'),
+        mavenRunner: fakeMavenRunner('failed'),
+      },
+    })
+
+    const batch = await service.startBatchMaven({
+      repos: [{ path: root, name: 'ztb-mall' }],
+      directory: join(workspace, 'out'),
+    })
+    const failed = await waitForBatch(service, batch.id)
+    assert.equal(failed.rows[0].status, 'failed')
+    assert.equal(failed.packed, null)
+    // Nobody has to guess why there is no package.
+    assert.match(failed.error, /ztb-mall/)
+
+    const packed = await service.batchMavenRepack({ id: batch.id })
+    assert.ok(packed.packed, `用现有产物打包应当成功：${packed.error}`)
+    assert.deepEqual(packed.packed.files.map(file => file.path), ['mall-api.jar'])
+    assert.equal(packed.forcedPack, true)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})

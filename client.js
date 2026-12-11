@@ -3674,6 +3674,9 @@ window.__ModuleLoader__.load({
       const [packName, setPackName] = useState('')
       const [starting, setStarting] = useState(false)
       const [cancelling, setCancelling] = useState(false)
+      const [repacking, setRepacking] = useState(false)
+      const [restarting, setRestarting] = useState(false)
+      const [onlyErrors, setOnlyErrors] = useState(false)
       const [error, setError] = useState('')
       const logRef = useRef(null)
 
@@ -3688,12 +3691,25 @@ window.__ModuleLoader__.load({
       const finished = rows.filter(row => row.status === 'done' || row.status === 'failed').length
       const activeRow = rows.find(row => row.status === 'running')
       const lastLog = activeRow?.log || [...rows].reverse().find(row => row.log)?.log || ''
+      // A failed install buries the one useful line under a few hundred [INFO]
+      // ones; the filter keeps the compile error in view.
+      const logErrorLines = String(lastLog).split('\n')
+        .filter(line => /\[ERROR\]|BUILD FAILURE|^\[WARNING\]/.test(line))
+      const shownLog = onlyErrors
+        ? logErrorLines.join('\n')
+        : String(lastLog).split('\n').slice(-300).join('\n')
       const packed = batch?.packed || null
       const total = rows.length || 1
       // One repo reached this dialog from the detail toolbar, not from the
       // batch picker; the same queue and packer run, only the wording changes.
       const single = rows.length === 1
       const rowName = rows[0]?.name || ''
+      // A failed install is a normal outcome, not a dead end: either rebuild the
+      // rows that failed, or pack the modules that did compile.
+      const failedRows = rows.filter(row => row.status === 'failed')
+      const finishedAll = Boolean(batch) && !running
+      const failedOnly = finishedAll && !packed
+      const packing = running && String(batch?.note || '').includes('打包')
 
       useEffect(() => {
         if (!id) return undefined
@@ -3758,18 +3774,57 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /** Rebuild only the rows that failed; the good ones are already built. */
+      async function retryFailed() {
+        setRestarting(true)
+        setError('')
+        try {
+          const targets = failedRows.length > 0 ? failedRows : rows
+          const created = await api('/batch/maven/start', {
+            repos: targets.map(row => ({ repo: row.path, name: row.name })),
+            directory: (batch?.directory || packDir.trim()) || undefined,
+            name: (batch?.name || packName.trim()) || undefined,
+          })
+          setBatch(created)
+          setId(created.id)
+          onStarted?.(created.id)
+        } catch (retryError) {
+          setError(retryError.message)
+        } finally {
+          setRestarting(false)
+        }
+      }
+
+      /** Ship the modules that compiled, without rebuilding the broken one. */
+      async function repack() {
+        if (!id) {
+          setError('先跑一次构建再打包。')
+          return
+        }
+        setRepacking(true)
+        setError('')
+        try {
+          setBatch(await api('/batch/maven/repack', { id }))
+        } catch (repackError) {
+          setError(repackError.message)
+        } finally {
+          setRepacking(false)
+        }
+      }
+
       const statusText = status => status === 'done' ? '成功'
         : status === 'failed' ? '失败'
           : status === 'running' ? '构建中' : '等待'
 
       const headline = single
         ? (!batch ? `${rowName} · 构建后打包`
-          : running ? `构建并打包中${activeRow ? ` · ${activeRow.note || '构建中…'}` : ''}`
+          : running ? (packing ? '打包中…' : `构建并打包中${activeRow ? ` · ${activeRow.note || '构建中…'}` : ''}`)
             : batch.status === 'cancelled' ? '构建已取消'
               : packed ? `已构建并打包 ${packed.files.length} 个产物`
-                : '构建已结束')
+                : '构建失败，没有出包')
         : (!batch ? `${rows.length} 个仓库依次构建`
-          : running ? `构建中 ${finished}/${rows.length}${activeRow ? ` · ${activeRow.name}` : ''}`
+          : running ? (packing ? `打包中… ${finished}/${rows.length}`
+            : `构建中 ${finished}/${rows.length}${activeRow ? ` · ${activeRow.name}` : ''}`)
             : batch.status === 'cancelled' ? '构建已取消'
               : `已完成 ${finished}/${rows.length}`)
 
@@ -3790,7 +3845,7 @@ window.__ModuleLoader__.load({
             h('span', {
               className: 'cc-maven-status',
               'data-status': !batch ? 'idle' : batch.status === 'done' ? (packed ? 'success' : 'failed') : batch.status,
-            }, !batch ? '未开始' : batch.status === 'running' ? '构建中' : batch.status === 'done' ? (packed ? '已打包' : '已结束') : '已取消'),
+            }, !batch ? '未开始' : batch.status === 'running' ? (packing ? '打包中' : '构建中') : batch.status === 'done' ? (packed ? '已打包' : '已结束') : '已取消'),
             h('button', {
               type: 'button',
               className: 'cc-icon-btn',
@@ -3802,6 +3857,10 @@ window.__ModuleLoader__.load({
             h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
           batch?.error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
             h(Icon, { name: 'alert', size: 16 }), h('span', null, batch.error)) : null,
+          failedOnly ? h('div', { className: 'cc-banner cc-banner-warn', style: { margin: 0 } },
+            h(Icon, { name: 'alert', size: 16 }),
+            h('span', null, '失败多半是编译错误：改完点「重新构建」。如果出错的模块不是这次要发的，'
+              + '可以直接用其余模块刚编好的产物打包——出错模块自己的 jar 是上一次构建留下的。')) : null,
           batch ? h('div', { className: 'cc-task-track' },
             h('span', {
               className: 'cc-task-bar',
@@ -3838,6 +3897,9 @@ window.__ModuleLoader__.load({
               h('b', null, `已打包 ${packed.files.length} 个产物`),
               packed.empty?.length
                 ? h('small', null, ` · ${packed.empty.length} 个仓库没有产物，已跳过`)
+                : null,
+              batch?.forcedPack
+                ? h('small', null, ' · 用的是现有产物，失败模块可能是旧包')
                 : null),
             h('code', { title: packed.archive }, packed.archive),
             h(Button, {
@@ -3850,16 +3912,29 @@ window.__ModuleLoader__.load({
                 .catch(revealError => setError(revealError.message)),
             }, '打开文件夹')) : null,
           lastLog
-            ? h('pre', { className: 'cc-maven-log', ref: logRef },
-              lastLog.split('\n').slice(-300).join('\n'))
+            ? h(React.Fragment, null,
+              h('div', { className: 'cc-log-head' },
+                h('label', { className: 'cc-log-filter' },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: onlyErrors,
+                    onChange: event => setOnlyErrors(event.target.checked),
+                  }),
+                  h('span', null, `只看错误（${logErrorLines.length} 行）`))),
+              h('pre', { className: 'cc-maven-log', ref: logRef },
+                shownLog || (onlyErrors ? '这段日志里没有 [ERROR] 行。' : '等待 Maven 输出…')))
             : null),
         h('div', { className: 'cc-maven-footer' },
           h('span', { className: 'cc-muted' },
             running
               ? '关闭窗口不会终止构建，底部任务条可以随时回到这里。'
-              : single
-                ? '构建成功后自动打包；构建失败就没有更新包。'
-                : '失败的仓库不会进更新包，成功的照常打包。'),
+              : failedOnly
+                ? (failedRows.length > 0
+                  ? `${failedRows.length} 个仓库构建失败。`
+                  : '构建没有成功，也没有出包。')
+                : single
+                  ? '构建成功后自动打包；构建失败就没有更新包。'
+                  : '失败的仓库不会进更新包，成功的照常打包。'),
           h('div', { className: 'cc-inline-actions' },
             h(Button, { onClick: onClose }, running ? '收起到后台' : '关闭'),
             running ? h(Button, {
@@ -3873,9 +3948,22 @@ window.__ModuleLoader__.load({
               onClick: start,
               disabled: starting || running,
             }, starting ? '启动中…' : '开始 install + 打包') : null,
-            batch && !running ? h(Button, {
+            failedOnly ? h(Button, {
+              icon: 'refresh',
+              onClick: retryFailed,
+              disabled: restarting || repacking,
+              title: '只重跑构建失败的仓库',
+            }, restarting ? '启动中…' : '重新构建') : null,
+            failedOnly ? h(Button, {
               tone: 'primary',
               icon: 'package',
+              onClick: repack,
+              disabled: restarting || repacking,
+              title: '不重新构建，直接打包 target 里现有的产物',
+            }, repacking ? '打包中…' : '用现有产物打包') : null,
+            finishedAll && packed ? h(Button, {
+              tone: 'primary',
+              icon: 'check',
               onClick: onClose,
             }, '完成') : null))))
     }
@@ -6248,6 +6336,9 @@ window.__ModuleLoader__.load({
       .cc-maven-grid strong { font-size: 11.5px; font-weight: 550; overflow-wrap: anywhere; }
       .cc-maven-note { margin: 0; font-size: 10.8px; line-height: 1.5; }
       .cc-maven-log { margin: 0; padding: 9px 10px; border-radius: 8px; background: #0b1220; color: #cbd5e1; min-height: 180px; max-height: 34vh; overflow: auto; font: 10.5px/1.55 Consolas, "Cascadia Code", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .cc-log-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .cc-log-filter { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--cc-muted); cursor: pointer; }
+      .cc-log-filter input { margin: 0; cursor: pointer; }
       .cc-maven-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 14px; flex: none; }
       .cc-pick-list { display: flex; flex-direction: column; gap: 6px; max-height: 34vh; overflow: auto; }
       .cc-pick-row { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); }

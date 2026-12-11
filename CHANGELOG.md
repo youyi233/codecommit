@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.27.0] - 2026-12-11
+
+### Added
+
+- **构建失败后能接着处理，不再是死胡同。** 以前 install 一失败就只剩
+  「所有仓库都构建失败，没有可打包的产物」和一颗关闭按钮，多模块工程里
+  `action` 编译不过、`api`/`service` 明明编好了也发不出去。现在：
+  - 横幅点名失败仓库和原因（`构建失败：xxx · Maven 退出码 1`），并给出下一步；
+  - 日志区加了 **只看错误** 勾选，只留 `[ERROR]` / `[WARNING]` / `BUILD FAILURE`，
+    几百行 `[INFO]` 不再埋掉编译错误；
+  - **重新构建**：只重跑失败的那些仓库，已成功的不重复跑；
+  - **用现有产物打包**：不重新构建，直接把 `target` 里现有产物打成更新包。
+    失败模块自己的 jar 可能是上一次构建留下的，所以这条永远需要显式点击，
+    生成的包里也会标注「用的是现有产物，失败模块可能是旧包」。
+- 新增 `POST /batch/maven/repack`（工具动作 `batchrepack`）。打包期间批次状态回到
+  running，对话框照常轮询到出包完成；打包失败只写回错误，不丢任务。
+
 ## [1.26.0] - 2026-12-11
 
 ### Added

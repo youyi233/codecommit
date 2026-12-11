@@ -224,3 +224,118 @@ test('latest status prefers the running batch over a finished one', async () => 
   assert.equal(batchRunner.status().id, second.id)
   batchRunner.cancel(second.id)
 })
+
+test('a failed install names the failing repo instead of a dead end', async () => {
+  const runner = fakeMaven({ '/repo/a': 'failed' })
+  const batchRunner = createBatchMavenRunner({
+    mavenRunner: runner,
+    prepare,
+    pack: async () => {
+      throw new Error('a failed build must not pack on its own')
+    },
+    pollMs: 2,
+  })
+
+  const started = batchRunner.start({ repos: [{ repo: '/repo/a', name: 'ztb-mall' }] })
+  const done = await waitFor(() => {
+    const current = batchRunner.status(started.id)
+    return current.status === 'done' ? current : null
+  })
+
+  assert.equal(done.packed, null)
+  assert.match(done.error, /ztb-mall/)
+  // The point of the message: the next step is obvious from the dialog.
+  assert.match(done.error, /重新构建|现有产物/)
+})
+
+test('repacks the artifacts a failed install already produced', async () => {
+  const runner = fakeMaven({ '/repo/a': 'failed' })
+  const calls = []
+  const batchRunner = createBatchMavenRunner({
+    mavenRunner: runner,
+    prepare,
+    pack: async input => {
+      calls.push(input)
+      return { archive: '/out/x.rar', files: [{ path: 'api.jar' }], empty: [] }
+    },
+    pollMs: 2,
+  })
+
+  const started = batchRunner.start({ repos: [{ repo: '/repo/a', name: 'a' }] })
+  await waitFor(() => batchRunner.status(started.id).status === 'done')
+  // Failure never packs by itself; the user has to ask for it.
+  assert.equal(calls.length, 0)
+
+  const packed = await batchRunner.repack(started.id)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].repos, [{ path: '/repo/a', name: 'a' }])
+  assert.equal(packed.packed.archive, '/out/x.rar')
+  assert.equal(packed.error, '')
+  // Flagged so the dialog can admit the failed module's jar may be stale.
+  assert.equal(packed.forcedPack, true)
+})
+
+test('repack can stay limited to the repos that built', async () => {
+  const runner = fakeMaven({ '/repo/a': 'success', '/repo/b': 'failed' })
+  const calls = []
+  const batchRunner = createBatchMavenRunner({
+    mavenRunner: runner,
+    prepare,
+    pack: async input => {
+      calls.push(input)
+      return { archive: '/out/y.rar', files: [{ path: 'a.jar' }], empty: [] }
+    },
+    pollMs: 2,
+  })
+
+  const started = batchRunner.start({ repos: [{ repo: '/repo/a', name: 'a' }, { repo: '/repo/b', name: 'b' }] })
+  await waitFor(() => batchRunner.status(started.id).status === 'done')
+  const packed = await batchRunner.repack(started.id, { includeFailed: false })
+  assert.deepEqual(calls[0].repos.map(repo => repo.name), ['a'])
+  assert.equal(packed.forcedPack, false)
+})
+
+test('repack reports a packing failure without losing the batch', async () => {
+  const runner = fakeMaven({ '/repo/a': 'failed' })
+  const batchRunner = createBatchMavenRunner({
+    mavenRunner: runner,
+    prepare,
+    pack: async () => {
+      throw new Error('这些仓库的 target 目录里没有 jar / war / zip 产物')
+    },
+    pollMs: 2,
+  })
+
+  const started = batchRunner.start({ repos: [{ repo: '/repo/a', name: 'a' }] })
+  await waitFor(() => batchRunner.status(started.id).status === 'done')
+  const packed = await batchRunner.repack(started.id)
+  assert.equal(packed.packed, null)
+  assert.match(packed.error, /打包失败/)
+  assert.match(packed.error, /没有 jar/)
+  // Still a finished batch, so the dialog can offer another attempt.
+  assert.equal(packed.status, 'done')
+})
+
+test('repack refuses while the queue is still building', async () => {
+  const runner = fakeMaven({ '/repo/a': 'running' })
+  const batchRunner = createBatchMavenRunner({
+    mavenRunner: runner,
+    prepare,
+    pack: async () => ({ archive: '/x.rar', files: [], empty: [] }),
+    pollMs: 2,
+  })
+  const started = batchRunner.start({ repos: [{ repo: '/repo/a' }] })
+  await waitFor(() => batchRunner.status(started.id).rows[0].status === 'running')
+  await assert.rejects(batchRunner.repack(started.id), /还在运行/)
+  batchRunner.cancel(started.id)
+})
+
+test('repack of an unknown batch returns null', async () => {
+  const batchRunner = createBatchMavenRunner({
+    mavenRunner: fakeMaven({}),
+    prepare,
+    pack: async () => ({ archive: '/x.rar', files: [], empty: [] }),
+    pollMs: 2,
+  })
+  assert.equal(await batchRunner.repack('missing'), null)
+})
