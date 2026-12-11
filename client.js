@@ -4072,8 +4072,9 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'cc-search-hints' },
         h('div', { className: 'cc-hint-card' },
           h('span', { className: 'cc-hint-icon' }, h(Icon, { name: 'file', size: 18 })),
-          h('strong', null, '先按文件名找'),
-          h('p', null, '输入文件名或路径片段，例如 service、src/api、README。')),
+          h('strong', null, '文件名、通配符、接口路径'),
+          h('p', null, 'service、src/api、README；Control*Action 按通配符匹配；'
+            + '/yichang/basicinfo_index/getbannernotice 找不到同名文件时改按接口路径找 Controller。')),
         h('div', { className: 'cc-hint-card' },
           h('span', { className: 'cc-hint-icon' }, h(Icon, { name: 'search', size: 18 })),
           h('strong', null, '再按内容找'),
@@ -4150,13 +4151,20 @@ window.__ModuleLoader__.load({
         }
       }, [query, mode, repoFilter, workspace])
 
+      // Endpoint hits carry the request path, which the snippet usually does not
+      // contain literally (the segments are split across class and method
+      // annotations), so mark the last segment instead of the whole query.
+      const markQuery = data?.fallback === 'endpoint'
+        ? (String(data.query || '').split('/').filter(Boolean).pop() || data.query)
+        : data?.query || query.trim()
+
       function openResult(item) {
         setViewer({
           repo: item.repo,
           path: item.path,
           name: item.name,
           line: item.line || 1,
-          query: data?.query || query.trim(),
+          query: markQuery,
         })
       }
 
@@ -4174,7 +4182,7 @@ window.__ModuleLoader__.load({
               ref: inputRef,
               value: query,
               onChange: event => setQuery(event.target.value),
-              placeholder: mode === 'name' ? '输入文件名或路径片段…' : '输入要搜索的代码内容…',
+              placeholder: mode === 'name' ? '文件名、通配符（Control*Action）或接口路径（/a/b/c）…' : '输入要搜索的代码内容…',
               'aria-label': mode === 'name' ? '按文件名搜索' : '按内容搜索',
               spellCheck: false,
             }),
@@ -4227,7 +4235,14 @@ window.__ModuleLoader__.load({
                 : !query.trim() ? h(SearchHints)
                   : data ? h('div', { className: 'cc-search-results-wrap' },
                     h('div', { className: 'cc-search-meta' },
-                      h('strong', null, data.totalMatches === 0 ? '没有找到结果' : `找到 ${formatCount(data.totalMatches)} 个${mode === 'name' ? '文件' : '匹配'}`),
+                      h('strong', null, data.totalMatches === 0
+                        ? '没有找到结果'
+                        : data.fallback === 'endpoint'
+                          ? `按接口路径找到 ${formatCount(data.totalMatches)} 处`
+                          : `找到 ${formatCount(data.totalMatches)} 个${mode === 'name' ? '文件' : '匹配'}`),
+                      data.fallback === 'endpoint'
+                        ? h('span', { className: 'cc-muted' }, '没有同名文件，改按接口路径匹配')
+                        : null,
                       h('span', { className: 'cc-muted' }, `${data.searchedRepos} 个仓库 · ${data.elapsedMs} ms`),
                       data.truncated ? h('span', { className: 'cc-search-truncated' }, '仅显示前 200 条，请缩小关键词') : null),
                     data.results.length === 0
@@ -4242,9 +4257,9 @@ window.__ModuleLoader__.load({
                         h('span', { className: 'cc-result-icon' }, h(Icon, { name: 'file', size: 16 })),
                         h('span', { className: 'cc-result-main' },
                           h('span', { className: 'cc-result-title' },
-                            h('strong', null, MarkText({ text: item.name, query: data.query })),
+                            h('strong', null, MarkText({ text: item.name, query: markQuery })),
                             item.line ? h('span', { className: 'cc-result-line' }, `第 ${item.line} 行`) : null),
-                          item.text ? h('span', { className: 'cc-result-snippet' }, MarkText({ text: item.text, query: data.query })) : null,
+                          item.text ? h('span', { className: 'cc-result-snippet' }, MarkText({ text: item.text, query: markQuery })) : null,
                           h('span', { className: 'cc-result-path' }, item.path)),
                         h('span', { className: 'cc-result-repo' }, item.repoName))))) : null),
         viewer ? h(FileViewer, {

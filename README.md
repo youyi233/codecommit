@@ -144,6 +144,15 @@ dsh plugin --profile web add github:youyi233/codecommit
 - `YiChangProductIndexSearchUtil`：直接定位到 Java 文件。
 - `application-sh.yml`：按配置文件名查找。
 - `src/api`：按目录或路径片段查找。
+- `Control*Action`：通配符。`*` 匹配任意长度、`?` 匹配一个字符，
+  一次列出 `CgOrderControllerAction`、`BannerControllerAction` 这一类。
+- `^CgOrder.*Action\.java$`：写了别的正则语法（`^ $ [ ] ( ) | + \ .*`）时，
+  整条按正则处理，`*` 恢复原本含义。两种写法不会互相干扰。
+- `/yichang/basicinfo_index/getbannernotice`：**接口路径**。没有文件名能匹配时，
+  自动改按接口路径搜：先找含最后一段（`getbannernotice`）的文件，再要求文件里
+  `yichang`、`basicinfo_index` 都在——所以类上 `@RequestMapping("/yichang")`、
+  方法上 `@RequestMapping("/basicinfo_index/getbannernotice")` 这种拆开的写法也能
+  命中，结果直接落到那行注解。
 
 结果会显示仓库、文件路径和目录；点击后在查看器中打开。
 

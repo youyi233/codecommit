@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.25.0] - 2026-12-11
+
+### Added
+
+- **文件名搜索支持通配符和正则。** `Control*Action` 一次列出
+  `CgOrderControllerAction`、`BannerControllerAction` 这一类；`?` 匹配单个字符。
+  写了别的正则语法（`^ $ [ ] ( ) | + \ .*`）时整条按正则处理——这时 `*` 就是正则
+  自己的含义，不会和通配符打架。
+- **按接口路径找 Controller。** 输入
+  `/yichang/basicinfo_index/getbannernotice` 这类请求路径时，文件名里当然找不到，
+  于是自动改按接口路径匹配：先找含最后一段的文件，再要求其余各段在该文件里都有。
+  类上 `@RequestMapping("/yichang")`、方法上
+  `@RequestMapping("/basicinfo_index/getbannernotice")` 这种拆开的写法一样能命中，
+  结果直接定位到注解那一行。
+- 这条兜底只在**文件名搜索没有结果**且查询至少两段路径时才触发，所以 `src/api`
+  仍然表示"找这个目录"，不会被当成接口。
+
 ## [1.24.0] - 2026-12-11
 
 ### Changed
