@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.23.2] - 2026-12-11
+
+### Fixed
+
+- **批量构建全部成功，却卡在打包：`构建已完成，但打包失败：请选择一个仓库。`**
+  队列把成功的仓库以 `{ path, name }` 交给打包入口，而 `packageUpdate()` 只读
+  `item.repo`，拿到 `undefined` 就调用 `resolveRepo()`，于是撞上「请选择一个仓库」。
+  打包入口现在同时接受 `{ repo }`、`{ path }` 和裸路径——对话框、工具调用、批量队列
+  三种写法都能用，不用再靠调用方对齐字段名。
+
 ## [1.23.1] - 2026-12-10
 
 ### Fixed

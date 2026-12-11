@@ -294,6 +294,36 @@ test('batch maven hands every queued repo its own resolved config', async () => 
     assert.deepEqual(done.rows.map(row => row.name), names)
     assert.deepEqual(runner.started.map(item => basename(item.path)), names)
     assert.ok(runner.started.every(item => item.command === 'mvn'))
+    // Packing may still fail here (no target/ artifacts, or no Rar.exe on this
+    // machine), but it has to get past repo resolution: the queue hands the
+    // packer `{ path, name }`, which the packer once refused as "no repo".
+    assert.doesNotMatch(done.error, /请选择一个仓库/)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('packing accepts a repo as { repo }, { path } or a bare path', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-package-shape-'))
+  try {
+    const root = join(workspace, 'sh-mall')
+    await mkdir(root, { recursive: true })
+    git(root, 'init', '-b', 'main')
+    const service = createCodeCommitService({
+      ctx: fakeContext(workspace, ''),
+      options: { configPath: join(workspace, '.dsh-config.json'), skipPath: join(workspace, '.dsh-skip.json') },
+    })
+    const directory = join(workspace, 'out')
+
+    // Whatever happens next (empty target/ or missing Rar.exe), it must not be
+    // the repo lookup that fails.
+    const codes = []
+    for (const item of [{ repo: root }, { path: root }, root]) {
+      const error = await service.packageUpdate({ repos: [item], directory }).then(() => null, e => e)
+      codes.push(error?.code || 'ok')
+    }
+    assert.deepEqual(codes.filter(code => code === 'NO_REPO'), [])
+    assert.equal(new Set(codes).size, 1, `三种写法应当得到同一个结果：${codes.join(', ')}`)
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }
