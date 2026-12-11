@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createCodeCommitService } from '../lib/service.js'
+import { locateRar } from '../lib/package.js'
 
 function git(cwd, ...args) {
   const result = spawnSync('git', ['-c', 'core.quotepath=false', ...args], {
@@ -324,6 +325,48 @@ test('packing accepts a repo as { repo }, { path } or a bare path', async () => 
     }
     assert.deepEqual(codes.filter(code => code === 'NO_REPO'), [])
     assert.equal(new Set(codes).size, 1, `三种写法应当得到同一个结果：${codes.join(', ')}`)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('one repo through the batch queue builds and packs an update package', async t => {
+  if (!locateRar()) {
+    t.skip('没有安装 WinRAR，跳过真实打包')
+    return
+  }
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-oneclick-'))
+  try {
+    const root = join(workspace, 'ztb-mall')
+    await mkdir(join(root, 'mall-api', 'target'), { recursive: true })
+    git(root, 'init', '-b', 'main')
+    await writeFile(join(root, 'pom.xml'), '<project></project>\n', 'utf8')
+    await writeFile(join(root, 'mall-api', 'target', 'mall-api.jar'), 'jar-bytes', 'utf8')
+
+    const service = createCodeCommitService({
+      ctx: fakeContext(workspace, ''),
+      options: {
+        configPath: join(workspace, '.dsh-config.json'),
+        skipPath: join(workspace, '.dsh-skip.json'),
+        mavenRunner: fakeMavenRunner(),
+      },
+    })
+
+    // Exactly what the detail toolbar posts: a queue holding one repo. It runs
+    // through the batch path so the archive comes out of the same packer the
+    // multi-repo button uses, and closing the dialog cannot kill the build.
+    const batch = await service.startBatchMaven({
+      repos: [{ path: root, name: 'ztb-mall' }],
+      directory: join(workspace, 'out'),
+    })
+    assert.equal(batch.rows.length, 1)
+    const done = await waitForBatch(service, batch.id)
+
+    assert.equal(done.rows[0].status, 'done')
+    assert.equal(done.error, '', done.error)
+    assert.ok(done.packed, `构建成功就必须有更新包：${done.error}`)
+    assert.deepEqual(done.packed.files.map(file => file.path), ['mall-api.jar'])
+    assert.match(done.packed.archive, /\.rar$/)
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }

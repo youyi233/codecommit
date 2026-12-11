@@ -1578,6 +1578,29 @@ window.__ModuleLoader__.load({
         setTaskWatch(true)
       }
 
+      /**
+       * One click: `mvn install` this repo, then pack its target artifacts into
+       * a .rar on the desktop. It rides the batch queue as a queue of one, so
+       * closing the dialog does not abort the build and the archive comes from
+       * exactly the code path the batch button already uses.
+       */
+      async function startPackage(repoPath) {
+        if (busy) return
+        setBusy(`package:${repoPath}`)
+        try {
+          const target = (scan?.repos || []).find(item => item.path === repoPath)
+          const repos = [{ path: repoPath, name: target?.name || shortPath(repoPath) }]
+          const created = await api('/batch/maven/start', { repos })
+          setTaskWatch(true)
+          setBatchMaven({ batchId: created.id, repos })
+          showToast('已开始构建，结束后把产物打包到桌面\\更新包。', 'success')
+        } catch (error) {
+          showToast(error.message, 'error')
+        } finally {
+          setBusy('')
+        }
+      }
+
       function openCompare(repoPath) {
         setCompareState({ repo: repoPath })
       }
@@ -2073,7 +2096,14 @@ window.__ModuleLoader__.load({
                       size: 'sm',
                       icon: 'package',
                       onClick: () => openMaven(repo.path),
-                    }, 'Maven install'))),
+                    }, 'Maven install'),
+                    h(Button, {
+                      size: 'sm',
+                      icon: 'download',
+                      title: '构建这个仓库，然后把 target 产物打包到桌面\\更新包',
+                      onClick: () => startPackage(repo.path),
+                      disabled: busy === `package:${repo.path}`,
+                    }, busy === `package:${repo.path}` ? '启动中…' : 'install + 打包'))),
                 !repo.ok ? h('div', { className: 'cc-banner cc-banner-error' },
                   h(Icon, { name: 'alert', size: 16 }),
                   h('span', null, repo.error || '无法读取这个仓库。')) : null,
@@ -2270,6 +2300,12 @@ window.__ModuleLoader__.load({
             role: 'menuitem',
             onClick: () => { setRepoMenu(null); openMaven(menuRepo.path) },
           }, 'Maven install…'),
+          h('button', {
+            type: 'button',
+            className: 'cc-context-item',
+            role: 'menuitem',
+            onClick: () => { setRepoMenu(null); void startPackage(menuRepo.path) },
+          }, 'install + 打包到桌面…'),
           h('button', {
             type: 'button',
             className: 'cc-context-item',
@@ -3654,6 +3690,10 @@ window.__ModuleLoader__.load({
       const lastLog = activeRow?.log || [...rows].reverse().find(row => row.log)?.log || ''
       const packed = batch?.packed || null
       const total = rows.length || 1
+      // One repo reached this dialog from the detail toolbar, not from the
+      // batch picker; the same queue and packer run, only the wording changes.
+      const single = rows.length === 1
+      const rowName = rows[0]?.name || ''
 
       useEffect(() => {
         if (!id) return undefined
@@ -3722,22 +3762,30 @@ window.__ModuleLoader__.load({
         : status === 'failed' ? '失败'
           : status === 'running' ? '构建中' : '等待'
 
-      const headline = !batch ? `${rows.length} 个仓库依次构建`
-        : running ? `构建中 ${finished}/${rows.length}${activeRow ? ` · ${activeRow.name}` : ''}`
-          : batch.status === 'cancelled' ? '构建已取消'
-            : `已完成 ${finished}/${rows.length}`
+      const headline = single
+        ? (!batch ? `${rowName} · 构建后打包`
+          : running ? `构建并打包中${activeRow ? ` · ${activeRow.note || '构建中…'}` : ''}`
+            : batch.status === 'cancelled' ? '构建已取消'
+              : packed ? `已构建并打包 ${packed.files.length} 个产物`
+                : '构建已结束')
+        : (!batch ? `${rows.length} 个仓库依次构建`
+          : running ? `构建中 ${finished}/${rows.length}${activeRow ? ` · ${activeRow.name}` : ''}`
+            : batch.status === 'cancelled' ? '构建已取消'
+              : `已完成 ${finished}/${rows.length}`)
 
       return h('div', {
         className: 'cc-overlay',
         role: 'dialog',
         'aria-modal': 'true',
-        'aria-label': '批量 Maven install',
+        'aria-label': single ? 'Maven install 并打包' : '批量 Maven install',
       },
       h('div', { className: 'cc-overlay-card cc-maven-card' },
         h('div', { className: 'cc-overlay-head' },
           h('div', null,
-            h('strong', null, '批量 Maven install'),
-            h('p', null, `${headline} · 结束后把 target 产物打成 .rar 更新包`)),
+            h('strong', null, single ? 'Maven install + 打包' : '批量 Maven install'),
+            h('p', null, single
+              ? `${headline} · 产物打到 桌面\\更新包`
+              : `${headline} · 结束后把 target 产物打成 .rar 更新包`)),
           h('div', { className: 'cc-maven-head-actions' },
             h('span', {
               className: 'cc-maven-status',
@@ -3809,7 +3857,9 @@ window.__ModuleLoader__.load({
           h('span', { className: 'cc-muted' },
             running
               ? '关闭窗口不会终止构建，底部任务条可以随时回到这里。'
-              : '失败的仓库不会进更新包，成功的照常打包。'),
+              : single
+                ? '构建成功后自动打包；构建失败就没有更新包。'
+                : '失败的仓库不会进更新包，成功的照常打包。'),
           h('div', { className: 'cc-inline-actions' },
             h(Button, { onClick: onClose }, running ? '收起到后台' : '关闭'),
             running ? h(Button, {

@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.26.0] - 2026-12-11
+
+### Added
+
+- **仓库标题栏新增 `install + 打包`：点一下就直接出更新包。** 单仓库改完往往就是
+  "构建一次、打个包发出去"，以前要开 Maven install 等它跑完，再去批量页勾这个仓库
+  跑一遍。现在一键：`mvn install` → 构建成功就把该仓库的 `target` 产物打成
+  `.rar` 落到 **桌面\更新包**，对话框里直接显示包路径和 **打开文件夹**。
+- 右键仓库菜单同时加了 **install + 打包到桌面…**，和按钮同一个入口。
+- 这个入口复用批量队列（队列里只有一个仓库），所以关掉对话框不会中断构建，
+  打包规则、jar 平铺 / war 保留目录、失败仓库不进包这些行为都和批量按钮完全一致；
+  对话框文案改成单仓库说法（`Maven install + 打包`、`已构建并打包 N 个产物`）。
+
 ## [1.25.0] - 2026-12-11
 
 ### Added
