@@ -1614,10 +1614,12 @@ window.__ModuleLoader__.load({
         setBranchState(current => current ? { ...current, busy: `update|${branch}`, error: '' } : null)
         try {
           const result = await api('/branch/update', { repo, branch })
+          // Always a fetch first, so "latest" here means "just asked the remote".
+          const basis = result.upstreamConfigured ? '' : `（未配上游，按 ${result.upstream} 判断）`
           showToast(
             result.updated
-              ? `${branch} 已更新：快进 ${result.behind} 个提交（${result.previous} → ${result.head}）`
-              : `${branch} 已经是最新的${result.ahead ? `，本地领先 ${result.ahead} 个提交` : ''}。`,
+              ? `${branch} 已更新：快进 ${result.behind} 个提交（${result.previous} → ${result.head}）${basis}`
+              : `${branch} 已经是最新的${result.ahead ? `，本地领先 ${result.ahead} 个提交` : ''}：刚 fetch 过 ${result.upstream}${basis}。`,
             'success',
           )
         } catch (updateError) {
@@ -2736,16 +2738,35 @@ window.__ModuleLoader__.load({
         }
       }, [menu])
 
-      /** `落后 3 · 领先 1` — what makes a stale cherry-pick source obvious. */
+      /**
+       * `落后 3 · 领先 1` — what makes a stale cherry-pick source obvious.
+       * A branch without an upstream is *unknown*, not in sync: saying nothing
+       * there is what made the menu claim 已是最新 for a branch that had never
+       * been compared to anything.
+       */
       function trackingLabel(branch) {
         const info = tracking[branch]
         if (!info) return ''
         if (info.gone) return '上游已删除'
+        if (!info.upstream) return '无上游'
         const parts = []
         if (info.behind) parts.push(`落后 ${info.behind}`)
         if (info.ahead) parts.push(`领先 ${info.ahead}`)
-        return parts.join(' · ')
+        return parts.join(' · ').replace(/^$/, '已同步')
       }
+
+      /** Only real drift earns the warning colour; 无上游/已同步 stay quiet. */
+      function trackingBadge(branch) {
+        const text = trackingLabel(branch)
+        if (!text) return null
+        const info = tracking[branch] || {}
+        const drifting = Boolean(info.behind || info.ahead || info.gone)
+        return h('span', {
+          className: 'cc-branch-track' + (drifting ? '' : ' is-quiet'),
+          title: '按上次 fetch 的结果；右键拉取会重新核对',
+        }, text)
+      }
+
       const keyword = query.trim().toLowerCase()
       const local = (data?.local || []).filter(branch => !keyword || branch.toLowerCase().includes(keyword))
       const remote = (data?.remote || [])
@@ -2777,20 +2798,21 @@ window.__ModuleLoader__.load({
               type: 'button',
               key: `local-${branch}`,
               className: 'cc-branch-row' + (branch === current ? ' is-current' : ''),
-              title: '右键可以更新这个分支',
-              onClick: () => branch !== current && onCheckout(branch),
+              title: '右键可以拉取最新；标记按上次 fetch 的结果',
+              // A disabled button swallows right-click, and the current branch
+              // is exactly the one you most often want to update.
+              onClick: () => {
+                if (!state.busy && branch !== current) onCheckout(branch)
+              },
               onContextMenu: event => {
                 event.preventDefault()
                 event.stopPropagation()
-                setMenu({ branch, x: event.clientX, y: event.clientY })
+                if (!state.busy) setMenu({ branch, x: event.clientX, y: event.clientY })
               },
-              disabled: Boolean(state.busy) || branch === current,
             },
             h(Icon, { name: 'branch', size: 14 }),
             h('span', null, branch),
-            trackingLabel(branch)
-              ? h('span', { className: 'cc-branch-track' }, trackingLabel(branch))
-              : null,
+            trackingBadge(branch),
             h('em', null, branch === current
               ? '当前'
               : state.busy === `update|${branch}`
@@ -2819,7 +2841,7 @@ window.__ModuleLoader__.load({
               h(Icon, { name: 'close', size: 17 }))),
           h('div', { className: 'cc-branch-body' }, content),
           h('div', { className: 'cc-branch-footer' },
-            h('span', { className: 'cc-muted' }, '切换前请确认工作区没有未提交的改动；Git 会拒绝有冲突的切换。'),
+            h('span', { className: 'cc-muted' }, '右键本地分支可以拉取最新（先 fetch 再快进，不切换分支）；标记是上次 fetch 的结果。'),
             h(Button, { onClick: onClose }, '关闭'))),
         menu ? h('div', {
           className: 'cc-context-menu',
@@ -2837,18 +2859,24 @@ window.__ModuleLoader__.load({
           type: 'button',
           className: 'cc-context-item',
           role: 'menuitem',
-          disabled: Boolean(state.busy) || tracking[menu.branch]?.behind === 0,
+          // Never gated on the numbers from when the dialog opened: git's
+          // ahead/behind only knows what the last fetch saw, so "behind 0" can
+          // simply mean "nobody looked recently". The server fetches first and
+          // then answers, which is the only honest way to say 已是最新.
+          disabled: Boolean(state.busy),
           title: tracking[menu.branch]?.upstream
-            ? `快进到 ${tracking[menu.branch].upstream}，不切换分支`
-            : '快进到这个分支的上游',
+            ? `先 fetch，再把 ${menu.branch} 快进到 ${tracking[menu.branch].upstream}，不切换分支`
+            : '先 fetch，再按同名的远程分支快进，不切换分支',
           onClick: () => {
             const target = menu.branch
             setMenu(null)
             onUpdate?.(target)
           },
-        }, tracking[menu.branch]?.behind === 0 ? '已是最新' : '拉取最新（快进）'),
+        }, state.busy === `update|${menu.branch}` ? '拉取中…' : '拉取最新（快进）'),
         h('span', { className: 'cc-context-hint' },
-          '只移动分支指针，不切换分支、不改工作区；和上游分叉时不会强推。')) : null)
+          tracking[menu.branch]?.upstream
+            ? `会先 fetch ${tracking[menu.branch].upstream}，落后就快进；分叉时不会强推。`
+            : '这个分支没配上游：会先 fetch，再按同名的远程分支比较；分叉时不会强推。')) : null)
     }
 
     function MavenDialog({ repo, onClose, onDone }) {
@@ -6659,6 +6687,7 @@ window.__ModuleLoader__.load({
       .cc-branch-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .cc-branch-row em { color: var(--cc-muted); font-size: 10px; font-style: normal; }
       .cc-branch-row .cc-branch-track { color: var(--cc-warn); font-size: 10px; flex: none; white-space: nowrap; }
+      .cc-branch-row .cc-branch-track.is-quiet { color: var(--cc-muted); }
       .cc-branch-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 14px 14px; }
       .cc-compare-card { width: min(760px, 95%); max-height: 100%; }
       .cc-compare-body { padding: 13px 15px; overflow: auto; display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; }

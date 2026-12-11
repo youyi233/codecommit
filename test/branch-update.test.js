@@ -135,8 +135,21 @@ test('branches report how far behind they are, and a local-only branch has no up
     git(work, 'branch', 'solo')
     await assert.rejects(
       () => gitUpdateBranch(work, 'solo'),
-      error => error.code === 'BRANCH_NO_UPSTREAM',
+      error => {
+        assert.equal(error.code, 'BRANCH_NO_UPSTREAM')
+        // The message has to say where it looked, not just "no upstream".
+        assert.deepEqual(error.meta?.remotes, ['origin'])
+        return true
+      },
     )
+
+    // A branch without an upstream is *unknown*, not in sync. `gitBranches`
+    // reports upstream '' and behind 0 for it — the state that made the dialog
+    // answer 已是最新 without ever asking the remote.
+    git(work, 'branch', '--no-track', 'feature', 'origin/mock')
+    const unknowns = await gitBranches(work)
+    assert.equal(unknowns.tracking.feature.upstream, '')
+    assert.equal(unknowns.tracking.feature.behind, 0)
 
     // An upstream can be another local branch (`branch.<name>.remote = .`);
     // that path has no remote to fetch, so it moves the ref directly.
@@ -151,6 +164,49 @@ test('branches report how far behind they are, and a local-only branch has no up
     const local = await gitUpdateBranch(work, 'main')
     assert.equal(local.updated, true)
     assert.equal(local.upstream, 'ahead')
+    assert.equal(git(work, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main')
+  } finally {
+    await rm(remote, { recursive: true, force: true })
+    await rm(seed, { recursive: true, force: true })
+    await rm(work, { recursive: true, force: true })
+  }
+})
+
+test('a branch with no upstream is fast-forwarded from the same-named remote branch', async () => {
+  const remote = await mkdtemp(join(tmpdir(), 'dsh-codecommit-noup-remote-'))
+  const seed = await mkdtemp(join(tmpdir(), 'dsh-codecommit-noup-seed-'))
+  const work = await mkdtemp(join(tmpdir(), 'dsh-codecommit-noup-work-'))
+  try {
+    git(remote, 'init', '--bare')
+    await makeRepo(seed)
+    git(seed, 'remote', 'add', 'origin', remote)
+    git(seed, 'push', '-u', 'origin', 'main')
+    git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+    git(seed, 'checkout', '-b', 'feature')
+    git(seed, 'push', '-u', 'origin', 'feature')
+    git(seed, 'checkout', 'main')
+
+    git(work, 'clone', remote, '.')
+    git(work, 'config', 'user.name', 'Code Commit Test')
+    git(work, 'config', 'user.email', 'codecommit@example.invalid')
+    // No tracking config at all — exactly what a hand-made branch looks like.
+    git(work, 'branch', '--no-track', 'feature', 'origin/feature')
+
+    git(seed, 'checkout', 'feature')
+    await writeFile(join(seed, 'c.txt'), 'three\n', 'utf8')
+    git(seed, 'add', '--', 'c.txt')
+    git(seed, 'commit', '-m', 'moved after the local branch existed')
+    git(seed, 'push', 'origin', 'feature')
+    const seedHead = git(seed, 'rev-parse', '--short', 'HEAD')
+
+    const result = await gitUpdateBranch(work, 'feature')
+    assert.equal(result.updated, true)
+    assert.equal(result.upstream, 'origin/feature')
+    // The caller has to know the upstream was inferred, so the UI can say so.
+    assert.equal(result.upstreamConfigured, false)
+    assert.equal(result.behind, 1)
+    assert.equal(git(work, 'rev-parse', '--short', 'feature'), seedHead)
+    // Updating a branch is not switching to it.
     assert.equal(git(work, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main')
   } finally {
     await rm(remote, { recursive: true, force: true })

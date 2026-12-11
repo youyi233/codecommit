@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.34.0] - 2026-12-11
+
+### Fixed
+
+- **明明有提交，却说「已是最新」。** 分支弹窗用列表里的 `behind === 0` 直接判定「已是最新」并
+  禁用菜单项，于是 `main` 右键只能看到「已是最新」，一次网络请求都没发。两个原因都成立：
+  ① `%(upstream:track)` 对**没有配置上游**的分支输出空，`upstream` 为空、`ahead/behind` 都是
+  0，被当成了「同步」；② 就算配了上游，ahead/behind 也只反映**最后一次 fetch** 看到的东西，
+  远端后来动了这里仍然是 0。现在菜单项永不按数字禁用，点下去一定先 `fetch`，由服务端按本次
+  fetch 的结果回答；列表里的标记也改成「按上次 fetch 的结果」，并区分 `已同步` / `无上游` /
+  `落后 N · 领先 M`（只有真的漂移才用警示色）。
+- **当前分支右键没反应。** 那一行带 `disabled`，浏览器会连右键事件一起吞掉 —— 而当前分支正好是
+  最常要更新的那个。现在只有「忙碌中」才禁点击，右键一律有效。
+- **无上游的分支只认 `origin`。** 之前只猜 `origin/<name>`，多远程或远程不叫 origin 时就落到
+  「没有上游」；现在遍历所有远程找同名分支（`origin` 优先），并返回 `upstreamConfigured`
+  让 UI 说明「未配上游，按 `origin/xxx` 判断」。一个同名分支都没有时报错会列出查过哪些远程。
+
 ## [1.33.0] - 2026-12-11
 
 ### Added
