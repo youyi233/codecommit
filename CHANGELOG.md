@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.32.0] - 2026-12-11
+
+### Fixed
+
+- **排查会话开到了错的工作区。** 交接时 `startSession` 的第一个参数是 `undefined`，shell 便
+  用了当时活动的那个工作区，于是 `D:/Epoint/...` 的构建失败显示在 `ouSHtml` 的会话里。
+  现在按仓库路径定位工作区：服务端 `POST /batch/maven/handoff` 返回 `workspace`
+  （`id` / `title` / `path`），取**最深的一层**注册路径——`D:/work` 和 `D:/work/shop`
+  同时注册时，`D:/work/shop/app` 的仓库归后一个。客户端用这个 workspace 的
+  `workspaceId` 调 `startSession(workspaceId, …)`。
+- **仓库不在任何工作区里时，为它新建一个。** 以前只能挑一个已有工作区（就是上面那个 bug）。
+  现在调 `workspaces.create({ path: repo })` 再开会话，会话的 cwd 正好是仓库根，`mvn`
+  不用先 `cd`。新建失败或会话仍打不开时，回落到复制到剪贴板并说明原因，不再静默用错工作区。
+
 ## [1.31.0] - 2026-12-11
 
 ### Added

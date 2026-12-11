@@ -12,6 +12,31 @@ window.__ModuleLoader__.load({
     // needed, instead of capturing a service that may not exist yet.
     let hostCtx = null
 
+    /**
+     * Workspace directories cross the host boundary with whatever separators
+     * and case the platform gave them. Compare exact first (POSIX is
+     * case-sensitive), then case-folded for Windows.
+     */
+    function sameDir(left, right, fold) {
+      const norm = value => {
+        const text = String(value || '').replace(/\\/g, '/').replace(/\/+$/, '')
+        return fold ? text.toLowerCase() : text
+      }
+      const target = norm(left)
+      return target !== '' && target === norm(right)
+    }
+
+    /** The sidebar row for a workspace the host named by path. */
+    function workspaceViewFor(items, workspace) {
+      if (!workspace) return null
+      const rows = Array.isArray(items) ? items : []
+      for (const fold of [false, true]) {
+        const hit = rows.find(row => sameDir(row?.path, workspace.path, fold))
+        if (hit) return hit
+      }
+      return null
+    }
+
     // A conflict can come from a rebase, a cherry-pick or a revert; the panel
     // used to call all of them "变基" and offered a command git refused.
     const SEQUENCE_LABELS = { rebase: '变基', 'cherry-pick': '优选', revert: '回滚提交', merge: '合并' }
@@ -2229,24 +2254,74 @@ window.__ModuleLoader__.load({
             onDone: refreshAfterAction,
             onOpenFile: target => setMavenFile(target),
             onHandoff: async data => {
+              const copyInstead = async why => {
+                try {
+                  await navigator.clipboard.writeText(data.prompt)
+                } catch {
+                  return { ok: false, message: `${why}；复制排查内容也失败了，请手动新建会话后粘贴。` }
+                }
+                showToast(`${why}，排查内容已复制：新建会话后粘贴`)
+                return { ok: true, copied: true }
+              }
+
               // The shell owns conversation creation; ask it at click time so a
               // service that loads later is still picked up.
               const shell = hostCtx?.get?.('uiWorkspace')
-              if (shell && typeof shell.startSession === 'function') {
+              if (!shell || typeof shell.startSession !== 'function') {
+                return copyInstead('当前 DSH 没有会话导航接口')
+              }
+
+              // Which workspace the session runs in decides its cwd. Passing
+              // `undefined` let the shell fall back to whatever workspace was
+              // active, so the failure (and its repo) showed up in an unrelated
+              // project. Resolve by the repo path instead.
+              const registry = hostCtx?.get?.('workspaces')
+              const views = registry?.list?.getSnapshot?.()?.items || []
+              const view = workspaceViewFor(views, data.workspace)
+              let workspaceId = view?.workspaceId ?? data.workspace?.id
+              let title = view?.title || data.workspace?.title || ''
+              let created = false
+
+              const openIn = id => shell.startSession(id, { prompt: data.prompt, whenDraftExists: 'append' })
+
+              if (!workspaceId) {
+                // The repo is not inside any registered workspace. Registering
+                // it is the only way to get a session whose cwd is the repo —
+                // picking an existing workspace is what went wrong before.
+                if (typeof registry?.create !== 'function') {
+                  return copyInstead('这个仓库不在任何工作区里')
+                }
                 try {
-                  await shell.startSession(undefined, { prompt: data.prompt, whenDraftExists: 'append' })
-                  showToast('已在新会话里打开，交给它改')
-                  return { ok: true }
-                } catch (handoffFailure) {
-                  return { ok: false, message: handoffFailure?.message || '打不开新会话' }
+                  const made = await registry.create({ path: data.repo })
+                  workspaceId = made?.workspaceId
+                  title = made?.title || ''
+                  created = true
+                } catch (createFailure) {
+                  return { ok: false, message: `为 ${data.repo} 新建工作区失败：${createFailure?.message || '未知原因'}` }
                 }
               }
+
               try {
-                await navigator.clipboard.writeText(data.prompt)
-              } catch {
-                return { ok: false, message: '当前 DSH 没有会话导航接口，复制排查内容也失败了；请手动新建会话后粘贴。' }
+                await openIn(workspaceId)
+              } catch (firstFailure) {
+                // A stale id (workspace removed since the build) or one the
+                // client cannot reach: registering the repo still beats
+                // dropping the user back into the wrong workspace.
+                if (!created && typeof registry?.create === 'function') {
+                  try {
+                    const made = await registry.create({ path: data.repo })
+                    await openIn(made?.workspaceId)
+                    showToast(`已为「${made?.title || data.name}」新建工作区并在其中开会话`)
+                    return { ok: true }
+                  } catch {
+                    return { ok: false, message: firstFailure?.message || '打不开新会话' }
+                  }
+                }
+                return { ok: false, message: firstFailure?.message || '打不开新会话' }
               }
-              showToast('已复制排查内容：新建会话后粘贴即可')
+              showToast(created
+                ? `已为「${title || data.name}」新建工作区并在其中开会话`
+                : `已在工作区「${title || data.name}」里开会话`)
               return { ok: true }
             },
             onStarted: id => {
@@ -4109,7 +4184,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'cc-diag-handoff-main' },
                 h('span', { className: 'cc-diag-label' }, '让 DSH 自己排查'),
                 h('small', { className: 'cc-muted' },
-                  '把错误行、报错文件行和候选修复整理成一段话，开一个新会话交给它——'
+                  '把错误行、报错文件行和候选修复整理成一段话，在仓库所属的工作区里开新会话——'
                   + '那边能读代码、跑 mvn、直接改，不用在这里再输一遍。')),
               h(Button, {
                 size: 'sm',

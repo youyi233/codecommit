@@ -702,8 +702,9 @@ test('a failed build is handed to a session as one prompt, without calling a mod
       '[ERROR]   符号:   变量 missing',
     ].join('\n'))
 
+    const ctx = fakeContext(workspace, '')
     const service = createCodeCommitService({
-      ctx: fakeContext(workspace, ''),
+      ctx,
       options: {
         configPath: join(workspace, '.dsh-config.json'),
         skipPath: join(workspace, '.dsh-skip.json'),
@@ -721,6 +722,26 @@ test('a failed build is handed to a session as one prompt, without calling a mod
     assert.match(handoff.prompt, /Demo\.java:2/)
     assert.match(handoff.prompt, /找不到符号/)
     assert.match(handoff.prompt, /直接动手定位并修好/)
+    // The UI opens the session in this workspace, so it must be the repo's own
+    // one. `undefined` here is what used to land in an unrelated project.
+    assert.equal(handoff.workspace.id, 'workspace-1')
+    assert.equal(handoff.workspace.path, workspace)
+
+    // Nested workspaces: the outer one is listed first, the repo is inside the
+    // inner one, and the answer has to follow the repo.
+    ctx.workspaceRegistry.list = () => [
+      { id: 'outer', title: 'work', path: workspace },
+      { id: 'inner', title: 'sh-mall', path: root },
+    ]
+    const nested = await service.batchMavenHandoff({ id: batch.id })
+    assert.equal(nested.workspace.id, 'inner')
+    assert.equal(nested.workspace.title, 'sh-mall')
+
+    // Nothing contains the repo: the UI is told so instead of being handed a
+    // workspace at random.
+    ctx.workspaceRegistry.list = () => [{ id: 'elsewhere', title: 'elsewhere', path: join(workspace, 'nope') }]
+    const orphan = await service.batchMavenHandoff({ id: batch.id })
+    assert.equal(orphan.workspace, null)
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }
