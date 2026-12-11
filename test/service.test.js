@@ -684,6 +684,48 @@ test('a class defined in another repo is reported as the upstream to build first
   }
 })
 
+test('a failed build is handed to a session as one prompt, without calling a model', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-handoff-'))
+  try {
+    const root = join(workspace, 'sh-mall')
+    await mkdir(join(root, 'src/main/java/demo'), { recursive: true })
+    git(root, 'init', '-b', 'main')
+    await writeFile(join(root, 'pom.xml'), '<project></project>\n', 'utf8')
+    await writeFile(join(root, 'src/main/java/demo/Demo.java'), 'package demo;\nclass Demo { int x = missing; }\n', 'utf8')
+    git(root, 'add', '-A')
+
+    const broken = join(root, 'src/main/java/demo/Demo.java').replace(/\\/g, '/')
+    const runner = fakeMavenRunner('failed', [
+      '[INFO] BUILD FAILURE',
+      '[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.3:compile on project sh-mall: Compilation failure',
+      `[ERROR] ${broken}:[2,20] 找不到符号`,
+      '[ERROR]   符号:   变量 missing',
+    ].join('\n'))
+
+    const service = createCodeCommitService({
+      ctx: fakeContext(workspace, ''),
+      options: {
+        configPath: join(workspace, '.dsh-config.json'),
+        skipPath: join(workspace, '.dsh-skip.json'),
+        mavenRunner: runner,
+      },
+    })
+
+    const batch = await service.startBatchMaven({ repos: [{ path: root, name: 'sh-mall' }] })
+    await waitForBatch(service, batch.id)
+
+    const handoff = await service.batchMavenHandoff({ id: batch.id })
+    assert.equal(handoff.repo, root)
+    assert.match(handoff.prompt, /sh-mall/)
+    // The absolute file:line is what lets the session open the file without searching.
+    assert.match(handoff.prompt, /Demo\.java:2/)
+    assert.match(handoff.prompt, /找不到符号/)
+    assert.match(handoff.prompt, /直接动手定位并修好/)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
 test('javac paths in POSIX or double-drive shape still resolve inside the repo', async () => {
   // Windows only: the shapes being normalised are Win32 drive prefixes.
   if (process.platform !== 'win32') return

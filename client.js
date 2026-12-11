@@ -7,6 +7,10 @@ window.__ModuleLoader__.load({
     const API = '/api/codecommit'
     const PREFS_KEY = 'dsh-codecommit-workspace-v1'
     const EMPTY_REPOS = []
+    // The Cordis context of this client plugin. Held so a click can ask the
+    // shell for its workspace navigation (`startSession`) at the moment it is
+    // needed, instead of capturing a service that may not exist yet.
+    let hostCtx = null
 
     // A conflict can come from a rebase, a cherry-pick or a revert; the panel
     // used to call all of them "变基" and offered a command git refused.
@@ -2224,6 +2228,27 @@ window.__ModuleLoader__.load({
             onClose: () => setBatchMaven(null),
             onDone: refreshAfterAction,
             onOpenFile: target => setMavenFile(target),
+            onHandoff: async data => {
+              // The shell owns conversation creation; ask it at click time so a
+              // service that loads later is still picked up.
+              const shell = hostCtx?.get?.('uiWorkspace')
+              if (shell && typeof shell.startSession === 'function') {
+                try {
+                  await shell.startSession(undefined, { prompt: data.prompt, whenDraftExists: 'append' })
+                  showToast('已在新会话里打开，交给它改')
+                  return { ok: true }
+                } catch (handoffFailure) {
+                  return { ok: false, message: handoffFailure?.message || '打不开新会话' }
+                }
+              }
+              try {
+                await navigator.clipboard.writeText(data.prompt)
+              } catch {
+                return { ok: false, message: '当前 DSH 没有会话导航接口，复制排查内容也失败了；请手动新建会话后粘贴。' }
+              }
+              showToast('已复制排查内容：新建会话后粘贴即可')
+              return { ok: true }
+            },
             onStarted: id => {
               setTaskWatch(true)
               setBatchMaven(current => (current ? { ...current, batchId: id } : current))
@@ -3680,7 +3705,7 @@ window.__ModuleLoader__.load({
               h(Button, { onClick: onClose, disabled: busy }, '取消')))))
     }
 
-    function BatchMavenDialog({ repos, batchId, onClose, onDone, onStarted, onOpenFile }) {
+    function BatchMavenDialog({ repos, batchId, onClose, onDone, onStarted, onOpenFile, onHandoff }) {
       const [batch, setBatch] = useState(null)
       const [id, setId] = useState(batchId || '')
       const [packDir, setPackDir] = useState('')
@@ -3691,7 +3716,10 @@ window.__ModuleLoader__.load({
       const [restarting, setRestarting] = useState(false)
       const [fixing, setFixing] = useState('')
       const [diagnosis, setDiagnosis] = useState(null)
-      const [ai, setAi] = useState(null)
+      const [handoff, setHandoff] = useState('')
+      const [diagState, setDiagState] = useState('idle')
+      const [diagError, setDiagError] = useState('')
+      const [diagTick, setDiagTick] = useState(0)
       const [onlyErrors, setOnlyErrors] = useState(false)
       const [error, setError] = useState('')
       const logRef = useRef(null)
@@ -3771,15 +3799,30 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!failedOnly || !id) {
           setDiagnosis(null)
-          setAi(null)
+          setDiagState('idle')
+          setDiagError('')
           return undefined
         }
         let active = true
+        // The card takes seconds (a workspace-wide grep for each missing
+        // symbol). Without an explicit loading state the panel looked like it
+        // had no diagnosis feature at all.
+        setDiagState('loading')
+        setDiagError('')
         api('/batch/maven/diagnose', { id })
-          .then(result => { if (active) setDiagnosis(result) })
-          .catch(() => { if (active) setDiagnosis(null) })
+          .then(result => {
+            if (!active) return
+            setDiagnosis(result)
+            setDiagState('ready')
+          })
+          .catch(diagnoseFailure => {
+            if (!active) return
+            setDiagnosis(null)
+            setDiagState('error')
+            setDiagError(diagnoseFailure.message)
+          })
         return () => { active = false }
-      }, [failedOnly, id])
+      }, [failedOnly, id, diagTick])
 
       async function start() {
         setStarting(true)
@@ -3882,15 +3925,34 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /** Hand the failed log and the offending source to the selected model. */
-      async function askAi() {
-        if (!id || ai?.loading) return
-        setAi({ loading: true })
+      /** Last resort when the shell exposes no navigation: leave the prompt on the clipboard. */
+      async function handoffByClipboard(prompt) {
+        try {
+          await navigator.clipboard.writeText(prompt)
+        } catch {
+          return { ok: false, message: '复制排查内容失败，请手动新建会话后粘贴。' }
+        }
+        return { ok: true, copied: true }
+      }
+
+      /**
+       * Hand the failure to a DSH conversation instead of asking a model here.
+       * A plugin-side model has no tools: it can only guess. The session has
+       * read, grep, mvn and edit, so it gets the facts and does the work.
+       */
+      async function handToSession() {
+        if (!id || handoff === 'loading') return
+        setHandoff('loading')
         setError('')
         try {
-          setAi({ data: await api('/batch/maven/ai', { id }) })
-        } catch (aiError) {
-          setAi({ error: aiError.message })
+          const data = await api('/batch/maven/handoff', { id })
+          const outcome = onHandoff
+            ? await onHandoff(data)
+            : await handoffByClipboard(data.prompt)
+          if (outcome && outcome.ok === false) throw new Error(outcome.message || '新开会话失败')
+          onClose?.()
+        } catch (handoffFailure) {
+          setHandoff(handoffFailure.message || '准备排查内容失败')
         }
       }
 
@@ -3956,6 +4018,23 @@ window.__ModuleLoader__.load({
             h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
           batch?.error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
             h(Icon, { name: 'alert', size: 16 }), h('span', null, batch.error)) : null,
+          failedOnly && diagState === 'loading' ? h('div', { className: 'cc-diagnose is-loading' },
+            h('div', { className: 'cc-diagnose-head' },
+              h(Icon, { name: 'clock', size: 15 }),
+              h('strong', null, '正在分析失败原因…'),
+              h('span', { className: 'cc-muted' }, '读日志、找缺失符号的定义')),
+            h('div', { className: 'cc-diag-progress' }, h('i', null)),
+            h('p', { className: 'cc-muted' },
+              `在 ${failedRows.map(row => row.name).join('、') || '失败仓库'} 里逐个核对；`
+              + '仓库大的话要十几秒。分析完这里会出现问题代码和能直接点的修复，先别关窗口。')) : null,
+          failedOnly && diagState === 'error' ? h('div', { className: 'cc-diagnose' },
+            h('div', { className: 'cc-diagnose-head' },
+              h(Icon, { name: 'alert', size: 15 }),
+              h('strong', null, '没能完成诊断'),
+              h(Button, { size: 'sm', onClick: () => setDiagTick(tick => tick + 1) }, '重试')),
+            h('p', null, diagError || '诊断请求失败。'),
+            h('p', { className: 'cc-muted cc-diagnose-note' },
+              '日志还在下面；也可以先用「重新构建」或「用现有产物打包」。')) : null,
           failedOnly && failedDiagnosis ? h('div', { className: 'cc-diagnose' },
             h('div', { className: 'cc-diagnose-head' },
               h(Icon, { name: 'alert', size: 15 }),
@@ -4026,47 +4105,22 @@ window.__ModuleLoader__.load({
               h('small', null, fix.detail)))),
             h('p', { className: 'cc-muted cc-diagnose-note' },
               '修复会重跑一次构建，命令打在下面的日志第一行；不保证成功，但比手动改配置要快。'),
-            h('div', { className: 'cc-diag-ai' },
-              h('div', { className: 'cc-diag-ai-head' },
-                h('span', { className: 'cc-diag-label' }, 'AI 排查'),
-                h(Button, {
-                  size: 'sm',
-                  icon: 'search',
-                  onClick: askAi,
-                  disabled: Boolean(ai?.loading),
-                }, ai?.loading ? '分析中…' : ai?.data ? '重新分析' : '分析这次失败')),
-              ai?.error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
-                h(Icon, { name: 'alert', size: 15 }), h('span', null, ai.error)) : null,
-              ai?.loading ? h('p', { className: 'cc-muted' }, '正在把错误日志和出错源码发给当前模型…') : null,
-              ai?.data ? h('div', { className: 'cc-diag-ai-body' },
-                h('b', null, ai.data.cause
-                  || (ai.data.thinkingOnly ? '模型只输出了推理过程，没给出结论' : '模型没有给出明确的结论')),
-                ai.data.thinkingOnly
-                  ? h('small', { className: 'cc-muted' },
-                    '下面是它的思考摘录（可能被上限截断），只能当线索，不要把其中的猜测当结论。')
-                  : null,
-                ai.data.analysis ? h('p', null, ai.data.analysis) : null,
-                ai.data.steps?.length > 0
-                  ? h('ol', null, ai.data.steps.map((step, index) => h('li', { key: index }, step)))
-                  : null,
-                ai.data.files?.length > 0 ? h('div', { className: 'cc-diag-list' },
-                  ai.data.files.slice(0, 6).map((file, index) => h('button', {
-                    type: 'button',
-                    key: `${file.path}:${file.line}:${index}`,
-                    className: 'cc-diag-file',
-                    disabled: !onOpenFile,
-                    onClick: () => onOpenFile?.({
-                      repo: ai.data.repo,
-                      path: file.path,
-                      name: String(file.path).split('/').pop(),
-                      line: file.line,
-                    }),
-                  },
-                  h('span', { className: 'cc-diag-file-msg' }, 'AI 指出的位置'),
-                  h('code', null, `${file.path}:${file.line}`)))) : null,
+            h('div', { className: 'cc-diag-handoff' },
+              h('div', { className: 'cc-diag-handoff-main' },
+                h('span', { className: 'cc-diag-label' }, '让 DSH 自己排查'),
                 h('small', { className: 'cc-muted' },
-                  `${ai.data.provider} / ${ai.data.model}`
-                  + (ai.data.truncated ? ' · 输出被截断，建议重新分析' : ''))) : null))
+                  '把错误行、报错文件行和候选修复整理成一段话，开一个新会话交给它——'
+                  + '那边能读代码、跑 mvn、直接改，不用在这里再输一遍。')),
+              h(Button, {
+                size: 'sm',
+                icon: 'sparkle',
+                onClick: () => { void handToSession() },
+                disabled: handoff === 'loading',
+              }, handoff === 'loading' ? '准备中…' : '在新会话里排查')),
+            handoff && handoff !== 'loading'
+              ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
+                h(Icon, { name: 'alert', size: 15 }), h('span', null, handoff))
+              : null)
             : failedOnly ? h('div', { className: 'cc-banner cc-banner-warn', style: { margin: 0 } },
               h(Icon, { name: 'alert', size: 16 }),
               h('span', null, '失败多半是编译错误：改完点「重新构建」。如果出错的模块不是这次要发的，'
@@ -6576,12 +6630,13 @@ window.__ModuleLoader__.load({
       .cc-diag-file-msg { flex: 1 1 auto; min-width: 0; font-size: 11.5px; line-height: 1.45; color: var(--cc-ink); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
       .cc-diag-file code { flex: 0 1 auto; max-width: 55%; font: 10.5px/1.4 Consolas, "Cascadia Code", monospace; color: var(--cc-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .cc-diag-file-sym { flex: none; padding: 1px 5px; border-radius: 5px; font: 10.5px/1.4 Consolas, "Cascadia Code", monospace; color: var(--cc-danger); background: var(--cc-accent-soft); }
-      .cc-diag-ai { display: flex; flex-direction: column; gap: 7px; padding-top: 9px; border-top: 1px dashed var(--cc-line); }
-      .cc-diag-ai-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-      .cc-diag-ai-body { display: flex; flex-direction: column; gap: 6px; font-size: 12px; line-height: 1.6; }
-      .cc-diag-ai-body p { margin: 0; }
-      .cc-diag-ai-body b { color: var(--cc-ink); }
-      .cc-diag-ai-body ol { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+      .cc-diag-handoff { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-top: 9px; border-top: 1px dashed var(--cc-line); }
+      .cc-diag-handoff-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 240px; }
+      .cc-diag-handoff-main small { font-size: 11px; line-height: 1.5; }
+      .cc-diagnose.is-loading .cc-diagnose-head { color: var(--cc-ink); }
+      .cc-diag-progress { position: relative; height: 4px; border-radius: 999px; background: var(--cc-line); overflow: hidden; }
+      .cc-diag-progress i { position: absolute; top: 0; bottom: 0; width: 34%; border-radius: 999px; background: var(--cc-accent); animation: cc-diag-progress 1.15s ease-in-out infinite; }
+      @keyframes cc-diag-progress { from { left: -34%; } to { left: 100%; } }
       .cc-maven-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 14px; flex: none; }
       .cc-pick-list { display: flex; flex-direction: column; gap: 6px; max-height: 34vh; overflow: auto; }
       .cc-pick-row { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); }
@@ -6911,6 +6966,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
+        hostCtx = ctx
         const style = document.createElement('style')
         style.textContent = css
         document.head.appendChild(style)

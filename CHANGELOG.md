@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.31.0] - 2026-12-11
+
+### Added
+
+- **诊断加载有进度了。** 构建一结束，卡片先出「正在分析失败原因…」+ 不确定进度条，写明
+  「在 X 里逐个核对，仓库大的话要十几秒」。这步要在工作区里为每个缺失符号找定义，原来
+  什么都不显示，看起来像面板没有诊断功能。诊断请求失败时给一条错误和「重试」，不再
+  静默留白。
+- **「让 DSH 自己排查」。** 新增 `POST /batch/maven/handoff`（工具动作 `batchhandoff`）：
+  把仓库路径、失败模块、错误行、报错文件绝对路径:行、候选修复拼成一段排查提示词。面板
+  点一下就用 `uiWorkspace.startSession` 在 DSH 里开新会话，把提示词交给会话里的 agent
+  ——那边有读文件、grep、`mvn`、改代码的工具，能直接动手。DSH 没暴露会话导航接口时
+  降级为复制到剪贴板。
+
+### Removed
+
+- **插件内 AI 排查**。`/batch/maven/ai`、工具动作 `batchai`、`lib/maven-ai.js` 全部撤掉。
+  插件里调模型只能拿到一段文字：没有工具，改不了代码，判不准跨模块依赖；带思考的模型
+  还会把 completion 预算全花在推理上，返回一段思考或干脆空串。排查交给会话里的 agent，
+  插件只负责把事实整理好。
+
 ## [1.30.0] - 2026-12-11
 
 ### Fixed

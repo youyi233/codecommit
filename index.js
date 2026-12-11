@@ -70,8 +70,8 @@ function installTools(ctx, service) {
   const properties = {
     action: {
       type: 'string',
-      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve', 'search', 'readfile', 'definition', 'ignore', 'restore', 'update', 'rebase', 'sequence', 'branches', 'checkout', 'history', 'commitdetail', 'compare', 'cherrypick', 'maven', 'mavenstatus', 'mavenbatch', 'batchstatus', 'batchrepack', 'batchdiagnose', 'batchai', 'detectmaven', 'package'],
-      description: 'scan: 扫描工作区；status: 仓库状态；diff: 文件差异；commit: 提交；push: 推送；conflicts: 冲突列表；conflict: 读取冲突详情；resolve: 应用解决结果；search: 搜索文件名或内容；readfile: 读取文件预览；definition: 查找代码标识符的定义；ignore: 写入忽略规则；restore: 撤销改动并把文件恢复到上次提交；update: 更新仓库；branches: 分支列表；checkout: 切换分支；history: 提交记录；commitdetail: 提交详情；compare: 对比分支；cherrypick: 优选提交；rebase: 变基冲突后的处理；sequence: 冲突解决后继续/中止优选（cherry-pick）、变基或回滚提交；maven: 启动 Maven install；mavenstatus: 查询 Maven 任务；mavenbatch: 依次构建多个仓库并打包 .rar 更新包；batchstatus: 查询批量构建进度；batchrepack: 构建失败后不重新构建、直接用 target 里现有产物打包；batchdiagnose: 诊断批量构建失败的原因、报错文件行与跨仓库依赖，并给出修复动作；batchai: 把失败日志和出错源码交给当前模型分析根因；detectmaven: 自动识别 Maven 配置；package: 把多个仓库的 target 产物打成 .rar 更新包。',
+      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve', 'search', 'readfile', 'definition', 'ignore', 'restore', 'update', 'rebase', 'sequence', 'branches', 'checkout', 'history', 'commitdetail', 'compare', 'cherrypick', 'maven', 'mavenstatus', 'mavenbatch', 'batchstatus', 'batchrepack', 'batchdiagnose', 'batchhandoff', 'detectmaven', 'package'],
+      description: 'scan: 扫描工作区；status: 仓库状态；diff: 文件差异；commit: 提交；push: 推送；conflicts: 冲突列表；conflict: 读取冲突详情；resolve: 应用解决结果；search: 搜索文件名或内容；readfile: 读取文件预览；definition: 查找代码标识符的定义；ignore: 写入忽略规则；restore: 撤销改动并把文件恢复到上次提交；update: 更新仓库；branches: 分支列表；checkout: 切换分支；history: 提交记录；commitdetail: 提交详情；compare: 对比分支；cherrypick: 优选提交；rebase: 变基冲突后的处理；sequence: 冲突解决后继续/中止优选（cherry-pick）、变基或回滚提交；maven: 启动 Maven install；mavenstatus: 查询 Maven 任务；mavenbatch: 依次构建多个仓库并打包 .rar 更新包；batchstatus: 查询批量构建进度；batchrepack: 构建失败后不重新构建、直接用 target 里现有产物打包；batchdiagnose: 诊断批量构建失败的原因、报错文件行与跨仓库依赖，并给出修复动作；batchhandoff: 把失败日志、报错文件行和候选修复拼成一段排查提示词，可直接在新会话里交给 AI 处理；detectmaven: 自动识别 Maven 配置；package: 把多个仓库的 target 产物打成 .rar 更新包。',
     },
     workspaceDir: { type: 'string', description: '工作区绝对目录，省略时使用当前会话工作目录。' },
     repoDir: { type: 'string', description: 'Git 或 SVN 工作副本绝对目录。' },
@@ -225,8 +225,8 @@ function installTools(ctx, service) {
           return service.batchMavenRepack({ id: args.job })
         case 'batchdiagnose':
           return service.batchMavenDiagnose({ id: args.job })
-        case 'batchai':
-          return service.batchMavenAi({ id: args.job })
+        case 'batchhandoff':
+          return service.batchMavenHandoff({ id: args.job })
         case 'package':
           return service.packageUpdate({
             repos: args.repoDirs,
@@ -478,9 +478,9 @@ export function apply(ctx, config = {}) {
     return json(await service.batchMavenDiagnose({ id: body.id }))
   })
 
-  route('/batch/maven/ai', 'POST', async request => {
+  route('/batch/maven/handoff', 'POST', async request => {
     const body = await readJson(request)
-    return json(await service.batchMavenAi({ id: body.id }, request.signal))
+    return json(await service.batchMavenHandoff({ id: body.id }))
   })
 
   route('/artifacts', 'POST', async request => {
