@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.42.0] - 2026-12-14
+
+### Added
+
+- **搜索页可以选「向上几层」扫描**：搜索框下方新增层数选择（默认 `向上 0 层`，即只扫当前工作区）。选 1～5 层时，扫描起点先上移到对应父目录再往下扫，同级目录里的仓库也会被列出来。层数记在 localStorage，改动后立即重扫并保留原列表避免闪烁。
+- 扫描结果新增 `upDepth` / `requestedUpDepth` / `scanRoot` 字段；`POST /scan` 与 `codecommit` 工具的 `scan` 动作都支持 `upDepth`（0–5）。
+
+### Changed
+
+- `discoverRepositories()` 支持 `upDepth`，并**把深度预算加上上移的层数**，向上 2 层 + `maxDepth: 8` 仍能扫到工作区下 8 层。上移在文件系统根停下，实际层数不足时给出一条警告。
+
 ## [1.41.2] - 2026-12-14
 
 ### Fixed

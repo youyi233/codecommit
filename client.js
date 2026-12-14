@@ -6,6 +6,17 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useMemo, useRef, useState } = React
     const API = '/api/codecommit'
     const PREFS_KEY = 'dsh-codecommit-workspace-v1'
+    const UP_DEPTH_KEY = 'dsh-codecommit-up-depth-v1'
+    const MAX_UP_DEPTH = 5
+    // How far above the workspace a scan may start. 0 keeps the old behaviour
+    // (workspace only), which is why it is the default.
+    const UP_DEPTH_OPTIONS = Array.from({ length: MAX_UP_DEPTH + 1 }, (_, depth) => ({
+      value: String(depth),
+      label: depth === 0 ? '向上 0 层' : `向上 ${depth} 层`,
+      hint: depth === 0
+        ? '只扫描当前工作区'
+        : `从工作区往上 ${depth} 层开始扫，连带同级目录里的仓库`,
+    }))
     const EMPTY_REPOS = []
     // The Cordis context of this client plugin. Held so a click can ask the
     // shell for its workspace navigation (`startSession`) at the moment it is
@@ -1087,6 +1098,10 @@ window.__ModuleLoader__.load({
     function Panel() {
       const [workspaces, setWorkspaces] = useState([])
       const [workspace, setWorkspace] = useState(() => localStorage.getItem(PREFS_KEY) || '')
+      const [upDepth, setUpDepth] = useState(() => {
+        const saved = Number(localStorage.getItem(UP_DEPTH_KEY))
+        return Number.isInteger(saved) && saved >= 0 && saved <= MAX_UP_DEPTH ? saved : 0
+      })
       const [scan, setScan] = useState(null)
       const [scanning, setScanning] = useState(false)
       const [error, setError] = useState('')
@@ -1123,6 +1138,11 @@ window.__ModuleLoader__.load({
       const selectionRepo = useRef('')
       const abortRef = useRef(null)
       const refreshTimer = useRef(null)
+      // Kept in a ref so changing the depth does not rebuild `runScan` (and
+      // with it the 25s auto-refresh timer).
+      const upDepthRef = useRef(upDepth)
+      upDepthRef.current = upDepth
+      const upDepthMounted = useRef(false)
 
       const repos = scan?.repos || EMPTY_REPOS
       const repo = repos.find(item => item.path === selectedRepoPath) || null
@@ -1170,7 +1190,8 @@ window.__ModuleLoader__.load({
         setScanning(true)
         if (!options.silent) setError('')
         try {
-          const data = await api('/scan', { workspace: target, refresh: options.refresh === true }, controller.signal)
+          const depth = Number.isInteger(options.upDepth) ? options.upDepth : upDepthRef.current
+          const data = await api('/scan', { workspace: target, upDepth: depth, refresh: options.refresh === true }, controller.signal)
           setScan(data)
           setSelectedRepoPath(current => {
             if (current && data.repos.some(item => item.path === current)) return current
@@ -1203,6 +1224,20 @@ window.__ModuleLoader__.load({
         setBatchReport(null)
         void runScan(workspace, { refresh: true })
       }, [workspace, runScan])
+
+      useEffect(() => {
+        if (!upDepthMounted.current) {
+          upDepthMounted.current = true
+          return
+        }
+        localStorage.setItem(UP_DEPTH_KEY, String(upDepth))
+        if (!workspace) return
+        // Rescan from the new starting level. The previous list is kept on
+        // screen while the new one loads so the panel does not blink empty.
+        void runScan(workspace, { refresh: true, upDepth })
+        // Intentionally not keyed on workspace/runScan: only a depth change
+        // should kick off a scan here.
+      }, [upDepth])
 
       useEffect(() => {
         clearInterval(refreshTimer.current)
@@ -2231,7 +2266,15 @@ window.__ModuleLoader__.load({
 
             h('main', { className: 'cc-main' },
               view === 'search'
-                ? h(SearchPane, { workspace, repos, scanning })
+                ? h(SearchPane, {
+                  workspace,
+                  repos,
+                  scanning,
+                  upDepth,
+                  onUpDepth: setUpDepth,
+                  scanRoot: scan?.scanRoot || '',
+                  upDepthApplied: scan?.upDepth ?? 0,
+                })
                 : view === 'settings'
                   ? h(ConfigPane, { workspace, onSaved: () => showToast('Maven 配置已保存。', 'success') })
                 : batchRepoPaths.size > 1
@@ -5262,7 +5305,7 @@ window.__ModuleLoader__.load({
           h('p', null, '在变更列表点“忽略”，写入 .gitignore 或 svn:ignore。')))
     }
 
-    function SearchPane({ workspace, repos, scanning }) {
+    function SearchPane({ workspace, repos, scanning, upDepth = 0, onUpDepth, scanRoot = '', upDepthApplied = 0 }) {
       const [mode, setMode] = useState('name')
       const [query, setQuery] = useState('')
       const [repoFilter, setRepoFilter] = useState('')
@@ -5409,9 +5452,11 @@ window.__ModuleLoader__.load({
           h('span', { className: 'cc-search-kicker' }, '工作区文件搜索'),
           h('h2', null, '搜索文件'),
           h('p', { className: 'cc-search-intro' },
-            workspace
-              ? `在 ${shortPath(workspace)} 的所有 Git / SVN 仓库中查找`
-              : '选择一个工作区后开始查找'),
+            !workspace
+              ? '选择一个工作区后开始查找'
+              : upDepth > 0
+                ? `从 ${shortPath(scanRoot || workspace)} 往下查（工作区上移 ${upDepth} 层）`
+                : `在 ${shortPath(workspace)} 的所有 Git / SVN 仓库中查找`),
           h('div', { className: 'cc-search-box' },
             h(Icon, { name: 'search', size: 18, className: 'cc-search-box-icon' }),
             h('input', {
@@ -5462,8 +5507,22 @@ window.__ModuleLoader__.load({
               searchPlaceholder: '搜索仓库…',
               emptyText: '没有匹配的仓库',
             }),
+            h(SearchableSelect, {
+              className: 'cc-updepth-select',
+              value: String(upDepth),
+              options: UP_DEPTH_OPTIONS,
+              onChange: value => onUpDepth?.(Number(value)),
+              icon: 'folder',
+              ariaLabel: '扫描起始层级',
+              searchPlaceholder: '层数…',
+              emptyText: '没有可选层数',
+            }),
             h('span', { className: 'cc-muted' },
-              scanning ? '正在扫描仓库…' : `${repos.length} 个仓库可搜索`))),
+              scanning
+                ? '正在扫描仓库…'
+                : upDepthApplied > 0
+                  ? `${repos.length} 个仓库 · 扫描起点已上移 ${upDepthApplied} 层`
+                  : `${repos.length} 个仓库可搜索`))),
         h('div', { className: 'cc-search-body' },
           !workspace ? h(Empty, { icon: 'folder', title: '还没有选择工作区' })
             : loading ? h('div', { className: 'cc-center cc-search-loading' }, h(Spinner, { label: '正在搜索…' }))
@@ -7077,6 +7136,9 @@ window.__ModuleLoader__.load({
       .cc-scope-select { width: 260px; max-width: 56vw; }
       .cc-scope-select .cc-select-trigger { width: 100%; max-width: none; }
       .cc-scope-select .cc-select-pop { left: 0; right: auto; }
+      .cc-updepth-select { width: 132px; }
+      .cc-updepth-select .cc-select-trigger { width: 100%; max-width: none; }
+      .cc-updepth-select .cc-select-pop { left: 0; right: auto; width: 240px; }
       .cc-select-search { display: flex; align-items: center; gap: 6px; margin: 7px; padding: 0 8px; height: 31px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); color: var(--cc-muted); flex: none; }
       .cc-select-search:focus-within { border-color: var(--cc-accent); box-shadow: 0 0 0 2px var(--cc-accent-soft); }
       .cc-select-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--cc-ink); font-size: 11.5px; }
