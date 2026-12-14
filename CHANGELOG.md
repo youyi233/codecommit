@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.41.1] - 2026-12-14
+
+### Changed
+
+- **在 DSH 0.3.0-rc.1 上实测通过安装**：`dsh plugin --profile compat add github:youyi233/codecommit`
+  能装上、`.dsh.profile.bundles` 组合出 `codecommit` 条目、`--dump-config` 里有
+  `- id: codecommit / name: dsh-codecommit`。同一台机器用旧 `engines.dsh`（`^0.2.3-alpha.3`）
+  复现了原报错并自动回滚，说明 1.40.0 那行区间就是全部原因。
+  核过 0.3 的实现：`connection.fetch.register` 签名未变（`requestBody: 'buffered'` 仍有效）、
+  `@deepseek-ai/dsh-client-ui-slots` 的 `lib` 与 0.2.3-alpha.3 **逐字节相同**、
+  `sidebar.panellist` 与 `main` 两个 slot 名仍在文档里、`tools.register` 入参没变
+  （只多了可选的 `host`，缺省即「仅本机」，正是我们要的）。
+
+### Fixed
+
+- **`workspaceRegistry` 降为软依赖。** 以前写在 `inject` 里，宿主一旦改名或不再提供这个服务，
+  整个插件会因为依赖永不满足而根本不 apply——面板直接消失，还没有任何报错。
+  现在 `inject` 只留 `connection`，注册表继续用 `ctx.get('workspaceRegistry')` 现取
+  （实测：不声明注入也能读到服务），取不到就是空工作区列表，面板照常显示。
+
 ## [1.41.0] - 2026-12-14
 
 ### Added

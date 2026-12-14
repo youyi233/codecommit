@@ -2,7 +2,12 @@ import { createCodeCommitService } from './lib/service.js'
 import { ScmError } from './lib/util.js'
 
 export const name = 'dsh-codecommit'
-export const inject = ['connection', 'workspaceRegistry']
+// `connection` is the only hard dependency: without its fetch route the panel
+// has nothing to talk to. `workspaceRegistry` is resolved lazily through
+// `ctx.get` (which reads the store without an inject requirement), so a host
+// that renames or drops that service leaves us with an empty workspace list
+// instead of a plugin that never applies.
+export const inject = ['connection']
 
 const API = '/api/codecommit'
 const MAX_BODY_BYTES = 4 * 1024 * 1024
