@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.44.0] - 2026-12-14
+
+### Added
+
+- **多仓库批量分支。** 左侧仓库列表搜索框旁新增 **全选**（勾选当前筛选出来的仓库），批量条与
+  批量页头新增 **分支…** / **批量分支**：填一个分支名，一次把选中的仓库放到同一个分支上。
+  - **统一切换到同名分支**：本地有就 `checkout`；远程有 `origin/<名字>` 就按它建出并跟踪；
+    两处都没有就从**各仓库自己的当前分支**新建再切过去；已在目标分支的跳过。
+  - **只在缺少时新建**：只补缺口，**不动 HEAD**。
+  - 单个仓库失败（如工作区有未提交改动被 Git 拒绝）不影响其它仓库，结果按仓库列出
+    `已切换 / 已新建 / 跳过 / 失败`；SVN 工作副本直接跳过并说明。
+- `POST /branch/batch` 与工具动作 `branchbatch`（`repos`、`branch`、`branchMode`）。
+
+### Changed
+
+- 仓库全选作用在筛选结果上：先搜索再全选只动这批；对已全选的列表再点一次会清空选择，
+  但保留当前打开的仓库，面板不会突然空掉。
+
 ## [1.43.0] - 2026-12-14
 
 ### Added

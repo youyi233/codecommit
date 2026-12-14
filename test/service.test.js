@@ -858,3 +858,58 @@ test('a raised scan level makes repos outside the workspace operable', async () 
     await rm(base, { recursive: true, force: true })
   }
 })
+
+test('batchBranch puts every selected repo on the same branch', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-batch-branch-'))
+  const outside = await mkdtemp(join(tmpdir(), 'dsh-codecommit-batch-outside-'))
+  const init = async (root, extraBranch) => {
+    await mkdir(root, { recursive: true })
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'Code Commit Test')
+    git(root, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(root, 'a.txt'), `${basename(root)}\n`, 'utf8')
+    git(root, 'add', '--', 'a.txt')
+    git(root, 'commit', '-m', 'initial')
+    if (extraBranch) git(root, 'branch', 'feature/x')
+  }
+  try {
+    const first = join(workspace, 'module-a')
+    const second = join(workspace, 'module-b')
+    await init(first, true)
+    await init(second, false)
+    await init(join(outside, 'foreign'), true)
+
+    const service = createCodeCommitService({ ctx: fakeContext(workspace) })
+    const switched = await service.batchBranch({
+      repos: [first, second, join(outside, 'foreign')],
+      branch: 'feature/x',
+      mode: 'switch',
+    })
+    const byName = new Map(switched.results.map(entry => [entry.name, entry]))
+    // Already had the branch locally: just a checkout.
+    assert.equal(byName.get('module-a').action, 'switched')
+    assert.equal(git(first, 'rev-parse', '--abbrev-ref', 'HEAD'), 'feature/x')
+    // Missing everywhere: created from HEAD, then checked out, so the modules
+    // do not end up half on one branch.
+    assert.equal(byName.get('module-b').action, 'created')
+    assert.equal(git(second, 'rev-parse', '--abbrev-ref', 'HEAD'), 'feature/x')
+    // Outside the registered workspace: reported, never touched.
+    assert.equal(byName.get('foreign').action, 'failed')
+    assert.match(byName.get('foreign').message, /只能操作/)
+
+    const again = await service.batchBranch({ repos: [first, second], branch: 'feature/x', mode: 'switch' })
+    assert.deepEqual(again.results.map(entry => entry.action), ['already', 'already'])
+
+    const created = await service.batchBranch({ repos: [first, second], branch: 'feature/y', mode: 'create' })
+    assert.deepEqual(created.results.map(entry => entry.action), ['created', 'created'])
+    // create mode never moves HEAD.
+    assert.equal(git(first, 'rev-parse', '--abbrev-ref', 'HEAD'), 'feature/x')
+    assert.equal(created.results[0].head, git(first, 'rev-parse', '--short', 'feature/y'))
+
+    const existing = await service.batchBranch({ repos: [first, second], branch: 'feature/y', mode: 'create' })
+    assert.deepEqual(existing.results.map(entry => entry.action), ['existed', 'existed'])
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  }
+})

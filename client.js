@@ -1113,6 +1113,7 @@ window.__ModuleLoader__.load({
       const [compareState, setCompareState] = useState(null)
       const [mavenState, setMavenState] = useState(null)
       const [batchPick, setBatchPick] = useState(null)
+      const [batchBranch, setBatchBranch] = useState(null)
       const [batchMaven, setBatchMaven] = useState(null)
       const [updateState, setUpdateState] = useState(null)
       const [tasks, setTasks] = useState({ maven: [], batch: null })
@@ -1338,7 +1339,7 @@ window.__ModuleLoader__.load({
         }
         window.addEventListener('keydown', handler)
         return () => window.removeEventListener('keydown', handler)
-      }, [confirmState, aiState, batchReport, branchState, compareState, mavenState, batchPick, batchMaven, updateState, diffState])
+      }, [confirmState, aiState, batchReport, branchState, compareState, mavenState, batchPick, batchMaven, batchBranch, updateState, diffState])
 
       // The task bar keeps polling while something is building, even after the
       // dialog is closed: Maven and the batch queue live in the host process,
@@ -1534,6 +1535,18 @@ window.__ModuleLoader__.load({
       function clearBatchSelection() {
         const only = selectedRepoPath || repos[0]?.path
         setBatchRepoPaths(new Set(only ? [only] : []))
+      }
+
+      /** Select every repo the sidebar currently lists (filters included). */
+      function toggleAllBatchRepos() {
+        setBatchRepoPaths(current => {
+          const all = filteredRepos.length > 0 && filteredRepos.every(item => current.has(item.path))
+          if (all) {
+            const keep = selectedRepoPath || repos[0]?.path
+            return new Set(keep ? [keep] : [])
+          }
+          return new Set(filteredRepos.map(item => item.path))
+        })
       }
 
       async function doBatchCommit(push) {
@@ -2231,7 +2244,18 @@ window.__ModuleLoader__.load({
                     onChange: event => setRepoSearch(event.target.value),
                     placeholder: '搜索仓库或分支',
                     'aria-label': '搜索仓库或分支',
-                  }))),
+                  })),
+                h('label', {
+                  className: 'cc-repos-all',
+                  title: '全选当前列出的仓库，用于批量提交、批量分支等',
+                },
+                h('input', {
+                  type: 'checkbox',
+                  checked: filteredRepos.length > 0 && filteredRepos.every(item => batchRepoPaths.has(item.path)),
+                  onChange: toggleAllBatchRepos,
+                  'aria-label': '全选仓库',
+                }),
+                h('span', null, '全选'))),
               h('div', { className: 'cc-repo-list' },
                 filteredRepos.length === 0
                   ? h(Empty, { icon: 'search', title: '没有匹配的仓库' }, repoSearch ? '换个关键词试试。' : '当前工作区没有检测到 Git 或 SVN 仓库。')
@@ -2287,6 +2311,11 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'cc-batch-bar-actions' },
                   h('button', {
                     type: 'button',
+                    onClick: () => setBatchBranch({ repos: batchRepos }),
+                    disabled: Boolean(busy),
+                  }, '分支…'),
+                  h('button', {
+                    type: 'button',
                     onClick: doBatchUpdate,
                     disabled: busy === 'batch-update',
                   }, busy === 'batch-update' ? '更新中…' : '更新选中'),
@@ -2328,6 +2357,7 @@ window.__ModuleLoader__.load({
                     onClear: clearBatchSelection,
                     onBatchPick: () => setBatchPick({ repos: batchRepos }),
                     onBatchMaven: () => setBatchMaven({ repos: batchRepos }),
+                    onBatchBranch: () => setBatchBranch({ repos: batchRepos }),
                   })
                   : h('div', { className: 'cc-changes-view' },
               !scan && scanning ? h('div', { className: 'cc-center' }, h(Spinner, { label: '正在扫描工作区…' })) : null,
@@ -2514,6 +2544,14 @@ window.__ModuleLoader__.load({
             repo: mavenState.repo,
             onClose: () => setMavenState(null),
             onDone: refreshAfterAction,
+          }) : null,
+          batchBranch ? h(BatchBranchDialog, {
+            repos: batchBranch.repos,
+            onClose: () => setBatchBranch(null),
+            onDone: () => {
+              setBatchBranch(null)
+              void refreshAfterAction()
+            },
           }) : null,
           batchPick ? h(BatchPickDialog, {
             repos: batchPick.repos,
@@ -3207,6 +3245,129 @@ window.__ModuleLoader__.load({
             : tracking[menu.branch]?.upstream
               ? `会先 fetch ${tracking[menu.branch].upstream}，落后就快进；分叉时不会强推。`
               : '这个分支没配上游：会先 fetch，再按同名的远程分支比较；分叉时不会强推。')) : null)
+    }
+
+    const BATCH_BRANCH_LABELS = {
+      switched: '已切换',
+      created: '已新建',
+      already: '跳过',
+      existed: '跳过',
+      skipped: '跳过',
+      failed: '失败',
+    }
+
+    /**
+     * Put a multi-selection of repos onto one branch.
+     *
+     * `switch` also creates the branch where a repo does not have it yet, from
+     * that repo's own HEAD — otherwise "switch all to feature/x" would fail on
+     * every module that never had it, which is the normal case in a multi-module
+     * project. `create` only fills the gaps and leaves HEAD alone.
+     */
+    function BatchBranchDialog({ repos, onClose, onDone }) {
+      const [branch, setBranch] = useState('')
+      const [running, setRunning] = useState('')
+      const [result, setResult] = useState(null)
+      const [error, setError] = useState('')
+
+      const gitRepos = repos.filter(repo => repo.kind === 'git')
+      const svnRepos = repos.filter(repo => repo.kind !== 'git')
+      const currents = [...new Set(gitRepos.map(repo => repo.branch).filter(Boolean))]
+      const counts = result?.counts || {}
+      const summary = result
+        ? Object.keys(BATCH_BRANCH_LABELS)
+          .filter(key => (counts[key] || 0) > 0)
+          .map(key => `${BATCH_BRANCH_LABELS[key]} ${counts[key]}`)
+          .join(' · ')
+        : ''
+
+      async function run(mode) {
+        if (running) return
+        const name = branch.trim()
+        if (!name) {
+          setError('请填写分支名。')
+          return
+        }
+        if (gitRepos.length === 0) {
+          setError('选中的仓库都不是 Git 工作副本。')
+          return
+        }
+        setError('')
+        setResult(null)
+        setRunning(mode)
+        try {
+          const data = await api('/branch/batch', {
+            repos: gitRepos.map(repo => repo.path),
+            branch: name,
+            mode,
+          })
+          setResult(data)
+        } catch (batchError) {
+          setError(batchError.message)
+        } finally {
+          setRunning('')
+        }
+      }
+
+      const close = () => (result ? onDone() : onClose())
+
+      return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '批量分支' },
+        h('div', { className: 'cc-overlay-card cc-batch-branch-card' },
+          h('div', { className: 'cc-overlay-head' },
+            h('div', null,
+              h('strong', null, '批量分支'),
+              h('p', null, `${gitRepos.length} 个 Git 仓库${currents.length ? ` · 当前 ${currents.join(' / ')}` : ''}`)),
+            h('button', { type: 'button', className: 'cc-icon-btn', onClick: close, 'aria-label': '关闭批量分支' },
+              h(Icon, { name: 'close', size: 17 }))),
+          h('div', { className: 'cc-branch-body' },
+            h('label', { className: 'cc-config-field' },
+              h('span', null, '分支名'),
+              h('input', {
+                value: branch,
+                placeholder: '例如 feat/20261214-xxx',
+                'aria-label': '要统一切换或新建的分支名',
+                autoFocus: true,
+                spellCheck: false,
+                onChange: event => {
+                  const value = event.target.value
+                  setBranch(value)
+                  setError('')
+                },
+              })),
+            h('p', { className: 'cc-muted' },
+              '统一切换：本地已有就切过去，没有就从各仓库当前分支新建再切过去；已经在目标分支上的跳过。'
+              + ' 只新建：缺的补上、已有的跳过，一律不切换工作区。'),
+            svnRepos.length > 0
+              ? h('p', { className: 'cc-muted' }, `其中 ${svnRepos.length} 个是 SVN 工作副本，会直接跳过。`)
+              : null,
+            error ? h('div', { className: 'cc-banner cc-banner-error', role: 'alert' },
+              h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
+            result ? h(React.Fragment, null,
+              h('div', { className: 'cc-fd-head' },
+                h('span', { className: 'cc-fd-status' }, result.branch),
+                h('span', { className: 'cc-muted' }, summary || '没有可处理的结果。')),
+              h('div', { className: 'cc-batch-branch-list' },
+                result.results.map(entry => h('div', {
+                  key: entry.repo,
+                  className: 'cc-batch-branch-row is-' + (entry.action === 'failed' ? 'failed'
+                    : entry.action === 'switched' || entry.action === 'created' ? 'ok' : 'skip'),
+                },
+                h('strong', { title: entry.repo }, entry.name),
+                h('span', { className: 'cc-batch-branch-state' }, BATCH_BRANCH_LABELS[entry.action] || entry.action),
+                h('span', { className: 'cc-batch-branch-msg' }, entry.message || ''))))) : null),
+          h('div', { className: 'cc-branch-footer' },
+            h('span', { className: 'cc-muted' }, result ? '结果按仓库列出，失败的可以逐个处理后再跑。' : '两个动作都只动分支，不会提交或推送。'),
+            h('div', { className: 'cc-inline-actions' },
+              h(Button, { onClick: close }, '关闭'),
+              h(Button, {
+                onClick: () => run('create'),
+                disabled: Boolean(running) || gitRepos.length === 0,
+              }, running === 'create' ? '新建中…' : '只在缺少时新建'),
+              h(Button, {
+                tone: 'primary',
+                onClick: () => run('switch'),
+                disabled: Boolean(running) || gitRepos.length === 0,
+              }, running === 'switch' ? '处理中…' : '统一切换到同名分支')))))
     }
 
     function MavenDialog({ repo, onClose, onDone }) {
@@ -5234,7 +5395,7 @@ window.__ModuleLoader__.load({
       repos, selection, message, setMessage, busy,
       onOpenRepo, onToggleRepo, onToggleAll, onToggleFile, onResolveConflict,
       onDiff, onIgnore, onCommit, onCommitPush, onPush, onClear,
-      onBatchPick, onBatchMaven,
+      onBatchPick, onBatchMaven, onBatchBranch,
     }) {
       const selectedCount = repos.reduce((sum, repo) => sum + (selection[repo.path]?.size || 0), 0)
       const conflictCount = repos.reduce((sum, repo) => sum + (repo.counts?.conflicted || 0), 0)
@@ -5266,6 +5427,13 @@ window.__ModuleLoader__.load({
               disabled: Boolean(busy),
               title: '依次 install，构建结束后打成一个 .rar 更新包',
             }, 'Maven 更新包'),
+            h(Button, {
+              size: 'sm',
+              icon: 'branch',
+              onClick: onBatchBranch,
+              disabled: Boolean(busy),
+              title: '把选中的仓库统一切到同名分支，缺少的从各自当前分支新建',
+            }, '批量分支'),
             h(Button, { size: 'sm', onClick: onClear }, '清除多选'))),
         conflictCount > 0 ? h('div', { className: 'cc-banner cc-banner-warn' },
           h(Icon, { name: 'alert', size: 16 }),
@@ -7297,7 +7465,10 @@ window.__ModuleLoader__.load({
       .cc-layout--search { grid-template-columns: minmax(0, 1fr); }
       .cc-changes-view { display: flex; flex-direction: column; min-height: 100%; }
       .cc-repos { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--cc-line); background: var(--cc-sunken); }
-      .cc-repos-head { padding: 10px; border-bottom: 1px solid var(--cc-line); flex: none; }
+      .cc-repos-head { padding: 10px; border-bottom: 1px solid var(--cc-line); flex: none; display: flex; align-items: center; gap: 8px; }
+      .cc-repos-head .cc-search { flex: 1; min-width: 0; }
+      .cc-repos-all { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 11px; color: var(--cc-muted); cursor: pointer; user-select: none; }
+      .cc-repos-all input { width: 14px; height: 14px; margin: 0; accent-color: var(--cc-accent); cursor: pointer; }
       .cc-search { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 9px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-raised); color: var(--cc-muted); }
       .cc-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--cc-ink); font-size: 12.5px; }
       .cc-search input::placeholder { color: var(--cc-muted); }
@@ -7572,6 +7743,16 @@ window.__ModuleLoader__.load({
       .cc-config-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
       .cc-config-empty { padding: 16px; color: var(--cc-muted); font-size: 12px; }
       .cc-branch-card { width: min(560px, 94%); }
+      .cc-batch-branch-card { width: min(680px, 94%); }
+      .cc-batch-branch-list { display: flex; flex-direction: column; gap: 1px; max-height: 40vh; overflow: auto; border: 1px solid var(--cc-line); border-radius: 8px; }
+      .cc-batch-branch-row { display: flex; align-items: baseline; gap: 8px; padding: 6px 9px; font-size: 11.5px; }
+      .cc-batch-branch-row + .cc-batch-branch-row { border-top: 1px solid color-mix(in srgb, var(--cc-line) 55%, transparent); }
+      .cc-batch-branch-row strong { flex: 0 0 34%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+      .cc-batch-branch-row .cc-batch-branch-state { flex: none; font-size: 10.5px; font-weight: 700; color: var(--cc-muted); }
+      .cc-batch-branch-row .cc-batch-branch-msg { min-width: 0; color: var(--cc-muted); font-size: 10.5px; }
+      .cc-batch-branch-row.is-ok .cc-batch-branch-state { color: var(--cc-ok); }
+      .cc-batch-branch-row.is-skip .cc-batch-branch-state { color: var(--cc-faint); }
+      .cc-batch-branch-row.is-failed .cc-batch-branch-state, .cc-batch-branch-row.is-failed .cc-batch-branch-msg { color: var(--cc-danger); }
       .cc-branch-body { padding: 12px 14px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
       .cc-branch-search { width: 100%; }
       .cc-branch-list { display: flex; flex-direction: column; gap: 2px; max-height: 48vh; overflow: auto; }
