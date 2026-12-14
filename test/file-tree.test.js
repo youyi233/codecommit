@@ -37,6 +37,10 @@ test('lists tracked and untracked files without the ignored ones', async () => {
     assert.equal(result.totalFiles, 4)
     assert.equal(result.truncated, false)
     assert.equal(result.warning, null)
+    // The tree colours rows by recency, so every listed file carries an mtime.
+    assert.deepEqual(Object.keys(result.modified).sort(), [...result.files].sort())
+    const stamp = result.modified['Html/index.html']
+    assert.ok(stamp > Date.now() - 5 * 60 * 1000, 'mtime should be a recent epoch ms value')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

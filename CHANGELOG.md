@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.38.0] - 2026-12-14
+
+### Added
+
+- **文件树按修改时间着色。** 每个文件前面有一个色点，五档：红=半小时内、橙=4 小时内、
+  黄=12 小时内、蓝=一日内、灰=一日外；右侧灰色小字写着「3 分钟前」这类相对时间（一日外的文件不显示时间）。
+  目录继承其下**最新**的那个文件，所以「脚本」里只要有一个半小时内改过的文件，整个目录就是红色的，
+  不用一层层展开去找。后端 `POST /files` 新增 `modified` 字段（路径 → mtime 毫秒），
+  按 24 并发 stat 工作副本，两万文件也能在秒级返回。
+
 ## [1.37.0] - 2026-12-14
 
 ### Added

@@ -263,12 +263,57 @@ window.__ModuleLoader__.load({
       const counts = new Map()
       const walk = node => {
         let count = node.files.length
-        for (const child of node.dirs.values()) count += walk(child)
-        counts.set(node.path, { count })
-        return count
+        let newest = 0
+        for (const file of node.files) {
+          const time = Number(file?.mtime) || 0
+          if (time > newest) newest = time
+        }
+        for (const child of node.dirs.values()) {
+          const below = walk(child)
+          count += below.count
+          if (below.newest > newest) newest = below.newest
+        }
+        counts.set(node.path, { count, newest })
+        return { count, newest }
       }
       walk(root)
       return counts
+    }
+
+    // Recency buckets for the file tree. A folder always shows the freshest file
+    // it holds, so "半小时内" wins over anything older underneath it.
+    const FRESH_BUCKETS = [
+      { key: 'hot', label: '半小时内', limit: 30 * 60 * 1000 },
+      { key: 'warm', label: '4 小时内', limit: 4 * 60 * 60 * 1000 },
+      { key: 'day', label: '12 小时内', limit: 12 * 60 * 60 * 1000 },
+      { key: 'recent', label: '一日内', limit: 24 * 60 * 60 * 1000 },
+    ]
+    const FRESH_OLD = { key: 'old', label: '一日外', limit: Infinity }
+
+    function freshnessOf(mtime) {
+      const time = Number(mtime) || 0
+      if (!time) return FRESH_OLD
+      const age = Date.now() - time
+      if (age <= 0) return FRESH_BUCKETS[0]
+      for (const bucket of FRESH_BUCKETS) {
+        if (age <= bucket.limit) return bucket
+      }
+      return FRESH_OLD
+    }
+
+    function ageLabel(mtime) {
+      const time = Number(mtime) || 0
+      if (!time) return '修改时间未知'
+      const minutes = Math.floor((Date.now() - time) / 60000)
+      if (minutes < 1) return '刚刚改过'
+      if (minutes < 60) return `${minutes} 分钟前`
+      const hours = Math.floor(minutes / 60)
+      if (hours < 24) return `${hours} 小时前`
+      const days = Math.floor(hours / 24)
+      if (days < 30) return `${days} 天前`
+      const months = Math.floor(days / 30)
+      if (months < 12) return `${months} 个月前`
+      return `${Math.floor(months / 12)} 年前`
     }
 
     function filterFileTree(root, needle) {
@@ -3154,7 +3199,11 @@ window.__ModuleLoader__.load({
       }, [note])
 
       const files = useMemo(
-        () => (data?.files || []).map(path => ({ path, name: shortPath(path) })),
+        () => (data?.files || []).map(path => ({
+          path,
+          name: shortPath(path),
+          mtime: data?.modified?.[path] || 0,
+        })),
         [data],
       )
       const needle = query.trim().toLowerCase()
@@ -3252,6 +3301,14 @@ window.__ModuleLoader__.load({
                 placeholder: '按路径筛选',
                 'aria-label': '按路径筛选文件',
               })))),
+        h('div', { className: 'cc-fresh-legend', 'aria-label': '按修改时间着色' },
+          h('span', { className: 'cc-fresh-legend-title' }, '修改时间'),
+          FRESH_BUCKETS.concat([FRESH_OLD]).map(bucket => h('span', {
+            key: bucket.key,
+            className: 'cc-fresh-legend-item',
+          },
+          h('span', { className: `cc-fresh-dot is-${bucket.key}` }),
+          h('span', null, bucket.label)))),
         note
           ? h('div', {
             className: 'cc-search-note cc-files-note' + (note.tone === 'error' ? ' is-error' : ''),
@@ -3271,7 +3328,9 @@ window.__ModuleLoader__.load({
                   visibleRows.map(row => {
                     if (row.kind === 'dir') {
                       const open = Boolean(needle) || !collapsed.has(row.key)
-                      const count = listState.counts.get(row.path)?.count || 0
+                      const stats = listState.counts.get(row.path)
+                      const count = stats?.count || 0
+                      const fresh = freshnessOf(stats?.newest)
                       return h('div', {
                         key: `dir:${row.key}`,
                         className: 'cc-dir-row',
@@ -3286,6 +3345,10 @@ window.__ModuleLoader__.load({
                         'aria-label': open ? `收起 ${row.path}` : `展开 ${row.path}`,
                       }, h(Icon, { name: 'chevron', size: 13 })),
                       h('span', { className: 'cc-dir-icon' }, h(Icon, { name: 'folder', size: 14 })),
+                      h('span', {
+                        className: `cc-fresh-dot is-${fresh.key}`,
+                        title: `${fresh.label}有改动（最新：${ageLabel(stats?.newest)}）`,
+                      }),
                       h('button', {
                         type: 'button',
                         className: 'cc-dir-name',
@@ -3303,6 +3366,7 @@ window.__ModuleLoader__.load({
                       }, h(Icon, { name: 'folder', size: 14 })))
                     }
                     const file = row.file
+                    const fresh = freshnessOf(file.mtime)
                     return h('div', {
                       key: `file:${file.path}`,
                       className: 'cc-file-row',
@@ -3315,12 +3379,17 @@ window.__ModuleLoader__.load({
                       },
                     },
                     h('span', { className: 'cc-result-icon' }, h(Icon, { name: 'file', size: 15 })),
+                    h('span', {
+                      className: `cc-fresh-dot is-${fresh.key}`,
+                      title: `${fresh.label} · ${ageLabel(file.mtime)}`,
+                    }),
                     h('button', {
                       type: 'button',
                       className: 'cc-file-name',
-                      title: `${file.path}（右键可打开所在文件夹）`,
+                      title: `${file.path}\n${fresh.label} · ${ageLabel(file.mtime)}（右键可打开所在文件夹）`,
                       onClick: () => onOpenFile?.(file.path, file.name),
                     }, h('span', { className: 'cc-file-base' }, file.name)),
+                    h('span', { className: `cc-fresh-age is-${fresh.key}` }, ageLabel(file.mtime)),
                     h('button', {
                       type: 'button',
                       className: 'cc-icon-btn',
@@ -7006,6 +7075,22 @@ window.__ModuleLoader__.load({
       .cc-files-summary { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; font-size: 11.5px; }
       .cc-files-summary strong { font-size: 12.5px; }
       .cc-files-note { margin: 0 0 9px; }
+      /* Recency ramp: red is the hottest file, grey is older than a day. The
+         colours are fixed rather than theme vars because they mean "how new",
+         not "which surface". */
+      .cc-fresh-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--cc-faint); box-shadow: 0 0 0 1px color-mix(in srgb, var(--cc-ink) 12%, transparent) inset; }
+      .cc-fresh-dot.is-hot { background: #e5484d; box-shadow: 0 0 0 2px rgba(229, 72, 77, .18); }
+      .cc-fresh-dot.is-warm { background: #ef7226; }
+      .cc-fresh-dot.is-day { background: #d5a500; }
+      .cc-fresh-dot.is-recent { background: #4a90e2; }
+      .cc-fresh-dot.is-old { background: #b3bac4; }
+      .cc-fresh-age { flex: none; margin-left: auto; color: var(--cc-faint); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+      .cc-fresh-age.is-hot { color: #d1383d; }
+      .cc-fresh-age.is-warm { color: #cf6212; }
+      .cc-fresh-age.is-old { display: none; }
+      .cc-fresh-legend { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 9px; padding: 4px 2px; font-size: 10.5px; color: var(--cc-muted); }
+      .cc-fresh-legend-title { color: var(--cc-faint); }
+      .cc-fresh-legend-item { display: inline-flex; align-items: center; gap: 5px; }
       /* A folder icon on every row would be pure noise; it shows up when the
          pointer is on the row, which is when it is wanted. */
       .cc-files-pane .cc-file-row .cc-icon-btn { opacity: .35; transition: opacity .12s ease; }
