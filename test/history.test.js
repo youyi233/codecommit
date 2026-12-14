@@ -261,6 +261,46 @@ test('lists the commits a push would send, with or without an upstream', async (
   }
 })
 
+// A branch cut from a pushed branch has no upstream either, but nothing in its
+// history is new to the remote. Listing the whole log made a freshly switched
+// branch look like a hundred pending commits.
+test('first push only counts commits no remote branch already has', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-fresh-'))
+  const remote = await mkdtemp(join(tmpdir(), 'dsh-codecommit-fresh-remote-'))
+  try {
+    git(remote, 'init', '--bare', '-b', 'main')
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'Code Commit Test')
+    git(root, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(root, 'a.txt'), 'one\n', 'utf8')
+    git(root, 'add', '--', 'a.txt')
+    git(root, 'commit', '-m', 'first')
+    git(root, 'remote', 'add', 'origin', remote)
+    git(root, 'push', '-u', 'origin', 'main')
+
+    // Cut from main after the push: no upstream, yet everything is on origin.
+    git(root, 'checkout', '-b', 'qdcq_main')
+    const fresh = await gitPendingCommits(root)
+    assert.equal(fresh.branch, 'qdcq_main')
+    assert.equal(fresh.upstream, '')
+    assert.equal(fresh.firstPush, true)
+    assert.equal(fresh.total, 0)
+    assert.equal(fresh.commits.length, 0)
+
+    await writeFile(join(root, 'a.txt'), 'one\ntwo\n', 'utf8')
+    git(root, 'add', '--', 'a.txt')
+    git(root, 'commit', '-m', 'local only')
+
+    const pending = await gitPendingCommits(root)
+    assert.equal(pending.total, 1)
+    assert.equal(pending.commits.length, 1)
+    assert.equal(pending.commits[0].subject, 'local only')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(remote, { recursive: true, force: true })
+  }
+})
+
 test('detects nested Maven settings files and repository values', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-detect-'))
   try {

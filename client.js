@@ -6786,7 +6786,11 @@ window.__ModuleLoader__.load({
           h('div', { className: 'cc-pending-head' },
             h('span', { className: 'cc-pending-icon' }, h(Icon, { name: 'push', size: 14 })),
             h('div', { className: 'cc-pending-title' },
-              h('b', null, (repo.ahead || 0) > 0 ? `待推送 ${repo.ahead} 个提交` : '还没有推送到远程'),
+              h('b', null, (repo.ahead || 0) > 0
+                ? `待推送 ${repo.ahead} 个提交`
+                : pending?.data?.firstPush && (pending.data.total || 0) > 0
+                  ? `待推送 ${pending.data.total} 个提交（首次推送）`
+                  : '还没有推送到远程'),
               h('small', null, pending?.data?.upstream
                 ? `${pending.data.branch || repo.branch || 'HEAD'} → ${pending.data.upstream}`
                 : `${repo.branch || '当前分支'} → 首次推送并设置上游`)),
@@ -6809,7 +6813,9 @@ window.__ModuleLoader__.load({
               : pending?.error
                 ? h('div', { className: 'cc-pending-note cc-pending-error' }, pending.error)
                 : (pending?.data?.commits || []).length === 0
-                  ? h('div', { className: 'cc-pending-note' }, '没有待推送的提交。')
+                  ? h('div', { className: 'cc-pending-note' }, pending?.data?.firstPush
+                    ? '这个分支的历史提交都已在远程，推送只会创建同名远程分支并设置上游。'
+                    : '没有待推送的提交。')
                   : h('div', { className: 'cc-pending-list', role: 'list' },
                     pending.data.commits.map(commit => h('div', {
                       key: commit.hash,

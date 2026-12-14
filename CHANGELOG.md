@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.45.4] - 2026-12-14
+
+### Fixed
+
+- **切个分支就冒出上百条「未推送」提交。** 没有 upstream 时，待推送列表原来取的是整个
+  `git log`：从 `origin/mock` 切出来的 `qdcq_main`、或者推过之后改名的分支，历史都在远程，
+  却被当成首次推送的全部内容。现在没有 upstream 时按 `HEAD --not --remotes` 计算——任何远程
+  跟踪分支已有的提交都不算，`git rev-list --count` 同口径出总数。
+- 横条标题据此显示 **待推送 N 个提交（首次推送）**；一条都没有时展开会注明「历史提交都已在
+  远程，推送只会创建同名远程分支并设置上游」，不再是假的「没有待推送的提交」。
+
 ## [1.45.3] - 2026-12-14
 
 ### Fixed
