@@ -386,26 +386,52 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Ask the DSH host to reveal an absolute path in the OS file manager.
+     *
+     * DSH 0.3 (the official desktop) moved the native opener from
+     * `session.openWorkspacePath` to `desktopFiles.open` — the workspace-files
+     * plugin owns `nativeOpen` now, and the doc explicitly says
+     * `session/openWorkspacePath` is gone. Try the current namespace first so
+     * an official 0.3 desktop still gets a native reveal; fall back to the 0.2
+     * name for older hosts. Returns `{ ok, reason }` where `ok: false` means
+     * the host answered and refused (not that it was absent).
+     */
+    async function hostRevealPath(target) {
+      const remote = hostCtx?.get?.('remote')
+      const lanes = [
+        ['desktopFiles', () => remote?.desktopFiles?.open?.({ path: target, action: 'reveal' })],
+        ['session', () => remote?.session?.openWorkspacePath?.({ path: target, action: 'reveal' })],
+      ]
+      let reason = ''
+      for (const [name, call] of lanes) {
+        let opened
+        try {
+          opened = await call()
+        } catch (hostError) {
+          reason = hostError?.message || ''
+          continue
+        }
+        // The namespace is absent on this host: try the next lane instead of
+        // reading `undefined` as a refusal.
+        if (opened === undefined) continue
+        if (opened?.ok !== false) return { ok: true, reason: '' }
+        reason = opened?.error?.message || `${name} 拒绝了这个路径`
+      }
+      return { ok: false, reason }
+    }
+
+    /**
      * Show an absolute path in the OS file manager.
      *
-     * Host first: `openWorkspacePath` runs in Electron main, so it works even
+     * Host first: the native opener runs in Electron main, so it works even
      * when this plugin process may not start a GUI program. `/reveal` is the
      * fallback. Both lanes report a real result — a silent button made 1.35.0
      * look broken for a whole release.
      */
     async function revealInFileManager(target, label) {
-      let hostReason = ''
-      try {
-        const opened = await hostCtx?.get?.('remote')?.session?.openWorkspacePath?.(
-          { path: target, action: 'reveal' },
-        )
-        if (opened?.ok !== false) {
-          return { ok: true, message: `已在资源管理器里选中 ${label}` }
-        }
-        hostReason = opened?.error?.message || '宿主拒绝了这个路径'
-      } catch (hostError) {
-        hostReason = hostError?.message || ''
-      }
+      const host = await hostRevealPath(target)
+      if (host.ok) return { ok: true, message: `已在资源管理器里选中 ${label}` }
+      const hostReason = host.reason
       try {
         const result = await api('/reveal', { path: target })
         if (result?.opened) return { ok: true, message: `已让资源管理器打开 ${label}` }
@@ -4607,21 +4633,12 @@ window.__ModuleLoader__.load({
       async function revealArchive(target) {
         setError('')
         setRevealNote('')
-        let hostReason = ''
-        try {
-          // `remote` is the generated namespace facade of the host API; the
-          // path-based reveal lives on the session namespace and runs natively.
-          const opened = await hostCtx?.get?.('remote')?.session?.openWorkspacePath?.(
-            { path: target, action: 'reveal' },
-          )
-          if (opened?.ok !== false) {
-            setRevealNote('已在资源管理器里选中这个文件')
-            return
-          }
-          hostReason = opened?.error?.message || '宿主拒绝了这个路径'
-        } catch (hostError) {
-          hostReason = hostError?.message || ''
+        const host = await hostRevealPath(target)
+        if (host.ok) {
+          setRevealNote('已在资源管理器里选中这个文件')
+          return
         }
+        const hostReason = host.reason
         try {
           const result = await api('/reveal', { path: target })
           if (result?.opened) {

@@ -54,6 +54,10 @@
 
 如果 GitHub 仓库是私有的，或当前网络无法访问 GitHub，请改用方式三的本地目录/离线包安装。
 
+> **官方桌面版（DeepSeek 官网下载的 DSH）**：安装方式完全相同，数据目录是 `~/.dsh`。
+> 插件以 git 依赖的形式冻结在 `~/.dsh/profiles/<profile>/node_modules/dsh-codecommit`，
+> 所以**改源码目录不会生效**，升级要走下面的「升级」流程重新安装。
+
 ### 方式二：DSH Web 命令行
 
 ```bash
@@ -77,6 +81,9 @@ dsh plugin --profile web add github:youyi233/codecommit
 - 打开后能看到工作区、仓库列表和搜索首页。
 - 如果入口没有出现：确认插件已启用，再重启一次 DSH。
 - 如果功能更新后界面仍是旧版：刷新页面；Host 端新增了路由时重启 DSH。
+- 官方桌面版（0.3）里，「在资源管理器中显示」走宿主的 `desktopFiles.open`，
+  旧版的 `session.openWorkspacePath` 已被移除；两条路径插件都兼容，宿主接口拿不到时
+  退回自己调 `explorer`。
 
 ### 升级
 
@@ -100,7 +107,7 @@ dsh plugin --profile web add github:youyi233/codecommit
 
 | 工具 | 用途 | 要求 |
 |:--|:--|:--|
-| DSH | 运行插件 | 版本满足插件 `engines.dsh`（当前 `^0.2.3-alpha.3 \|\| ^0.3.0-0`）。**已验证**：`0.2.3-alpha.3`、`0.3.0-rc.1`（安装 + 组合通过；面板运行以实机为准） |
+| DSH | 运行插件 | 版本满足插件 `engines.dsh`（当前 `^0.2.3-alpha.3 \|\| ^0.3.0-0`）。**已验证**：`0.2.3-alpha.3`、官方桌面版 `0.3.0-rc.1`（安装、组合、侧栏面板渲染、`/api/codecommit/*` 全部实测通过） |
 | Git | Git 仓库 | `git` 在 `PATH` 中 |
 | SVN | SVN 工作副本 | `svn` 在 `PATH` 中；缺少时 Git 仓库仍可用 |
 | Maven | Maven install | `mvn` 在 `PATH` 中，或在设置里指定命令路径 |

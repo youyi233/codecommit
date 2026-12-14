@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.41.2] - 2026-12-14
+
+### Fixed
+
+- **官方桌面版（DSH 0.3.0-rc.1）「在资源管理器中显示」失效。** 0.3 把原生打开动作从
+  `session/openWorkspacePath` 挪到了 `desktopFiles/open`（`nativeOpen` 现在归
+  `workspace-files` 插件所有，官方 API 清单里明确写了 `session/openWorkspacePath` 被
+  `desktopFiles/open` 取代、参数与返回值不变）。插件以前只认旧名字，在官方桌面版上
+  这个调用直接是 `undefined`，于是每次「打开文件夹」都退回到自己 spawn `explorer`；
+  宿主这条路明明能走，却一直没走。
+- 新增 `hostRevealPath()`：先试 `remote.desktopFiles.open({ path, action: 'reveal' })`，
+  拿不到命名空间再试旧版 `remote.session.openWorkspacePath`，两条都没有才落到
+  `/reveal`。`undefined` 表示「这个宿主没有这个接口」，不再被误读成「宿主拒绝了」。
+  搜索结果右键、文件树文件夹按钮、更新包产物定位三处共用这一份。
+
+### Changed
+
+- 在官方桌面版上做了完整实测（不是只看组合）：装进 `~/.dsh/profiles/desktop`
+  后，`/api/codecommit/health` 返回 git 2.55.0 / svn 1.9.0 与当前默认模型，
+  `/api/codecommit/workspaces` 正确列出 `~/.dsh` 下的工作区，web 面板侧栏出现
+  「代码提交」入口。README 的环境要求表已按实测结果改写。
+
 ## [1.41.1] - 2026-12-14
 
 ### Changed
