@@ -3,7 +3,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useMemo, useRef, useState } = React
+    const { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } = React
     const API = '/api/codecommit'
     const PREFS_KEY = 'dsh-codecommit-workspace-v1'
     const UP_DEPTH_KEY = 'dsh-codecommit-up-depth-v1'
@@ -6025,6 +6025,7 @@ window.__ModuleLoader__.load({
       const highlightRef = useRef(null)
       const bodyRef = useRef(null)
       const editorRef = useRef(null)
+      const editorBoxRef = useRef(null)
       const gutterRef = useRef(null)
       const highlightLayerRef = useRef(null)
       const [composing, setComposing] = useState(false)
@@ -6078,6 +6079,97 @@ window.__ModuleLoader__.load({
         () => (draftLines.length <= 1_500 ? hlLines(draftLines, lang) : null),
         [draftLines, lang],
       )
+
+      /**
+       * The caret is painted by the textarea, the glyphs by the coloured layer:
+       * they only agree when both use the same font, line height, letter
+       * spacing, padding and tab size. Declaring those twice is what broke it —
+       * 1.45.1 shipped the font only on the layer, and a host stylesheet can
+       * outrank a class rule on the textarea at any time. So: pin our metrics
+       * inline on the textarea (inline beats a class rule; only !important
+       * wins), then mirror whatever actually computed onto the layer, and let
+       * the gutter numbers take the row height as a CSS variable.
+       */
+      function syncEditorMetrics() {
+        const input = editorRef.current
+        const layer = highlightLayerRef.current
+        if (!input || !layer) return
+        input.style.font = '11.5px/18px "Cascadia Code", Consolas, "Microsoft YaHei", monospace'
+        // The shorthand resets these two, which is why they come after it.
+        input.style.fontVariantLigatures = 'none'
+        input.style.fontKerning = 'normal'
+        input.style.letterSpacing = 'normal'
+        input.style.wordSpacing = 'normal'
+        input.style.padding = '10px 12px 12px'
+        input.style.tabSize = '4'
+        const cs = window.getComputedStyle(input)
+        for (const property of [
+          'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontVariantLigatures',
+          'letterSpacing', 'wordSpacing', 'textTransform', 'textIndent', 'tabSize',
+          'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+        ]) {
+          layer.style[property] = cs[property]
+        }
+        const row = Number.parseFloat(cs.lineHeight)
+        // `line-height: normal` has no number to copy; pin the textarea to an
+        // 18px row instead, otherwise both layers fall back to their own maths.
+        const rowHeight = Number.isFinite(row) && row > 0 ? row : 18
+        if (!(Number.isFinite(row) && row > 0)) input.style.lineHeight = '18px'
+        layer.style.lineHeight = `${rowHeight}px`
+        editorBoxRef.current?.style.setProperty('--cc-editor-row', `${rowHeight}px`)
+      }
+
+      // Self-healing scroll sync: whatever moved the textarea (wheel, caret
+      // reveal, React writing a new value), the layer is re-offset from the
+      // textarea's own scroll offsets instead of trusting a single event.
+      function syncEditorScroll() {
+        const input = editorRef.current
+        if (!input) return
+        if (gutterRef.current) gutterRef.current.style.transform = `translateY(${-input.scrollTop}px)`
+        if (highlightLayerRef.current) {
+          highlightLayerRef.current.style.transform = `translate(${-input.scrollLeft}px, ${-input.scrollTop}px)`
+        }
+      }
+
+      // Metrics are read once per edit session (they cannot change between
+      // keystrokes unless the theme/font settings do), the scroll offset after
+      // every render because the textarea may have moved it while re-rendering.
+      useLayoutEffect(() => {
+        if (!editing) return
+        syncEditorMetrics()
+        syncEditorScroll()
+        // A late webfont changes the glyph advance of both layers at once; the
+        // row template is what has to be re-read after it lands.
+        let alive = true
+        document.fonts?.ready.then(() => { if (alive) syncEditorMetrics() })
+        return () => { alive = false }
+      }, [editing])
+
+      useLayoutEffect(() => {
+        if (editing) syncEditorScroll()
+      }, [editing, draft])
+
+      // Last line of defence: the textarea can move without a scroll event the
+      // plugin hears about (caret reveal while typing, IME, a value write from
+      // React). Watching the offsets for the duration of the edit session means
+      // the coloured layer can never stay behind the caret.
+      useEffect(() => {
+        if (!editing) return undefined
+        let frame = 0
+        let top = null
+        let left = null
+        const tick = () => {
+          const input = editorRef.current
+          if (input && (input.scrollTop !== top || input.scrollLeft !== left)) {
+            top = input.scrollTop
+            left = input.scrollLeft
+            syncEditorScroll()
+          }
+          frame = window.requestAnimationFrame(tick)
+        }
+        frame = window.requestAnimationFrame(tick)
+        return () => window.cancelAnimationFrame(frame)
+      }, [editing])
 
       useEffect(() => {
         let active = true
@@ -6312,7 +6404,7 @@ window.__ModuleLoader__.load({
                 onClick: () => setSaveError(''),
                 'aria-label': '关闭保存错误提示',
               }, h(Icon, { name: 'close', size: 13 }))) : null,
-            h('div', { className: 'cc-editor' + (dirty ? ' is-dirty' : '') + (composing ? ' is-composing' : '') },
+            h('div', { className: 'cc-editor' + (dirty ? ' is-dirty' : '') + (composing ? ' is-composing' : ''), ref: editorBoxRef },
               h('div', { className: 'cc-editor-gutter', 'aria-hidden': 'true' },
                 h('div', { className: 'cc-editor-gutter-inner', ref: gutterRef }, gutterRows)),
               h('div', { className: 'cc-editor-code' },
@@ -6329,13 +6421,7 @@ window.__ModuleLoader__.load({
                   autoFocus: true,
                   'aria-label': '编辑文件内容',
                   onChange: event => setDraft(event.target.value),
-                  onScroll: event => {
-                    const { scrollTop, scrollLeft } = event.currentTarget
-                    if (gutterRef.current) gutterRef.current.style.transform = `translateY(${-scrollTop}px)`
-                    if (highlightLayerRef.current) {
-                      highlightLayerRef.current.style.transform = `translate(${-scrollLeft}px, ${-scrollTop}px)`
-                    }
-                  },
+                  onScroll: syncEditorScroll,
                   onCompositionStart: () => setComposing(true),
                   onCompositionEnd: () => setComposing(false),
                   onKeyDown: event => {
@@ -8424,13 +8510,13 @@ window.__ModuleLoader__.load({
          textarea's own line height, which is why neither uses a fixed font box. */
       .cc-editor-gutter { flex: none; width: 52px; overflow: hidden; padding: 10px 0 12px; background: color-mix(in srgb, var(--cc-ink) 3%, transparent); border-right: 1px solid var(--cc-line); user-select: none; }
       .cc-editor-gutter-inner { display: flex; flex-direction: column; will-change: transform; }
-      .cc-editor-gutter span { display: block; height: 18px; line-height: 18px; padding-right: 10px; text-align: right; color: var(--cc-faint); font: 10.5px/18px "Cascadia Code", Consolas, monospace; font-variant-numeric: tabular-nums; }
+      .cc-editor-gutter span { display: block; font: 10.5px/1 "Cascadia Code", Consolas, monospace; font-variant-numeric: tabular-nums; height: var(--cc-editor-row, 18px); line-height: var(--cc-editor-row, 18px); padding-right: 10px; text-align: right; color: var(--cc-faint); }
       .cc-editor-code { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; }
       .cc-editor-highlight { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
       /* Same box as the textarea: both start at the same padding and use an
          18px row, otherwise the coloured layer drifts under the caret layer. */
       .cc-editor-highlight-inner { position: absolute; top: 0; left: 0; padding: 10px 12px 12px; font: 11.5px/18px "Cascadia Code", Consolas, "Microsoft YaHei", monospace; tab-size: 4; font-variant-ligatures: none; }
-      .cc-editor-hline { height: 18px; line-height: 18px; white-space: pre; }
+      .cc-editor-hline { height: var(--cc-editor-row, 18px); line-height: var(--cc-editor-row, 18px); white-space: pre; }
       .cc-editor-input { position: relative; z-index: 1; width: 100%; height: 100%; padding: 10px 12px 12px; border: 0; outline: none; resize: none; overflow: auto; background: transparent; color: transparent; font: 11.5px/18px "Cascadia Code", Consolas, "Microsoft YaHei", monospace; tab-size: 4; font-variant-ligatures: none; caret-color: var(--cc-accent); }
       .cc-editor-input::selection { background: color-mix(in srgb, var(--cc-accent) 24%, transparent); }
       /* While an IME composes, Chrome paints the candidate text in the textarea

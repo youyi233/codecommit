@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.45.3] - 2026-12-14
+
+### Fixed
+
+- **编辑器里光标和字仍然错位（点第 24 行，光标停在第 21 行）。** 字体只是两层排版参数的
+  一项，行高 / 字距 / 内边距 / `tab-size` 任何一项被外部样式改掉都会逐行累积偏移；宿主给
+  `textarea` 定 `line-height` / `font-size` 时，插件「两边各写一遍」的类规则并不一定赢。
+  现在 textarea 是唯一真源：先用内联样式钉住插件参数（只有 `!important` 能压），再把
+  `getComputedStyle` 的字体、字号、字距、词距、`tab-size`、内边距、连字开关抄给着色层；
+  行高以 `--cc-editor-row` 变量分给行号栏与每一行。
+
+### Changed
+
+- 着色层的滚动偏移改成**每次渲染后重贴 + 编辑期间逐帧检查**，不再只依赖 `scroll` 事件：
+  光标自动可见、输入法滚动、React 写值冲掉 `scrollTop` 都不会再让字和光标错开。
+
 ## [1.45.2] - 2026-12-14
 
 ### Fixed
