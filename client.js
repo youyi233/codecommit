@@ -5938,6 +5938,10 @@ window.__ModuleLoader__.load({
       const [saved, setSaved] = useState(false)
       const highlightRef = useRef(null)
       const bodyRef = useRef(null)
+      const editorRef = useRef(null)
+      const gutterRef = useRef(null)
+      const highlightLayerRef = useRef(null)
+      const [composing, setComposing] = useState(false)
       const find = useFind()
       const needle = find.open ? find.needle : ''
       // A keyword carried over from the file search stays marked after the bar is
@@ -5973,6 +5977,21 @@ window.__ModuleLoader__.load({
           : data.tooLarge ? '文件超过 1.5MB，面板不会读取全文，也不能编辑。'
             : '文件行数太多，预览只加载了前 5000 行，编辑会截断文件。'
       const dirty = editing && draft !== original
+      const draftLines = useMemo(() => draft.split('\n'), [draft])
+      // Rows are cached per line count: typing inside a line must not rebuild a
+      // 5000-span gutter on every keystroke.
+      const gutterRows = useMemo(
+        () => Array.from({ length: Math.max(draftLines.length, 1) }, (_, index) => h('span', { key: index }, index + 1)),
+        [draftLines.length],
+      )
+      // Colour the text under the caret layer. Re-lexing the whole file on every
+      // keystroke is fine for normal sources but not for a 4000-line generated
+      // one, so the editor falls back to plain text past this size (the owner of
+      // HL_MAX_LINES stays the viewer, which renders once).
+      const highlighted = useMemo(
+        () => (draftLines.length <= 1_500 ? hlLines(draftLines, lang) : null),
+        [draftLines, lang],
+      )
 
       useEffect(() => {
         let active = true
@@ -6199,23 +6218,64 @@ window.__ModuleLoader__.load({
                 h('span', null, definition.preview)),
               h('span', { className: 'cc-definition-repo' }, definition.repoName)))) : null) : null,
           editing ? h('div', { className: 'cc-viewer-edit' },
-            saveError ? h('div', { className: 'cc-banner cc-banner-error' },
-              h(Icon, { name: 'alert', size: 16 }), h('span', null, saveError)) : null,
-            h('textarea', {
-              className: 'cc-viewer-editor',
-              value: draft,
-              spellCheck: false,
-              wrap: 'off',
-              autoFocus: true,
-              'aria-label': '编辑文件内容',
-              onChange: event => setDraft(event.target.value),
-              onKeyDown: event => {
-                if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
-                  event.preventDefault()
-                  void saveFile()
-                }
-              },
-            })) : loading ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取文件…' }))
+            saveError ? h('div', { className: 'cc-viewer-save-error' },
+              h(Icon, { name: 'alert', size: 14 }), h('span', null, saveError),
+              h('button', {
+                type: 'button',
+                className: 'cc-icon-btn',
+                onClick: () => setSaveError(''),
+                'aria-label': '关闭保存错误提示',
+              }, h(Icon, { name: 'close', size: 13 }))) : null,
+            h('div', { className: 'cc-editor' + (dirty ? ' is-dirty' : '') + (composing ? ' is-composing' : '') },
+              h('div', { className: 'cc-editor-gutter', 'aria-hidden': 'true' },
+                h('div', { className: 'cc-editor-gutter-inner', ref: gutterRef }, gutterRows)),
+              h('div', { className: 'cc-editor-code' },
+                h('div', { className: 'cc-editor-highlight', 'aria-hidden': 'true' },
+                  h('div', { className: 'cc-editor-highlight-inner', ref: highlightLayerRef },
+                    draftLines.map((line, index) => h('div', { className: 'cc-editor-hline', key: index },
+                      line === '' ? ' ' : renderCode(line, highlighted ? highlighted[index] : null, '', null))))),
+                h('textarea', {
+                  ref: editorRef,
+                  className: 'cc-editor-input',
+                  value: draft,
+                  spellCheck: false,
+                  wrap: 'off',
+                  autoFocus: true,
+                  'aria-label': '编辑文件内容',
+                  onChange: event => setDraft(event.target.value),
+                  onScroll: event => {
+                    const { scrollTop, scrollLeft } = event.currentTarget
+                    if (gutterRef.current) gutterRef.current.style.transform = `translateY(${-scrollTop}px)`
+                    if (highlightLayerRef.current) {
+                      highlightLayerRef.current.style.transform = `translate(${-scrollLeft}px, ${-scrollTop}px)`
+                    }
+                  },
+                  onCompositionStart: () => setComposing(true),
+                  onCompositionEnd: () => setComposing(false),
+                  onKeyDown: event => {
+                    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+                      event.preventDefault()
+                      void saveFile()
+                      return
+                    }
+                    // Tab inserts indentation instead of moving focus out of the
+                    // editor: this is a code file, not a form field.
+                    if (event.key === 'Tab' && !event.shiftKey) {
+                      event.preventDefault()
+                      const element = event.currentTarget
+                      element.setRangeText('    ', element.selectionStart, element.selectionEnd, 'end')
+                      setDraft(element.value)
+                    }
+                  },
+                }))),
+            h('div', { className: 'cc-editor-status' },
+              h('span', null, `${draftLines.length} 行`),
+              h('span', { className: 'cc-editor-sep' }, '·'),
+              h('span', null, data?.eol === '\r\n' ? 'CRLF' : 'LF'),
+              h('span', { className: 'cc-editor-sep' }, '·'),
+              h('span', { className: dirty ? 'cc-editor-dirty' : 'cc-editor-clean' },
+                dirty ? '有未保存的改动' : '未修改'),
+              h('span', { className: 'cc-editor-hint' }, 'Ctrl+S 保存 · Tab 缩进'))) : loading ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取文件…' }))
             : error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: '14px' } },
               h(Icon, { name: 'alert', size: 16 }), h('span', null, error))
               : data?.binary ? h(Empty, { icon: 'file', title: '二进制文件', children: '这里不显示二进制内容。' })
@@ -8221,7 +8281,7 @@ window.__ModuleLoader__.load({
       .cc-viewer-card { width: min(1120px, 96%); height: min(84vh, 780px); }
       .cc-viewer-title { min-width: 0; }
       .cc-viewer-title strong { display: block; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .cc-viewer-title p { margin: 2px 0 0; color: var(--cc-muted); font-size: 11px; word-break: break-all; }
+      .cc-viewer-title p { margin: 2px 0 0; color: var(--cc-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .cc-viewer-actions { display: flex; align-items: center; gap: 6px; flex: none; }
       .cc-viewer-body { flex: 1 1 auto; min-height: 0; overflow: auto; font: 11.5px/1.65 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; padding: 6px 0 16px; }
       .cc-viewer-line { display: flex; min-width: max-content; padding-right: 16px; }
@@ -8242,9 +8302,35 @@ window.__ModuleLoader__.load({
       .cc-definition-empty { padding: 8px 12px 12px; color: var(--cc-muted); font-size: 11.5px; }
       .cc-viewer-more { padding: 7px 14px; border-top: 1px solid var(--cc-line); color: var(--cc-muted); font-size: 10.5px; flex: none; }
       .cc-viewer-saved { font-size: 10.5px; font-weight: 700; color: var(--cc-ok); }
-      .cc-viewer-edit { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; }
-      .cc-viewer-editor { flex: 1 1 auto; min-height: 0; width: 100%; resize: none; border: 1px solid var(--cc-line); border-radius: 8px; padding: 10px 12px; background: var(--cc-bg); color: var(--cc-ink); font: 11.5px/1.65 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; tab-size: 2; outline: none; }
-      .cc-viewer-editor:focus { border-color: color-mix(in srgb, var(--cc-accent) 55%, var(--cc-line)); }
+      .cc-viewer-edit { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 2px 14px 10px; }
+      .cc-viewer-save-error { flex: none; display: flex; align-items: center; gap: 6px; padding: 7px 9px; border: 1px solid color-mix(in srgb, var(--cc-danger) 35%, var(--cc-line)); border-radius: 8px; background: var(--cc-danger-soft); color: var(--cc-danger); font-size: 11.5px; }
+      .cc-viewer-save-error > span { flex: 1; min-width: 0; }
+      .cc-editor { flex: 1 1 auto; min-height: 0; display: flex; overflow: hidden; border: 1px solid var(--cc-line); border-radius: 10px; background: var(--cc-sunken); transition: border-color .15s ease, box-shadow .15s ease; }
+      .cc-editor.is-dirty { border-color: color-mix(in srgb, var(--cc-accent) 30%, var(--cc-line)); }
+      .cc-editor:focus-within { border-color: color-mix(in srgb, var(--cc-accent) 52%, var(--cc-line)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--cc-accent) 12%, transparent); }
+      /* 18px rows on both sides: the gutter must not drift out of sync with the
+         textarea's own line height, which is why neither uses a fixed font box. */
+      .cc-editor-gutter { flex: none; width: 52px; overflow: hidden; padding: 10px 0 12px; background: color-mix(in srgb, var(--cc-ink) 3%, transparent); border-right: 1px solid var(--cc-line); user-select: none; }
+      .cc-editor-gutter-inner { display: flex; flex-direction: column; will-change: transform; }
+      .cc-editor-gutter span { display: block; height: 18px; line-height: 18px; padding-right: 10px; text-align: right; color: var(--cc-faint); font: 10.5px/18px "Cascadia Code", Consolas, monospace; font-variant-numeric: tabular-nums; }
+      .cc-editor-code { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; }
+      .cc-editor-highlight { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+      /* Same box as the textarea: both start at the same padding and use an
+         18px row, otherwise the coloured layer drifts under the caret layer. */
+      .cc-editor-highlight-inner { position: absolute; top: 0; left: 0; padding: 10px 12px 12px; tab-size: 4; font-variant-ligatures: none; }
+      .cc-editor-hline { height: 18px; line-height: 18px; white-space: pre; }
+      .cc-editor-input { position: relative; z-index: 1; width: 100%; height: 100%; padding: 10px 12px 12px; border: 0; outline: none; resize: none; overflow: auto; background: transparent; color: transparent; font: 11.5px/18px "Cascadia Code", Consolas, "Microsoft YaHei", monospace; tab-size: 4; font-variant-ligatures: none; caret-color: var(--cc-accent); }
+      .cc-editor-input::selection { background: color-mix(in srgb, var(--cc-accent) 24%, transparent); }
+      /* While an IME composes, Chrome paints the candidate text in the textarea
+         itself; transparent text would hide it, so show the raw text and drop
+         the coloured layer for that moment. */
+      .cc-editor.is-composing .cc-editor-input { color: var(--cc-ink); }
+      .cc-editor.is-composing .cc-editor-highlight { opacity: 0; }
+      .cc-editor-status { flex: none; display: flex; align-items: center; gap: 6px; padding: 0 2px; font-size: 10.5px; color: var(--cc-faint); }
+      .cc-editor-sep { opacity: .5; }
+      .cc-editor-dirty { color: var(--cc-accent); font-weight: 650; }
+      .cc-editor-clean { color: var(--cc-muted); }
+      .cc-editor-hint { margin-left: auto; color: var(--cc-faint); }
       .cc-ignore-card { width: min(580px, 94%); }
       .cc-ignore-body { padding: 14px 15px; display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; overflow: auto; }
       .cc-ignore-paths { display: flex; flex-direction: column; gap: 3px; max-height: 140px; overflow: auto; }

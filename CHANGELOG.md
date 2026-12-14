@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.45.1] - 2026-12-14
+
+### Changed
+
+- **编辑态从「大白框」改成编辑器。** 行号栏（跟随滚动同步）、语法着色（与预览同一套
+  IntelliJ 配色，用透明文本层叠在着色层上，光标与选区仍由 textarea 负责）、底部状态栏
+  （`N 行` · `CRLF` / `LF` · `有未保存的改动` · 快捷键提示）、聚焦时的高亮边框。
+  - `Tab` 插入四个空格；中文输入法组合期间自动露出原始文本并让出着色层，候选字不会被
+    透明文本吞掉。
+  - 超过 1500 行时关闭着色（每次按键全文重新分词会卡），行号与状态栏照常。
+- 查看器标题里的路径改成单行省略，不再把标题栏撑成两行。
+
 ## [1.45.0] - 2026-12-14
 
 ### Added
