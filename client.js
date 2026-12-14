@@ -706,27 +706,113 @@ window.__ModuleLoader__.load({
       return out
     }
 
-    function hlMarkdownLine(line, state) {
-      if (state.blockEnd === '```') {
-        if (/^\s*```/.test(line)) { state.blockEnd = ''; return [{ t: 'punct', v: line }] }
-        return [{ t: 'str', v: line }]
-      }
-      if (/^\s*```/.test(line)) { state.blockEnd = '```'; return [{ t: 'punct', v: line }] }
-      if (/^\s*#{1,6}\s/.test(line)) return [{ t: 'kw', v: line }]
+    // Inline markup inside one markdown line. Every branch consumes at least one
+    // character, so the scanner can never stall, and renderCode drops the whole
+    // line back to plain text if the tokens ever fail to cover it.
+    function hlMarkdownInline(text) {
       const out = []
       let i = 0
-      while (i < line.length) {
-        const rest = line.slice(i)
-        const inline = /^(`[^`]+`)/.exec(rest)
-        if (inline) { hlPush(out, 'str', inline[1]); i += inline[1].length; continue }
-        const bold = /^(\*\*[^*]+\*\*)/.exec(rest)
-        if (bold) { hlPush(out, 'typ', bold[1]); i += bold[1].length; continue }
-        const link = /^(\[[^\]]+\]\([^)]+\))/.exec(rest)
-        if (link) { hlPush(out, 'fun', link[1]); i += link[1].length; continue }
+      while (i < text.length) {
+        const rest = text.slice(i)
+        const lead = i === 0 ? '' : text[i - 1]
+        const code = /^(`+)([^`]+)\1/.exec(rest)
+        if (code) { hlPush(out, 'str', code[0]); i += code[0].length; continue }
+        const bold = /^(\*\*|__)(?=\S)([\s\S]*?\S)\1/.exec(rest)
+        // `__` / `_` inside a word (snake_case, file_name) is a name, not emphasis.
+        if (bold && !(bold[1] === '__' && /[\w]/.test(lead))) {
+          hlPush(out, 'bold', bold[0])
+          i += bold[0].length
+          continue
+        }
+        const strike = /^~~(?=\S)([\s\S]*?\S)~~/.exec(rest)
+        if (strike) { hlPush(out, 'em', strike[0]); i += strike[0].length; continue }
+        const italic = /^(\*|_)(?=\S)([^*_\n]*?\S)\1/.exec(rest)
+        if (italic && !(italic[1] === '_' && /[\w]/.test(lead))) {
+          hlPush(out, 'em', italic[0])
+          i += italic[0].length
+          continue
+        }
+        const link = /^!?\[[^\]]*\]\(\s*<?[^)\s]*>?(?:\s+"[^"]*")?\s*\)/.exec(rest)
+        if (link) { hlPush(out, 'fun', link[0]); i += link[0].length; continue }
+        const bare = /^https?:\/\/[^\s)>\]]+/.exec(rest)
+        if (bare) { hlPush(out, 'fun', bare[0]); i += bare[0].length; continue }
+        const html = /^<[^>\n]+>/.exec(rest)
+        if (html) { hlPush(out, 'tag', html[0]); i += html[0].length; continue }
+        const entity = /^&[#\w]+;/.exec(rest)
+        if (entity) { hlPush(out, 'num', entity[0]); i += entity[0].length; continue }
         hlPush(out, 'plain', rest[0])
         i += 1
       }
       return out
+    }
+
+    // A markdown file is mostly prose: reading it needs block structure (fence,
+    // heading, quote, rule, list, table) more than it needs a lexer, which is why
+    // this runs block-first and only scans inline markup inside what is left.
+    function hlMarkdownLine(line, state) {
+      if (state.fence) {
+        if (/^\s*(?:`{3,}|~{3,})\s*$/.test(line)) {
+          state.fence = ''
+          state.fenceDef = null
+          state.fenceState = null
+          return [{ t: 'punct', v: line }]
+        }
+        // ```java colors as Java, an unlabelled fence stays literal text.
+        if (state.fenceDef) return hlCodeLine(line, state.fenceDef, state.fenceState)
+        return [{ t: 'str', v: line }]
+      }
+      const fence = /^(\s*)(`{3,}|~{3,})\s*([\w+#.-]*)/.exec(line)
+      if (fence) {
+        state.fence = fence[2]
+        const name = fence[3].toLowerCase()
+        const known = HL_EXT[name] || (HL_DEFS[name] ? name : '')
+        state.fenceDef = known && !HL_DEFS[known].md && !HL_DEFS[known].markup ? HL_DEFS[known] : null
+        state.fenceState = state.fenceDef ? { blockEnd: '', inTag: false, fence: '' } : null
+        return [{ t: 'punct', v: line }]
+      }
+      if (!line.trim()) return [{ t: 'plain', v: line }]
+      if (/^\s*(?:[-*_]\s*){3,}$/.test(line)) return [{ t: 'punct', v: line }]
+      const heading = /^(\s*)(#{1,6})(\s+)(.*)$/.exec(line)
+      if (heading) {
+        const out = []
+        hlPush(out, 'plain', heading[1])
+        hlPush(out, 'punct', heading[2])
+        hlPush(out, 'head', heading[3] + heading[4])
+        return out
+      }
+      const quote = /^(\s*)((?:>\s?)+)(.*)$/.exec(line)
+      if (quote) {
+        const out = []
+        hlPush(out, 'plain', quote[1])
+        hlPush(out, 'punct', quote[2])
+        // Quoted text reads as a comment, the inline markup inside keeps its colour.
+        for (const token of hlMarkdownInline(quote[3])) {
+          hlPush(out, token.t === 'plain' ? 'com' : token.t, token.v)
+        }
+        return out
+      }
+      // Table rows keep their cell text coloured; the pipes stay punctuation.
+      if (/^\s*\|/.test(line)) {
+        const out = []
+        line.split('|').forEach((cell, index) => {
+          if (index > 0) hlPush(out, 'punct', '|')
+          for (const token of hlMarkdownInline(cell)) hlPush(out, token.t, token.v)
+        })
+        return out
+      }
+      const bullet = /^(\s*)([-*+]|\d{1,9}[.)])(\s+)(.*)$/.exec(line)
+      if (bullet) {
+        const out = []
+        hlPush(out, 'plain', bullet[1])
+        hlPush(out, 'kw', bullet[2])
+        hlPush(out, 'plain', bullet[3])
+        const task = /^\[([ xX])\]/.exec(bullet[4])
+        let rest = bullet[4]
+        if (task) { hlPush(out, 'const', task[0]); rest = rest.slice(task[0].length) }
+        for (const token of hlMarkdownInline(rest)) hlPush(out, token.t, token.v)
+        return out
+      }
+      return hlMarkdownInline(line)
     }
 
     function hlCodeLine(line, def, state) {
@@ -827,7 +913,7 @@ window.__ModuleLoader__.load({
     function hlLines(lines, lang) {
       const def = HL_DEFS[lang]
       if (!def || !lines || lines.length > HL_MAX_LINES) return null
-      const state = { blockEnd: '', inTag: false }
+      const state = { blockEnd: '', inTag: false, fence: '' }
       return lines.map(line => {
         const text = String(line ?? '')
         if (!text) return []
@@ -6258,6 +6344,27 @@ window.__ModuleLoader__.load({
                       void saveFile()
                       return
                     }
+                    // Enter inside a markdown list keeps writing the list: same
+                    // marker, ordered numbers climb, an empty item ends the list.
+                    if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && lang === 'md') {
+                      const element = event.currentTarget
+                      const start = element.selectionStart
+                      if (start === element.selectionEnd) {
+                        const lineStart = element.value.lastIndexOf('\n', start - 1) + 1
+                        const marker = /^(\s*)([-*+]|\d{1,9}[.)])(\s+)(.*)$/.exec(element.value.slice(lineStart, start))
+                        if (marker) {
+                          event.preventDefault()
+                          if (!marker[4].trim()) {
+                            element.setRangeText('', lineStart, start, 'end')
+                          } else {
+                            const next = marker[2].replace(/\d+/, digits => String(Number(digits) + 1))
+                            element.setRangeText(`\n${marker[1]}${next}${marker[3]}`, start, start, 'end')
+                          }
+                          setDraft(element.value)
+                          return
+                        }
+                      }
+                    }
                     // Tab inserts indentation instead of moving focus out of the
                     // editor: this is a code file, not a form field.
                     if (event.key === 'Tab' && !event.shiftKey) {
@@ -7586,6 +7693,11 @@ window.__ModuleLoader__.load({
       .cc-tk-attr { color: var(--cc-tk-attr); }
       .cc-tk-var { color: var(--cc-tk-var); }
       .cc-tk-punct { color: var(--cc-tk-punct); }
+      /* Markdown weight/attitude. Monospace keeps the advance width when the
+         face goes bold or italic, so these never shift the caret column. */
+      .cc-tk-head { color: var(--cc-tk-kw); font-weight: 700; }
+      .cc-tk-bold { color: var(--cc-ink); font-weight: 700; }
+      .cc-tk-em { font-style: italic; }
       .cc-app { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
       .cc-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-bottom: 1px solid var(--cc-line); background: var(--cc-raised); flex: 0 0 auto; position: relative; z-index: 30; }
       .cc-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -8317,7 +8429,7 @@ window.__ModuleLoader__.load({
       .cc-editor-highlight { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
       /* Same box as the textarea: both start at the same padding and use an
          18px row, otherwise the coloured layer drifts under the caret layer. */
-      .cc-editor-highlight-inner { position: absolute; top: 0; left: 0; padding: 10px 12px 12px; tab-size: 4; font-variant-ligatures: none; }
+      .cc-editor-highlight-inner { position: absolute; top: 0; left: 0; padding: 10px 12px 12px; font: 11.5px/18px "Cascadia Code", Consolas, "Microsoft YaHei", monospace; tab-size: 4; font-variant-ligatures: none; }
       .cc-editor-hline { height: 18px; line-height: 18px; white-space: pre; }
       .cc-editor-input { position: relative; z-index: 1; width: 100%; height: 100%; padding: 10px 12px 12px; border: 0; outline: none; resize: none; overflow: auto; background: transparent; color: transparent; font: 11.5px/18px "Cascadia Code", Consolas, "Microsoft YaHei", monospace; tab-size: 4; font-variant-ligatures: none; caret-color: var(--cc-accent); }
       .cc-editor-input::selection { background: color-mix(in srgb, var(--cc-accent) 24%, transparent); }

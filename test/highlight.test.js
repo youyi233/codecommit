@@ -142,3 +142,43 @@ test('covers every character of a real js source file', () => {
     assert.equal(textOf(tokens[index]), line, `line ${index + 1}`)
   })
 })
+
+test('colours markdown blocks: heading, list, task box, inline markup', () => {
+  const [heading, item] = hlLines(['## 执行', '- [x] 先跑 **预检**，再跑 `sql`'], 'md')
+  assert.deepEqual(types(heading), ['punct:##', 'head: 执行'])
+  assert.deepEqual(types(item), [
+    'kw:-',
+    'plain: ',
+    'const:[x]',
+    'plain: 先跑 ',
+    'bold:**预检**',
+    'plain:，再跑 ',
+    'str:`sql`',
+  ])
+  assert.equal(textOf(item), '- [x] 先跑 **预检**，再跑 `sql`')
+})
+
+test('lexes a labelled fence as its language and keeps quotes as comments', () => {
+  const lines = hlLines(['```sql', 'select 1;', '```', '```', 'raw *text*', '```', '> 备注 **别忘**'], 'md')
+  assert.equal(textOf(lines[1]), 'select 1;')
+  assert.deepEqual(types(lines[1]), ['kw:select', 'plain: ', 'num:1', 'plain:;'])
+  assert.deepEqual(types(lines[2]), ['punct:```'])
+  // No language on the fence: the block stays literal, markup included.
+  assert.deepEqual(types(lines[4]), ['str:raw *text*'])
+  assert.deepEqual(types(lines[6]), ['punct:> ', 'com:备注 ', 'bold:**别忘**'])
+})
+
+test('does not mistake snake_case for emphasis', () => {
+  const [line] = hlLines(['- row_id 与 user_name 拼在一起'], 'md')
+  assert.equal(textOf(line), '- row_id 与 user_name 拼在一起')
+  assert.ok(!line.some(token => token.t === 'em'))
+})
+
+test('covers every character of the project README', async () => {
+  const md = await readFile(new URL('../README.md', import.meta.url), 'utf8')
+  const lines = md.replace(/\r\n?/g, '\n').split('\n')
+  const tokens = hlLines(lines, 'md')
+  lines.forEach((line, index) => {
+    assert.equal(textOf(tokens[index]), line, `line ${index + 1}`)
+  })
+})

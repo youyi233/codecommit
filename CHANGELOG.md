@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.45.2] - 2026-12-14
+
+### Fixed
+
+- **编辑器里光标和字错位。** 着色层 `cc-editor-highlight-inner` 漏了 `font` 声明，回落到界面
+  比例字体，而光标由 11.5px 等宽的 textarea 计算，点哪儿都不在你看到的字上。补上与 textarea
+  一致的字体栈（并调整声明顺序，`font` 简写不能再把 `font-variant-ligatures: none` 重置掉）。
+
+### Changed
+
+- **Markdown 按文档结构着色。** 标题整行蓝色加粗、列表标记与任务框、引用（灰）、分隔线、
+  表格竖线、`**加粗**` / `*斜体*` / `~~删除~~` / `` `代码` `` / 链接与裸 URL / 内联 HTML，
+  各有颜色；`snake_case` 里的下划线不再被当成斜体。
+- **围栏代码块按语言着色**：`` ```java `` 用 Java 配色、`` ```sql `` 用 SQL 配色，
+  没写语言的围栏保持字面文本。
+- **Markdown 回车续写列表**：`-` / `*` / `+` 原样续行，`1.` 自动加一，空条目回车结束列表。
+
 ## [1.45.1] - 2026-12-14
 
 ### Changed
