@@ -4360,6 +4360,8 @@ window.__ModuleLoader__.load({
       const [onlyErrors, setOnlyErrors] = useState(false)
       const [revealNote, setRevealNote] = useState('')
       const [error, setError] = useState('')
+      const [plan, setPlan] = useState(null)
+      const [planState, setPlanState] = useState('idle')
       const logRef = useRef(null)
 
       const rows = batch?.rows || (repos || []).map(repo => ({
@@ -4399,6 +4401,10 @@ window.__ModuleLoader__.load({
       const diagIssues = failedDiagnosis?.issues || []
       const upstreamFix = failedDiagnosis?.fixes?.find(fix => fix.upstreams) || null
       const diagUpstreams = upstreamFix?.upstreams || []
+      // After the queue starts the order is baked into the rows, so the plan is
+      // only needed for the preview.
+      const activePlan = plan || batch?.plan || null
+      const stepOf = new Map((activePlan?.steps || []).map(step => [step.path, step]))
 
       useEffect(() => {
         if (!id) return undefined
@@ -4431,6 +4437,32 @@ window.__ModuleLoader__.load({
         if (!logRef.current) return
         logRef.current.scrollTop = logRef.current.scrollHeight
       }, [lastLog])
+
+      // Which repo is whose parent is only visible in the poms, so read them
+      // before the queue starts. The order is what keeps a child from compiling
+      // against the parent's previous jar.
+      const repoKey = (repos || []).map(repo => repo.path).join('|')
+      useEffect(() => {
+        if (id || !repoKey || (repos || []).length < 2) {
+          setPlan(null)
+          setPlanState('idle')
+          return undefined
+        }
+        let active = true
+        setPlanState('loading')
+        api('/batch/maven/plan', { repos: (repos || []).map(repo => ({ repo: repo.path, name: repo.name })) })
+          .then(result => {
+            if (!active) return
+            setPlan(result)
+            setPlanState('ready')
+          })
+          .catch(() => {
+            if (!active) return
+            setPlan(null)
+            setPlanState('error')
+          })
+        return () => { active = false }
+      }, [id, repoKey])
 
       // Ask why it failed as soon as the queue stops without a package. The
       // diagnosis is what turns "构建失败" into a fix the user can click.
@@ -4660,7 +4692,7 @@ window.__ModuleLoader__.load({
             : batch.status === 'cancelled' ? '构建已取消'
               : packed ? `已构建并打包 ${packed.files.length} 个产物`
                 : '构建失败，没有出包')
-        : (!batch ? `${rows.length} 个仓库依次构建`
+        : (!batch ? `${rows.length} 个包按依赖顺序 install`
           : running ? (packing ? `打包中… ${finished}/${rows.length}`
             : `构建中 ${finished}/${rows.length}${activeRow ? ` · ${activeRow.name}` : ''}`)
             : batch.status === 'cancelled' ? '构建已取消'
@@ -4807,20 +4839,65 @@ window.__ModuleLoader__.load({
               className: 'cc-task-bar',
               style: { width: `${Math.round((finished / total) * 100)}%` },
             })) : null,
+          !batch && planState === 'loading'
+            ? h('div', { className: 'cc-maven-plan is-loading' },
+              h(Icon, { name: 'clock', size: 14 }),
+              h('span', null, '正在读 pom.xml，确认这几个包的继承和依赖关系…'))
+            : null,
+          !batch && plan && plan.steps.length > 1
+            ? h('div', { className: 'cc-maven-plan' },
+              h('div', { className: 'cc-maven-plan-head' },
+                h(Icon, { name: 'git', size: 14 }),
+                h('strong', null, plan.related > 0 ? 'Maven 包树 · 按依赖顺序构建' : 'Maven 包树 · 彼此独立'),
+                h('span', { className: 'cc-muted' }, plan.related > 0
+                  ? `${plan.related} 个包有继承或依赖关系，父包先 install`
+                  : '没有继承或依赖关系，按勾选顺序构建')),
+              h('div', { className: 'cc-maven-plan-list' },
+                plan.steps.map(step => h('div', {
+                  key: step.path,
+                  className: 'cc-maven-plan-row',
+                  style: { paddingLeft: `${8 + step.depth * 16}px` },
+                },
+                h('span', { className: 'cc-maven-step' }, `#${step.order}`),
+                h('span', { className: 'cc-maven-plan-name', title: step.artifactId ? `${step.groupId}:${step.artifactId}:${step.version}` : step.path },
+                  step.name),
+                step.modules > 0
+                  ? h('span', { className: 'cc-maven-plan-mods' }, `${step.modules} 个模块`)
+                  : null,
+                step.relations.length > 0
+                  ? h('span', {
+                    className: 'cc-maven-plan-rel',
+                    title: step.relations.map(item => item.label).join(' · '),
+                  }, step.relations.map(item => item.label).join(' · '))
+                  : h('span', { className: 'cc-maven-plan-rel is-plain' }, '独立包')))),
+              plan.warnings?.length
+                ? h('div', { className: 'cc-banner cc-banner-warn', style: { margin: '7px 0 0' } },
+                  h(Icon, { name: 'alert', size: 14 }), h('span', null, plan.warnings.join(' ')))
+                : null,
+              h('p', { className: 'cc-maven-plan-note' },
+                '选中的包默认都按「不是最新」处理：按上面的顺序逐个 clean install，'
+                + '让依赖方拿到这次刚打的 jar，最后再把要发的产物打成更新包。'))
+            : null,
           h('div', { className: 'cc-pick-list' },
-            rows.map(row => h('div', { key: row.path, className: 'cc-pick-row' },
-              h('div', { className: 'cc-pick-name' },
-                h('b', null, row.name),
-                h('small', { title: row.path }, [
-                  row.fix ? `修复：${row.fix.label} · ` : '',
-                  row.pullNote ? `${row.pullNote} · ` : '',
-                  row.pack === false ? '依赖模块（不打包） · ' : '',
-                  row.note,
-                ].join(''))),
-              h('span', {
-                className: 'cc-maven-status',
-                'data-status': row.status === 'done' ? 'success' : row.status,
-              }, statusText(row.status))))),
+            rows.map(row => {
+              const step = !batch ? stepOf.get(row.path) : null
+              return h('div', { key: row.path, className: 'cc-pick-row' },
+                h('div', { className: 'cc-pick-name' },
+                  h('b', null,
+                    step ? h('span', { className: 'cc-maven-step' }, `#${step.order}`) : null,
+                    row.name),
+                  h('small', { title: row.path }, [
+                    row.fix ? `修复：${row.fix.label} · ` : '',
+                    step?.relations?.length ? `依赖 ${step.relations.length} 个包 · ` : '',
+                    row.pullNote ? `${row.pullNote} · ` : '',
+                    row.pack === false ? '依赖模块（不打包） · ' : '',
+                    row.note,
+                  ].join(''))),
+                h('span', {
+                  className: 'cc-maven-status',
+                  'data-status': row.status === 'done' ? 'success' : row.status,
+                }, statusText(row.status)))
+            })),
           h('div', { className: 'cc-pack-options' },
             h('label', null,
               h('span', null, '输出目录'),
@@ -7459,6 +7536,19 @@ window.__ModuleLoader__.load({
       @keyframes cc-diag-progress { from { left: -34%; } to { left: 100%; } }
       .cc-maven-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 0 15px 14px; flex: none; }
       .cc-pick-list { display: flex; flex-direction: column; gap: 6px; max-height: 34vh; overflow: auto; }
+      .cc-maven-plan { margin: 0 0 9px; padding: 9px 10px; border: 1px solid var(--cc-line); border-radius: 9px; background: var(--cc-sunken); }
+      .cc-maven-plan.is-loading { display: flex; align-items: center; gap: 7px; color: var(--cc-muted); font-size: 11.5px; }
+      .cc-maven-plan-head { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; font-size: 11.5px; }
+      .cc-maven-plan-head strong { font-size: 12px; }
+      .cc-maven-plan-list { margin-top: 5px; display: flex; flex-direction: column; }
+      .cc-maven-plan-row { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 11.5px; padding: 2px 0; }
+      .cc-maven-step { flex: none; color: var(--cc-accent); font: 700 10.5px/1 Consolas, monospace; background: var(--cc-accent-soft); border-radius: 4px; padding: 2px 5px; }
+      .cc-maven-plan-name { font-weight: 600; color: var(--cc-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-maven-plan-rel { color: var(--cc-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-maven-plan-mods { flex: none; color: var(--cc-faint); font-size: 10px; }
+      .cc-maven-plan-rel.is-plain { color: var(--cc-faint); }
+      .cc-maven-plan-note { margin: 7px 0 0; color: var(--cc-muted); font-size: 10.5px; line-height: 1.55; }
+      .cc-pick-name b .cc-maven-step { margin-right: 6px; vertical-align: 1px; }
       .cc-pick-row { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); }
       .cc-pick-name { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
       .cc-pick-name b { font-size: 12.5px; }
