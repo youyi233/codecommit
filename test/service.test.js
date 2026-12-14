@@ -913,3 +913,83 @@ test('batchBranch puts every selected repo on the same branch', async () => {
     await rm(outside, { recursive: true, force: true })
   }
 })
+
+test('saveFile keeps the file CRLF convention and marks it modified', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-save-'))
+  const root = join(workspace, 'app')
+  try {
+    await mkdir(root, { recursive: true })
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'Code Commit Test')
+    git(root, 'config', 'user.email', 'codecommit@example.invalid')
+    // CRLF and no trailing newline: the exact shape a careless save would
+    // rewrite wholesale (every line shows up as changed in the diff).
+    await writeFile(join(root, 'db.properties'), 'a=1\r\nb=2\r\nc=3', 'utf8')
+    git(root, 'add', '--', 'db.properties')
+    git(root, 'commit', '-m', 'initial')
+
+    const service = createCodeCommitService({ ctx: fakeContext(workspace) })
+    const preview = await service.readFile({ repo: root, path: 'db.properties' })
+    assert.equal(preview.eol, '\r\n')
+    assert.equal(preview.finalNewline, false)
+    assert.deepEqual(preview.lines, ['a=1', 'b=2', 'c=3'])
+
+    const saved = await service.saveFile({
+      repo: root,
+      path: 'db.properties',
+      lines: ['a=1', 'b=2', 'c=4'],
+      eol: preview.eol,
+      finalNewline: preview.finalNewline,
+    })
+    assert.equal(saved.lineCount, 3)
+    assert.equal(saved.finalNewline, false)
+    const content = await readFile(join(root, 'db.properties'), 'utf8')
+    assert.equal(content, 'a=1\r\nb=2\r\nc=4')
+
+    const status = await service.scan({ workspace })
+    const repoStatus = status.repos.find(item => item.path === root)
+    assert.equal(repoStatus.files.find(file => file.path === 'db.properties').status, 'M')
+
+    await assert.rejects(
+      () => service.saveFile({ repo: root, path: 'db.properties', lines: ['x\ny'] }),
+      /换行/,
+    )
+    await assert.rejects(
+      () => service.saveFile({ repo: root, path: 'db.properties', lines: 'nope' }),
+      /内容无效/,
+    )
+    await assert.rejects(
+      () => service.saveFile({ repo: root, path: 'missing.properties', lines: ['x'] }),
+      /文件不存在/,
+    )
+    // Untouched on every refusal.
+    assert.equal(await readFile(join(root, 'db.properties'), 'utf8'), 'a=1\r\nb=2\r\nc=4')
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('saveFile refuses binary files instead of truncating them', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-save-binary-'))
+  const root = join(workspace, 'app')
+  try {
+    await mkdir(root, { recursive: true })
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'Code Commit Test')
+    git(root, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(root, 'blob.bin'), Buffer.from([0x50, 0x4b, 0x00, 0x01]))
+    git(root, 'add', '--', 'blob.bin')
+    git(root, 'commit', '-m', 'initial')
+
+    const service = createCodeCommitService({ ctx: fakeContext(workspace) })
+    const preview = await service.readFile({ repo: root, path: 'blob.bin' })
+    assert.equal(preview.binary, true)
+    await assert.rejects(
+      () => service.saveFile({ repo: root, path: 'blob.bin', lines: ['not binary'] }),
+      /二进制/,
+    )
+    assert.deepEqual([...await readFile(join(root, 'blob.bin'))], [0x50, 0x4b, 0x00, 0x01])
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})

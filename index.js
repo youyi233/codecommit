@@ -563,6 +563,17 @@ export function apply(ctx, config = {}) {
     return json(await service.readFile({ repo: body.repo, path: body.path }))
   })
 
+  route('/file/save', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.saveFile({
+      repo: body.repo,
+      path: body.path,
+      lines: body.lines,
+      eol: body.eol,
+      finalNewline: body.finalNewline,
+    }))
+  })
+
   route('/files', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.listFiles({ repo: body.repo }))

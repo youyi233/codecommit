@@ -2516,6 +2516,7 @@ window.__ModuleLoader__.load({
           diffState ? h(DiffOverlay, { state: diffState, onClose: () => setDiffState(null) }) : null,
           browseFile ? h(FileViewer, {
             state: browseFile,
+            onSaved: () => { void refreshAfterAction() },
             onClose: () => setBrowseFile(null),
             onJump: target => setBrowseFile({
               repo: target.repo,
@@ -2655,6 +2656,7 @@ window.__ModuleLoader__.load({
           }) : null,
           mavenFile ? h(FileViewer, {
             state: mavenFile,
+            onSaved: () => { void refreshAfterAction() },
             onClose: () => setMavenFile(null),
             onJump: target => setMavenFile({
               repo: target.repo,
@@ -5923,12 +5925,17 @@ window.__ModuleLoader__.load({
         }) : null)
     }
 
-    function FileViewer({ state, onClose, onJump }) {
+    function FileViewer({ state, onClose, onJump, onSaved }) {
       const [data, setData] = useState(null)
       const [loading, setLoading] = useState(true)
       const [error, setError] = useState('')
       const [copied, setCopied] = useState(false)
       const [lookup, setLookup] = useState(null)
+      const [editing, setEditing] = useState(false)
+      const [draft, setDraft] = useState('')
+      const [saving, setSaving] = useState(false)
+      const [saveError, setSaveError] = useState('')
+      const [saved, setSaved] = useState(false)
       const highlightRef = useRef(null)
       const bodyRef = useRef(null)
       const find = useFind()
@@ -5955,14 +5962,32 @@ window.__ModuleLoader__.load({
         () => (data?.lines ? hlLines(data.lines, lang) : null),
         [data, lang],
       )
+      // Editing needs the whole file: a truncated preview (5000 lines or 1.5MB
+      // cut off) would save a short file over the real one. Binary is refused
+      // for the same reason, and by the service as well.
+      const original = useMemo(() => (data?.lines || []).join('\n'), [data])
+      const editable = Boolean(data) && !data.binary && !data.tooLarge
+        && data.lineCount <= (data.lines?.length || 0)
+      const editBlockedReason = !data || editable ? ''
+        : data.binary ? '二进制文件不支持在面板编辑。'
+          : data.tooLarge ? '文件超过 1.5MB，面板不会读取全文，也不能编辑。'
+            : '文件行数太多，预览只加载了前 5000 行，编辑会截断文件。'
+      const dirty = editing && draft !== original
 
       useEffect(() => {
         let active = true
         setLoading(true)
         setError('')
         setLookup(null)
+        setEditing(false)
+        setDraft('')
+        setSaveError('')
         api('/file', { repo: state.repo, path: state.path })
-          .then(result => { if (active) setData(result) })
+          .then(result => {
+            if (!active) return
+            setData(result)
+            setDraft((result.lines || []).join('\n'))
+          })
           .catch(fileError => { if (active) setError(fileError.message) })
           .finally(() => { if (active) setLoading(false) })
         return () => { active = false }
@@ -6060,25 +6085,92 @@ window.__ModuleLoader__.load({
         }
       }
 
+      function startEdit() {
+        setDraft(original)
+        setSaveError('')
+        setSaved(false)
+        setEditing(true)
+      }
+
+      function cancelEdit() {
+        setDraft(original)
+        setSaveError('')
+        setEditing(false)
+      }
+
+      /**
+       * Write the editor back. Only lines cross the wire: the service rejoins
+       * them with the file's own EOL and trailing newline, so saving one line of
+       * a CRLF file does not reformat every other line.
+       */
+      async function saveFile() {
+        if (saving) return
+        setSaving(true)
+        setSaveError('')
+        try {
+          await api('/file/save', {
+            repo: state.repo,
+            path: state.path,
+            lines: draft.split('\n'),
+            eol: data.eol || '\n',
+            finalNewline: data.finalNewline !== false,
+          })
+          const fresh = await api('/file', { repo: state.repo, path: state.path })
+          setData(fresh)
+          setDraft((fresh.lines || []).join('\n'))
+          setEditing(false)
+          setSaved(true)
+          setTimeout(() => setSaved(false), 1800)
+          onSaved?.()
+        } catch (saveFailure) {
+          setSaveError(saveFailure.message)
+        } finally {
+          setSaving(false)
+        }
+      }
+
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '文件预览' },
         h('div', { className: 'cc-overlay-card cc-viewer-card' },
           h('div', { className: 'cc-overlay-head' },
             h('div', { className: 'cc-viewer-title' },
               h('strong', null, state.name || state.path),
-              h('p', null, `${shortPath(state.repo)} · ${state.path} · Ctrl+点击标识符跳转定义`)),
+              h('p', null, editing
+                ? `${shortPath(state.repo)} · ${state.path} · 编辑中，Ctrl+S 保存`
+                : `${shortPath(state.repo)} · ${state.path} · Ctrl+点击标识符跳转定义`)),
             h('div', { className: 'cc-viewer-actions' },
-              h('button', {
+              saved ? h('span', { className: 'cc-viewer-saved' }, '已保存') : null,
+              editing ? null : h('button', {
                 type: 'button',
                 className: 'cc-icon-btn' + (find.open ? ' is-active' : ''),
                 title: '查找内容（Ctrl+F）',
                 'aria-label': '查找内容',
                 onClick: find.toggle,
               }, h(Icon, { name: 'search', size: 15 })),
-              h(Button, { size: 'sm', onClick: copyPath }, copied ? '已复制' : '复制路径'),
+              editing
+                ? h(React.Fragment, null,
+                  h(Button, {
+                    size: 'sm',
+                    onClick: cancelEdit,
+                    disabled: saving,
+                  }, dirty ? '放弃修改' : '取消'),
+                  h(Button, {
+                    size: 'sm',
+                    tone: 'primary',
+                    onClick: () => void saveFile(),
+                    disabled: saving || !dirty,
+                  }, saving ? '保存中…' : '保存'))
+                : h(React.Fragment, null,
+                  h(Button, {
+                    size: 'sm',
+                    onClick: startEdit,
+                    disabled: !editable,
+                    title: editable ? '直接编辑并写回工作副本' : editBlockedReason,
+                  }, '编辑'),
+                  h(Button, { size: 'sm', onClick: copyPath }, copied ? '已复制' : '复制路径')),
               h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭文件预览' },
                 h(Icon, { name: 'close', size: 17 })))),
-          find.open ? h(FindBar, { find, total: hits.total, label: '在这个文件里查找（Ctrl+F）' }) : null,
-          lookup ? h('div', { className: 'cc-definition-panel' },
+          find.open && !editing ? h(FindBar, { find, total: hits.total, label: '在这个文件里查找（Ctrl+F）' }) : null,
+          lookup && !editing ? h('div', { className: 'cc-definition-panel' },
             h('div', { className: 'cc-definition-head' },
               h('span', null, lookup.loading ? `正在查找 ${lookup.word} 的定义…` : `${lookup.word} 的定义`),
               lookup.loading ? h(Spinner) : null,
@@ -6106,7 +6198,24 @@ window.__ModuleLoader__.load({
                 h('strong', null, `${definition.name}:${definition.line}`),
                 h('span', null, definition.preview)),
               h('span', { className: 'cc-definition-repo' }, definition.repoName)))) : null) : null,
-          loading ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取文件…' }))
+          editing ? h('div', { className: 'cc-viewer-edit' },
+            saveError ? h('div', { className: 'cc-banner cc-banner-error' },
+              h(Icon, { name: 'alert', size: 16 }), h('span', null, saveError)) : null,
+            h('textarea', {
+              className: 'cc-viewer-editor',
+              value: draft,
+              spellCheck: false,
+              wrap: 'off',
+              autoFocus: true,
+              'aria-label': '编辑文件内容',
+              onChange: event => setDraft(event.target.value),
+              onKeyDown: event => {
+                if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+                  event.preventDefault()
+                  void saveFile()
+                }
+              },
+            })) : loading ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取文件…' }))
             : error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: '14px' } },
               h(Icon, { name: 'alert', size: 16 }), h('span', null, error))
               : data?.binary ? h(Empty, { icon: 'file', title: '二进制文件', children: '这里不显示二进制内容。' })
@@ -8132,6 +8241,10 @@ window.__ModuleLoader__.load({
       .cc-definition-repo { color: var(--cc-muted); font-size: 10px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .cc-definition-empty { padding: 8px 12px 12px; color: var(--cc-muted); font-size: 11.5px; }
       .cc-viewer-more { padding: 7px 14px; border-top: 1px solid var(--cc-line); color: var(--cc-muted); font-size: 10.5px; flex: none; }
+      .cc-viewer-saved { font-size: 10.5px; font-weight: 700; color: var(--cc-ok); }
+      .cc-viewer-edit { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; }
+      .cc-viewer-editor { flex: 1 1 auto; min-height: 0; width: 100%; resize: none; border: 1px solid var(--cc-line); border-radius: 8px; padding: 10px 12px; background: var(--cc-bg); color: var(--cc-ink); font: 11.5px/1.65 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; tab-size: 2; outline: none; }
+      .cc-viewer-editor:focus { border-color: color-mix(in srgb, var(--cc-accent) 55%, var(--cc-line)); }
       .cc-ignore-card { width: min(580px, 94%); }
       .cc-ignore-body { padding: 14px 15px; display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; overflow: auto; }
       .cc-ignore-paths { display: flex; flex-direction: column; gap: 3px; max-height: 140px; overflow: auto; }

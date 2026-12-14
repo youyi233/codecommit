@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.45.0] - 2026-12-14
+
+### Added
+
+- **文件查看器可以直接编辑。** 预览弹窗右上角新增 **编辑**：改完点 **保存**（或 `Ctrl+S`）
+  写回工作副本，随后自动重读文件并刷新仓库状态，刚改的文件立刻出现在变更列表里。
+  - 保留原文件的换行约定与结尾换行：CRLF 文件保存后仍是 CRLF、原本没有结尾换行的也不会被加上，
+    改一行就是一行差异。
+  - **放弃修改**（未改动时显示「取消」）丢弃草稿；保存失败（权限、路径失效等）的错误留在弹窗里。
+  - 二进制、超过 1.5MB、以及预览被截断（超过 5000 行）的文件**不提供**编辑，按钮置灰并给出原因 ——
+    把截断内容写回去等于删掉文件后半截。
+- `POST /file/save`：只传行数组，由服务端按原 `eol` / `finalNewline` 拼回文本；拒绝符号链接、
+  二进制、超过 1.5MB、以及自带换行符的行。
+- `readTextFile` 额外返回 `eol`（`\r\n` / `\n`）与 `finalNewline`，行文本统一去掉行尾 `\r`。
+
 ## [1.44.1] - 2026-12-14
 
 ### Fixed
