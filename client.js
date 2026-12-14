@@ -6777,7 +6777,7 @@ window.__ModuleLoader__.load({
         }, '↓'))
 
       const body = file?.binary
-        ? h('div', { className: 'cc-fd-note' }, '二进制文件，这里不显示内容。')
+        ? h('div', { className: 'cc-fd-note' }, '二进制文件，内容有变化，但无法逐行比较。')
         : rows.length === 0
           ? h('div', { className: 'cc-fd-note' }, (file?.meta || []).join(' · ') || '这个文件没有文本改动。')
           : mode === 'unified'
@@ -6905,7 +6905,9 @@ window.__ModuleLoader__.load({
                       leftLabel: svnRepo ? '版本库' : '暂存区',
                       rightLabel: svnRepo ? '工作副本' : '工作区',
                       emptyText: svnRepo
-                        ? '这个文件和工作副本与版本库一致（已无未提交改动）。'
+                        ? (state.patch?.files?.some(file => file.properties)
+                          ? '这个文件只有属性变化（svn:ignore、svn:mime-type 之类），内容没有改动。'
+                          : '这个文件和工作副本与版本库一致（已无未提交改动）。')
                         : '这个文件和暂存区内容一致。',
                       find: needle ? { needle, active: find.active } : null,
                     })

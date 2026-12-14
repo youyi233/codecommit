@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.42.3] - 2026-12-14
+
+### Fixed
+
+- **改了 jar 点开却写「和工作副本与版本库一致」。** svn 对二进制文件不输出 hunk，只给
+  `Cannot display: file marked as a binary type.`；svn 的补丁也没有 `diff --git` 头，只有
+  `Index:`。解析器两样都不认，于是二进制文件被当成「空补丁」丢掉，界面掉进空状态。
+  现在 `Index:` 会被当成文件条目开头，`Cannot display…` 标记为二进制，卡片显示
+  「二进制文件，内容有变化，但无法逐行比较」。
+- **只改了属性（`svn:ignore` / `svn:mime-type` 等）的文件同样被误报为「一致」。**
+  识别 `Property changes on:` 并记为属性变更，提示改成「只有属性变化，内容没有改动」。
+
 ## [1.42.2] - 2026-12-14
 
 ### Fixed

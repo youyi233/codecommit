@@ -230,3 +230,37 @@ test('parses a CRLF patch instead of reporting no changes', () => {
   assert.equal(change.left.text, 'a=1')
   assert.equal(change.right.text, 'a=2')
 })
+
+test('a changed jar is a binary file, not an empty patch', () => {
+  // svn prints no hunks for a binary file, only this note. It used to parse as
+  // "no changes", which is how a modified jar ended up claiming to match.
+  const parsed = parsePatch([
+    'Index: WEB-INF/lib/app-1.0.jar',
+    '===================================================================',
+    'Cannot display: file marked as a binary type.',
+    'svn:mime-type = application/octet-stream',
+    '',
+  ].join('\r\n'))
+
+  assert.equal(parsed.empty, false)
+  assert.equal(parsed.files.length, 1)
+  assert.equal(parsed.files[0].binary, true)
+  assert.equal(parsed.files[0].newPath, 'WEB-INF/lib/app-1.0.jar')
+})
+
+test('an svn property-only patch is not reported as identical', () => {
+  const parsed = parsePatch([
+    'Index: src/app.properties',
+    '===================================================================',
+    'Property changes on: src/app.properties',
+    '___________________________________________________________________',
+    'Added: svn:ignore',
+    '## -0,0 +1 ##',
+    '+target',
+    '',
+  ].join('\r\n'))
+
+  assert.equal(parsed.empty, false)
+  assert.equal(parsed.files[0].properties, true)
+  assert.equal(parsed.files[0].binary, false)
+})
