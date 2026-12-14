@@ -525,6 +525,11 @@ export function apply(ctx, config = {}) {
     return json(await service.readFile({ repo: body.repo, path: body.path }))
   })
 
+  route('/files', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.listFiles({ repo: body.repo }))
+  })
+
   route('/definition', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.findDefinition({

@@ -254,6 +254,23 @@ window.__ModuleLoader__.load({
       return rows
     }
 
+    /**
+     * Per-folder file totals for the read-only repository tree. Unlike
+     * `measureTree` it keeps no path arrays, so a 20k-file repo costs one number
+     * per folder instead of one array per folder.
+     */
+    function countTree(root) {
+      const counts = new Map()
+      const walk = node => {
+        let count = node.files.length
+        for (const child of node.dirs.values()) count += walk(child)
+        counts.set(node.path, { count })
+        return count
+      }
+      walk(root)
+      return counts
+    }
+
     function filterFileTree(root, needle) {
       const walk = node => {
         const files = node.files.filter(file => file.path.toLowerCase().includes(needle))
@@ -321,6 +338,42 @@ window.__ModuleLoader__.load({
       if (!tail) return base
       const sep = base.includes('\\') ? '\\' : '/'
       return `${base}${sep}${tail.split('/').join(sep)}`
+    }
+
+    /**
+     * Show an absolute path in the OS file manager.
+     *
+     * Host first: `openWorkspacePath` runs in Electron main, so it works even
+     * when this plugin process may not start a GUI program. `/reveal` is the
+     * fallback. Both lanes report a real result — a silent button made 1.35.0
+     * look broken for a whole release.
+     */
+    async function revealInFileManager(target, label) {
+      let hostReason = ''
+      try {
+        const opened = await hostCtx?.get?.('remote')?.session?.openWorkspacePath?.(
+          { path: target, action: 'reveal' },
+        )
+        if (opened?.ok !== false) {
+          return { ok: true, message: `已在资源管理器里选中 ${label}` }
+        }
+        hostReason = opened?.error?.message || '宿主拒绝了这个路径'
+      } catch (hostError) {
+        hostReason = hostError?.message || ''
+      }
+      try {
+        const result = await api('/reveal', { path: target })
+        if (result?.opened) return { ok: true, message: `已让资源管理器打开 ${label}` }
+        return {
+          ok: false,
+          message: [result?.reason || '无法打开文件夹。', hostReason && `宿主：${hostReason}`].filter(Boolean).join(' '),
+        }
+      } catch (revealError) {
+        return {
+          ok: false,
+          message: [revealError.message, hostReason && `宿主：${hostReason}`].filter(Boolean).join(' '),
+        }
+      }
     }
 
     function extensionOf(path) {
@@ -991,6 +1044,7 @@ window.__ModuleLoader__.load({
       const [choices, setChoices] = useState({})
       const [aiState, setAiState] = useState(null)
       const [mavenFile, setMavenFile] = useState(null)
+      const [browseFile, setBrowseFile] = useState(null)
       const [ignoreState, setIgnoreState] = useState(null)
       const [confirmState, setConfirmState] = useState(null)
       const [repoMenu, setRepoMenu] = useState(null)
@@ -2204,7 +2258,15 @@ window.__ModuleLoader__.load({
                     'aria-selected': tab === 'history',
                     className: 'cc-tab' + (tab === 'history' ? ' is-active' : ''),
                     onClick: () => setTab('history'),
-                  }, '提交记录')),
+                  }, '提交记录'),
+                  h('button', {
+                    type: 'button',
+                    role: 'tab',
+                    'aria-selected': tab === 'files',
+                    className: 'cc-tab' + (tab === 'files' ? ' is-active' : ''),
+                    onClick: () => setTab('files'),
+                    title: '按目录树查看这个仓库的全部文件',
+                  }, '文件')),
                 tab === 'changes' ? h(ChangesPane, {
                   repo,
                   files: filteredFiles,
@@ -2254,9 +2316,30 @@ window.__ModuleLoader__.load({
                     for (const block of conflictState?.data?.blocks || []) next[block.index] = { choice, text: '' }
                     setChoices(next)
                   },
-                }) : h(HistoryPane, { repo })) : null))),
+                }) : tab === 'history' ? h(HistoryPane, { repo })
+                  : h(FilesPane, {
+                    repo,
+                    onOpenFile: (path, name) => setBrowseFile({
+                      repo: repo.path,
+                      path,
+                      name,
+                      line: 1,
+                      query: '',
+                    }),
+                  })) : null))),
 
           diffState ? h(DiffOverlay, { state: diffState, onClose: () => setDiffState(null) }) : null,
+          browseFile ? h(FileViewer, {
+            state: browseFile,
+            onClose: () => setBrowseFile(null),
+            onJump: target => setBrowseFile({
+              repo: target.repo,
+              path: target.path,
+              name: target.name,
+              line: target.line || 1,
+              query: target.word || '',
+            }),
+          }) : null,
           aiState ? h(AiOverlay, {
             state: aiState,
             onClose: () => setAiState(null),
@@ -3016,6 +3099,276 @@ window.__ModuleLoader__.load({
                 onClick: start,
                 disabled: starting || loading || Boolean(error && !plan),
               }, starting ? '启动中…' : job ? '重新运行' : '开始 install') : null))))
+    }
+
+    /**
+     * Everything the repository contains, as a tree. No diff, no status, no
+     * checkbox — this is the "where does this file live" view, so it only needs
+     * a path list and a preview.
+     */
+    function FilesPane({ repo, onOpenFile }) {
+      const [data, setData] = useState(null)
+      const [loading, setLoading] = useState(true)
+      const [error, setError] = useState('')
+      const [query, setQuery] = useState('')
+      const [collapsed, setCollapsed] = useState(() => new Set())
+      const [visible, setVisible] = useState(300)
+      const [menu, setMenu] = useState(null)
+      const [note, setNote] = useState(null)
+
+      useEffect(() => {
+        let active = true
+        setLoading(true)
+        setError('')
+        setData(null)
+        setQuery('')
+        setCollapsed(new Set())
+        api('/files', { repo: repo.path })
+          .then(result => {
+            if (!active) return
+            setData(result)
+            const files = (result.files || []).map(path => ({ path, name: shortPath(path) }))
+            setCollapsed(defaultCollapsed(buildFileTree(files), files.length))
+          })
+          .catch(fileError => { if (active) setError(fileError.message) })
+          .finally(() => { if (active) setLoading(false) })
+        return () => { active = false }
+      }, [repo.path])
+
+      useEffect(() => {
+        if (!menu) return undefined
+        const dismiss = () => setMenu(null)
+        const onKey = event => { if (event.key === 'Escape') setMenu(null) }
+        window.addEventListener('pointerdown', dismiss)
+        window.addEventListener('keydown', onKey)
+        return () => {
+          window.removeEventListener('pointerdown', dismiss)
+          window.removeEventListener('keydown', onKey)
+        }
+      }, [menu])
+
+      useEffect(() => {
+        if (!note) return undefined
+        const timer = setTimeout(() => setNote(null), 4000)
+        return () => clearTimeout(timer)
+      }, [note])
+
+      const files = useMemo(
+        () => (data?.files || []).map(path => ({ path, name: shortPath(path) })),
+        [data],
+      )
+      const needle = query.trim().toLowerCase()
+      const treeRoot = useMemo(() => buildFileTree(files), [files])
+      const listState = useMemo(() => {
+        if (needle) {
+          const kept = filterFileTree(treeRoot, needle)
+          if (!kept) return { rows: [], total: 0, counts: new Map() }
+          const counts = countTree(kept)
+          return { rows: flattenTree(kept, counts, new Set()), total: counts.get('')?.count || 0, counts }
+        }
+        const counts = countTree(treeRoot)
+        return { rows: flattenTree(treeRoot, counts, collapsed), total: files.length, counts }
+      }, [treeRoot, files, needle, collapsed])
+      const visibleRows = listState.rows.slice(0, visible)
+      const allCollapsed = collapsed.size > 0
+
+      const toggleDir = key => setCollapsed(current => {
+        const next = new Set(current)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        return next
+      })
+      const toggleAllDirs = () => {
+        if (allCollapsed) {
+          setCollapsed(new Set())
+          return
+        }
+        const next = new Set()
+        const walk = node => {
+          for (const child of node.dirs.values()) {
+            next.add(child.path)
+            walk(child)
+          }
+        }
+        walk(treeRoot)
+        setCollapsed(next)
+      }
+
+      async function revealFile(file) {
+        const result = await revealInFileManager(joinRepoPath(repo.path, file.path), file.name)
+        if (result.ok) {
+          setNote({ tone: 'ok', text: result.message })
+          return
+        }
+        const dir = String(file.path).split('/').slice(0, -1).join('/')
+        if (dir) {
+          const folder = await api('/reveal', { path: joinRepoPath(repo.path, dir) })
+          if (folder?.opened) {
+            setNote({ tone: 'ok', text: `文件不在了，已打开所在目录 ${dir}` })
+            return
+          }
+        }
+        setNote({ tone: 'error', text: result.message })
+      }
+
+      async function copyPath(file) {
+        try {
+          await navigator.clipboard.writeText(joinRepoPath(repo.path, file.path))
+          setNote({ tone: 'ok', text: '已复制完整路径' })
+        } catch {
+          setNote({ tone: 'error', text: '复制失败，请检查剪贴板权限。' })
+        }
+      }
+
+      return h('div', { className: 'cc-pane cc-files-pane' },
+        h('div', { className: 'cc-pane-toolbar' },
+          h('div', { className: 'cc-files-summary' },
+            loading ? '正在读取文件列表…'
+              : error ? null
+                : h(React.Fragment, null,
+                  h('strong', null, needle
+                    ? `匹配 ${formatCount(listState.total)} 个文件`
+                    : `共 ${formatCount(data?.totalFiles || 0)} 个文件`),
+                  data?.truncated
+                    ? h('span', { className: 'cc-search-truncated' }, '只列出了一部分，仓库太大')
+                    : null,
+                  data?.warning ? h('span', { className: 'cc-muted' }, data.warning) : null)),
+          h('div', { className: 'cc-toolbar-right' },
+            h('button', {
+              type: 'button',
+              className: 'cc-path-toggle',
+              onClick: toggleAllDirs,
+              disabled: loading || Boolean(error) || listState.rows.length === 0,
+              title: allCollapsed ? '展开所有目录' : '收起所有目录',
+            }, allCollapsed ? '全部展开' : '全部收起'),
+            h('label', { className: 'cc-file-search' },
+              h(Icon, { name: 'search', size: 13 }),
+              h('input', {
+                value: query,
+                onChange: event => {
+                  setQuery(event.target.value)
+                  setVisible(300)
+                },
+                placeholder: '按路径筛选',
+                'aria-label': '按路径筛选文件',
+              })))),
+        note
+          ? h('div', {
+            className: 'cc-search-note cc-files-note' + (note.tone === 'error' ? ' is-error' : ''),
+            role: 'status',
+          }, h(Icon, { name: note.tone === 'error' ? 'alert' : 'check', size: 14 }), h('span', null, note.text))
+          : null,
+        loading
+          ? h('div', { className: 'cc-center cc-search-loading' }, h(Spinner, { label: '正在读取文件列表…' }))
+          : error
+            ? h('div', { className: 'cc-banner cc-banner-error' },
+              h(Icon, { name: 'alert', size: 16 }), h('span', null, error))
+            : files.length === 0
+              ? h(Empty, { icon: 'file', title: '这个仓库里没有文件', children: '空仓库，或者文件都被忽略了。' })
+              : listState.rows.length === 0
+                ? h(Empty, { icon: 'search', title: '没有匹配的文件', children: '换一个路径片段试试。' })
+                : h('div', { className: 'cc-files cc-files-tree', role: 'tree', 'aria-label': `${repo.name} 的全部文件` },
+                  visibleRows.map(row => {
+                    if (row.kind === 'dir') {
+                      const open = Boolean(needle) || !collapsed.has(row.key)
+                      const count = listState.counts.get(row.path)?.count || 0
+                      return h('div', {
+                        key: `dir:${row.key}`,
+                        className: 'cc-dir-row',
+                        role: 'treeitem',
+                        'aria-expanded': String(open),
+                        style: { paddingLeft: `${10 + row.depth * 14}px` },
+                      },
+                      h('button', {
+                        type: 'button',
+                        className: 'cc-dir-toggle' + (open ? ' is-open' : ''),
+                        onClick: () => toggleDir(row.key),
+                        'aria-label': open ? `收起 ${row.path}` : `展开 ${row.path}`,
+                      }, h(Icon, { name: 'chevron', size: 13 })),
+                      h('span', { className: 'cc-dir-icon' }, h(Icon, { name: 'folder', size: 14 })),
+                      h('button', {
+                        type: 'button',
+                        className: 'cc-dir-name',
+                        title: `${row.path} — 点击${open ? '收起' : '展开'}`,
+                        onClick: () => toggleDir(row.key),
+                      },
+                      h('span', { className: 'cc-dir-label' }, row.label),
+                      h('span', { className: 'cc-dir-count' }, `${formatCount(count)} 个文件`)),
+                      h('button', {
+                        type: 'button',
+                        className: 'cc-icon-btn',
+                        title: '在资源管理器中显示这个目录',
+                        'aria-label': `在资源管理器中显示 ${row.path}`,
+                        onClick: () => { void revealInFileManager(joinRepoPath(repo.path, row.path), row.label).then(result => setNote({ tone: result.ok ? 'ok' : 'error', text: result.message })) },
+                      }, h(Icon, { name: 'folder', size: 14 })))
+                    }
+                    const file = row.file
+                    return h('div', {
+                      key: `file:${file.path}`,
+                      className: 'cc-file-row',
+                      role: 'treeitem',
+                      style: { paddingLeft: `${10 + row.depth * 14}px` },
+                      onContextMenu: event => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        setMenu({ file, x: event.clientX, y: event.clientY })
+                      },
+                    },
+                    h('span', { className: 'cc-result-icon' }, h(Icon, { name: 'file', size: 15 })),
+                    h('button', {
+                      type: 'button',
+                      className: 'cc-file-name',
+                      title: `${file.path}（右键可打开所在文件夹）`,
+                      onClick: () => onOpenFile?.(file.path, file.name),
+                    }, h('span', { className: 'cc-file-base' }, file.name)),
+                    h('button', {
+                      type: 'button',
+                      className: 'cc-icon-btn',
+                      title: '在资源管理器中显示这个文件',
+                      'aria-label': `在资源管理器中显示 ${file.path}`,
+                      onClick: () => { void revealFile(file) },
+                    }, h(Icon, { name: 'folder', size: 14 })))
+                  }),
+                  listState.rows.length > visibleRows.length
+                    ? h('div', { className: 'cc-list-more' },
+                      h(Button, {
+                        size: 'sm',
+                        onClick: () => setVisible(current => current + 300),
+                      }, `再显示 300 行（还有 ${formatCount(listState.rows.length - visibleRows.length)} 行）`))
+                    : null),
+        menu ? h('div', {
+          className: 'cc-context-menu',
+          role: 'menu',
+          'aria-label': `${menu.file.name} 的文件操作`,
+          style: {
+            left: Math.max(8, Math.min(menu.x, window.innerWidth - 250)),
+            top: Math.max(8, Math.min(menu.y, window.innerHeight - 190)),
+          },
+          onClick: event => event.stopPropagation(),
+          onPointerDown: event => event.stopPropagation(),
+          onContextMenu: event => { event.preventDefault(); event.stopPropagation() },
+        },
+        h('span', { className: 'cc-context-title' }, menu.file.name),
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          onClick: () => { setMenu(null); void revealFile(menu.file) },
+        }, '在资源管理器中显示'),
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          onClick: () => { setMenu(null); void copyPath(menu.file) },
+        }, '复制完整路径'),
+        h('span', { className: 'cc-context-sep' }),
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          onClick: () => { setMenu(null); onOpenFile?.(menu.file.path, menu.file.name) },
+        }, '打开预览'),
+        h('span', { className: 'cc-context-hint cc-context-path' }, joinRepoPath(repo.path, menu.file.path))) : null)
     }
 
     function HistoryPane({ repo }) {
@@ -4862,44 +5215,21 @@ window.__ModuleLoader__.load({
       async function revealResult(item) {
         setNote(null)
         const target = joinRepoPath(item.repo, item.path)
-        let hostReason = ''
-        try {
-          const opened = await hostCtx?.get?.('remote')?.session?.openWorkspacePath?.(
-            { path: target, action: 'reveal' },
-          )
-          if (opened?.ok !== false) {
-            setNote({ tone: 'ok', text: `已在资源管理器里选中 ${item.name}` })
+        const result = await revealInFileManager(target, item.name)
+        if (result.ok) {
+          setNote({ tone: 'ok', text: result.message })
+          return
+        }
+        // The hit may point at a file that is gone (stale index, deleted in the
+        // working copy). Opening the folder still gets the user there.
+        if (item.dir) {
+          const folder = await api('/reveal', { path: joinRepoPath(item.repo, item.dir) })
+          if (folder?.opened) {
+            setNote({ tone: 'ok', text: `文件不在了，已打开所在目录 ${item.dir}` })
             return
           }
-          hostReason = opened?.error?.message || '宿主拒绝了这个路径'
-        } catch (hostError) {
-          hostReason = hostError?.message || ''
         }
-        try {
-          const result = await api('/reveal', { path: target })
-          if (result?.opened) {
-            setNote({ tone: 'ok', text: `已让资源管理器打开 ${item.name}` })
-            return
-          }
-          // The hit may point at a file that is gone (stale index, deleted in
-          // the working copy). Opening the folder still gets the user there.
-          if (item.dir) {
-            const folder = await api('/reveal', { path: joinRepoPath(item.repo, item.dir) })
-            if (folder?.opened) {
-              setNote({ tone: 'ok', text: `文件不在了，已打开所在目录 ${item.dir}` })
-              return
-            }
-          }
-          setNote({
-            tone: 'error',
-            text: [result?.reason || '无法打开文件夹。', hostReason && `宿主：${hostReason}`].filter(Boolean).join(' '),
-          })
-        } catch (revealError) {
-          setNote({
-            tone: 'error',
-            text: [revealError.message, hostReason && `宿主：${hostReason}`].filter(Boolean).join(' '),
-          })
-        }
+        setNote({ tone: 'error', text: result.message })
       }
 
       async function copyResultPath(item) {
@@ -6673,6 +7003,13 @@ window.__ModuleLoader__.load({
       .cc-list-more { display: flex; justify-content: center; padding: 9px; border-top: 1px solid var(--cc-line); background: var(--cc-raised); }
       .cc-list-note { padding: 6px 2px 0; color: var(--cc-muted); font-size: 10.5px; text-align: right; }
       .cc-files { border: 1px solid var(--cc-line); border-radius: 10px; overflow: hidden; background: var(--cc-raised); }
+      .cc-files-summary { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; font-size: 11.5px; }
+      .cc-files-summary strong { font-size: 12.5px; }
+      .cc-files-note { margin: 0 0 9px; }
+      /* A folder icon on every row would be pure noise; it shows up when the
+         pointer is on the row, which is when it is wanted. */
+      .cc-files-pane .cc-file-row .cc-icon-btn { opacity: .35; transition: opacity .12s ease; }
+      .cc-files-pane .cc-file-row:hover .cc-icon-btn, .cc-files-pane .cc-file-row .cc-icon-btn:focus-visible { opacity: 1; }
       .cc-file-row { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 5px 8px 5px 10px; border-bottom: 1px solid var(--cc-line); }
       .cc-file-row:last-child { border-bottom: 0; }
       .cc-file-row:hover { background: color-mix(in srgb, var(--cc-ink) 3.5%, transparent); }

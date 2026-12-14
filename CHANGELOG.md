@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.37.0] - 2026-12-14
+
+### Added
+
+- **「文件」tab：按目录树看这个仓库的全部文件。** 仓库详情页在「提交记录」右侧多了一个 tab，
+  列出 Git / SVN 仓库里的所有文件，按目录层级折叠展开，每个目录标着文件数。没有 diff、没有
+  勾选框，就是「这个文件在哪」的视图。
+  - 顶部可按路径片段筛选（筛完自动展开匹配的路径），也能一键全部展开 / 全部收起。
+  - 点文件名打开查看器，右键有**在资源管理器中显示**、**复制完整路径**、**打开预览**。
+  - 目录行右侧有「在资源管理器中显示这个目录」按钮，文件行右键之外也有同样的按钮（悬停显现）。
+  - 列表按需分页渲染（一次 300 行，「再显示 300 行」），大仓库不会一次性铺满 DOM。
+- 服务端新增 `POST /files`：Git 走 `git ls-files --cached --others --exclude-standard`，SVN 走工作
+  副本扫描（跳过 `node_modules`、`target` 这类目录），返回扁平路径列表，树由客户端拼。
+  上限 20000 条，超出会标注。
+
+### Changed
+
+- 打开资源管理器的逻辑抽成 `revealInFileManager()`，搜索页和文件树共用，不再两处各写一遍。
+
 ## [1.36.0] - 2026-12-11
 
 ### Added
