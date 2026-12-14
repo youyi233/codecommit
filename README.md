@@ -100,7 +100,7 @@ dsh plugin --profile web add github:youyi233/codecommit
 
 | 工具 | 用途 | 要求 |
 |:--|:--|:--|
-| DSH | 运行插件 | 版本满足插件 `engines.dsh`（当前 `^0.2.3-alpha.3`） |
+| DSH | 运行插件 | 版本满足插件 `engines.dsh`（当前 `^0.2.3-alpha.3 \|\| ^0.3.0-0`，即 0.2.3 与 0.3.x 都装得上） |
 | Git | Git 仓库 | `git` 在 `PATH` 中 |
 | SVN | SVN 工作副本 | `svn` 在 `PATH` 中；缺少时 Git 仓库仍可用 |
 | Maven | Maven install | `mvn` 在 `PATH` 中，或在设置里指定命令路径 |

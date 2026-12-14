@@ -1,6 +1,6 @@
 {
   "name": "dsh-codecommit",
-  "version": "1.39.0",
+  "version": "1.40.0",
   "description": "Inspect Git and SVN changes across a DSH workspace, commit and push them, and resolve merge conflicts with an intuitive diff view and optional AI help.",
   "type": "module",
   "license": "MIT",
@@ -37,7 +37,7 @@
     "test": "node --test"
   },
   "engines": {
-    "dsh": "^0.2.3-alpha.3",
+    "dsh": "^0.2.3-alpha.3 || ^0.3.0-0",
     "node": ">=22"
   },
   "keywords": [
