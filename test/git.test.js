@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -456,6 +456,77 @@ test('push goes to the upstream branch, not a same-named one', async () => {
     assert.equal(pushed.branch, 'main')
     assert.equal(git(remote, 'rev-parse', '--abbrev-ref', 'main'), 'main')
     assert.equal(git(remote, 'log', '-1', '--format=%s', 'refs/heads/main'), 'mock work')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(remote, { recursive: true, force: true })
+  }
+})
+
+/** A bare repository that answers like GitLab's pre-receive hook. */
+async function makeGuardedRemote(dir, script) {
+  git(dir, 'init', '--bare')
+  git(dir, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+  const hook = join(dir, 'hooks', 'pre-receive')
+  await writeFile(hook, `#!/bin/sh\n${script}\n`, 'utf8')
+  await chmod(hook, 0o755)
+}
+
+test('bootstraps the default branch before pushing to an empty gitlab project', async () => {
+  // GitLab refuses every branch while the project has no default branch
+  // ("A default branch (e.g. main) does not yet exist") and answers with
+  // `[remote rejected] (pre-receive hook declined)`. Treating that as "you are
+  // behind" is what kept telling the user to create an upstream forever.
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-default-'))
+  const remote = await mkdtemp(join(tmpdir(), 'dsh-codecommit-default-remote-'))
+  try {
+    await makeGuardedRemote(remote, [
+      'while read old new ref; do',
+      '  case "$ref" in refs/heads/main) continue ;; esac',
+      '  if ! git rev-parse --verify --quiet refs/heads/main >/dev/null; then',
+      '    echo "GitLab:         "',
+      '    echo "GitLab: A default branch (e.g. main) does not yet exist for demo/project"',
+      '    echo "GitLab: Ask a project Owner or Maintainer to create a default branch:"',
+      '    echo "GitLab:   http://git.example/demo/project/-/project_members"',
+      '    exit 1',
+      '  fi',
+      'done',
+    ].join('\n'))
+    await makeRepo(root)
+    git(root, 'remote', 'add', 'origin', remote)
+    // Here `main` and `mock` share a commit, exactly like the reported repo.
+    git(root, 'checkout', '-b', 'mock')
+
+    const pushed = await gitPush(root, { remote: 'origin' })
+    assert.equal(pushed.bootstrapped, 'main')
+    assert.equal(pushed.setUpstream, true)
+    assert.equal(git(remote, 'rev-parse', '--verify', 'refs/heads/main').length > 0, true)
+    assert.equal(git(remote, 'rev-parse', '--verify', 'refs/heads/mock').length > 0, true)
+    assert.equal(git(root, 'rev-parse', '--abbrev-ref', 'mock@{u}'), 'origin/mock')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(remote, { recursive: true, force: true })
+  }
+})
+
+test('a hook rejection is not sold as "pull first"', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-hook-'))
+  const remote = await mkdtemp(join(tmpdir(), 'dsh-codecommit-hook-remote-'))
+  try {
+    await makeGuardedRemote(remote, [
+      'echo "GitLab: You are not allowed to push code to protected branches on this project."',
+      'exit 1',
+    ].join('\n'))
+    await makeRepo(root)
+    git(root, 'remote', 'add', 'origin', remote)
+
+    await assert.rejects(
+      () => gitPush(root, { remote: 'origin' }),
+      error => {
+        assert.equal(error.code, 'PUSH_REMOTE_REFUSED')
+        assert.match(error.message, /protected branches/)
+        return true
+      },
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
     await rm(remote, { recursive: true, force: true })

@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.45.5] - 2026-12-14
+
+### Fixed
+
+- **「推送前需要先建一次上游」的死胡同。** 空的 GitLab 项目会拒绝一切分支
+  （`A default branch (e.g. main) does not yet exist` + `pre-receive hook declined`），
+  而 `[remote rejected]` 里含 `rejected`，被误判成「远端有你没有的提交 → 先更新」：
+  更新只 fetch、远程又没有同名分支，于是提示「先建一次上游」，再推还是同一个拒绝。
+  现在单独归类为 `PUSH_NO_DEFAULT_BRANCH`，先按提示里的分支名把本地分支推成默认分支
+  再重推原分支；默认分支受保护（Developer 无权创建）时如实说明要 Owner/Maintainer
+  在网页上建一次。
+- **服务器自己拒绝的推送不再冒充同步问题。** 受保护分支、push rules、体积限制这类
+  `[remote rejected]` 归为 `PUSH_REMOTE_REFUSED`，直接显示远端那句话，不弹「先更新并推送」。
+- 推送被拒后触发的更新兜底提示改为带出原始推送错误，不再重复「先建一次上游」。
+
 ## [1.45.4] - 2026-12-14
 
 ### Fixed

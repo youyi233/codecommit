@@ -1561,7 +1561,12 @@ window.__ModuleLoader__.load({
           if (result.unsupported) {
             showToast(result.message, 'info')
           } else {
-            showToast(`${name} 已推送到 ${result.remote}。`, 'success')
+            showToast(
+              result.bootstrapped
+                ? `${name} 已推送到 ${result.remote}（远程项目原本是空的，先把默认分支 ${result.bootstrapped} 建了起来）。`
+                : `${name} 已推送到 ${result.remote}。`,
+              'success',
+            )
           }
           await refreshAfterAction()
         } catch (pushError) {
@@ -1576,7 +1581,7 @@ window.__ModuleLoader__.load({
               confirmLabel: '先更新并推送',
               onConfirm: () => {
                 setConfirmState(null)
-                void doUpdate(repoPath, undefined, { pushAfter: true })
+                void doUpdate(repoPath, undefined, { pushAfter: true, pushError })
               },
             })
           } else {
@@ -1751,7 +1756,15 @@ window.__ModuleLoader__.load({
             await doPush(repoPath, { afterSync: true })
           }
           if (options.pushAfter && result.fetchedWithoutUpstream) {
-            showToast(`${item.name} 没有可用的上游分支，推送前需要先建一次上游。`, 'info')
+            // Honest answer: the update only fetch-ed, it never addressed why
+            // the push was refused. Repeating "create an upstream" here is what
+            // made this dialog feel endless.
+            showToast(
+              options.pushError
+                ? `${item.name} 推送被拒：${options.pushError.message}`
+                : `${item.name} 远程没有同名分支（已 fetch），点推送即可在远程建出同名分支并建立上游。`,
+              'error',
+            )
           }
         } catch (error) {
           if (error.code === 'UPDATE_DIVERGED') {
@@ -5672,6 +5685,9 @@ window.__ModuleLoader__.load({
             h('span', { className: entry.ok ? 'cc-batch-ok' : 'cc-batch-fail' },
               entry.ok ? '成功' : `失败：${entry.error}`),
             entry.pushError ? h('span', { className: 'cc-batch-fail' }, `推送失败：${entry.pushError}`) : null,
+            entry.push?.bootstrapped
+              ? h('span', { className: 'cc-muted' }, `（远程原为空项目，先建了默认分支 ${entry.push.bootstrapped}）`)
+              : null,
             entry.push?.unsupported ? h('span', { className: 'cc-muted' }, entry.push.message) : null))),
           h('div', { className: 'cc-batch-report-footer' },
             h(Button, { tone: 'primary', onClick: onClose }, '知道了'))))
