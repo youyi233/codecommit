@@ -4,20 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.40.0] - 2026-12-14
-
-### Fixed
-
-- **DSH 0.3.x 装不上了。** 旧 `engines.dsh` 是 `^0.2.3-alpha.3`，对 0.x 展开就是
-  `>=0.2.3-alpha.3 <0.3.0`，上界卡在 0.3 之前。于是运行 DSH 0.3.0-rc1 的机器在安装阶段就被拒
-  （`installation rejected: Plugin dsh-codecommit@1.x is incompatible with DSH 0.3.0-rc1
-  (requires engines.dsh ^0.2.3-alpha.3)`），还没走下载和执行，看着像插件坏了。
-  而且这条检查在 profile 启动时还会再跑一次，所以光靠版本豁免躲不过去。
-  改成 `^0.2.3-alpha.3 || ^0.3.0-0`：第二段明确覆盖 0.3.x 及其预发布（DSH 的判定按
-  `includePrerelease` 语义比较，`||` 也支持，但直接写 `^0.3.0-0` 不依赖这些细则）。
-  注意这只取消拦截，不代表在 0.3.0-rc1 上验证过——运行期问题以真机日志为准。
-
-## [1.40.0] - 2026-12-14
+## [1.41.0] - 2026-12-14
 
 ### Added
 
@@ -30,6 +17,19 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - 对话框顶部列出 `#序号`、层级缩进、模块数量与依赖来源（`依赖 ztb-mall-api、ztb-mall-service`）。
   - 新接口 `POST /batch/maven/plan` 只读不构建，供对话框预览；`start` 时服务端重新算一次并
     按顺序执行，不依赖前端传的顺序。
+
+## [1.40.0] - 2026-12-14
+
+### Fixed
+
+- **DSH 0.3.x 装不上了。** 旧 `engines.dsh` 是 `^0.2.3-alpha.3`，对 0.x 展开就是
+  `>=0.2.3-alpha.3 <0.3.0`，上界卡在 0.3 之前。于是运行 DSH 0.3.0-rc1 的机器在安装阶段就被拒
+  （`installation rejected: Plugin dsh-codecommit@1.x is incompatible with DSH 0.3.0-rc1
+  (requires engines.dsh ^0.2.3-alpha.3)`），还没走下载和执行，看着像插件坏了。
+  而且这条检查在 profile 启动时还会再跑一次，所以光靠版本豁免躲不过去。
+  改成 `^0.2.3-alpha.3 || ^0.3.0-0`：第二段明确覆盖 0.3.x 及其预发布（DSH 的判定按
+  `includePrerelease` 语义比较，`||` 也支持，但直接写 `^0.3.0-0` 不依赖这些细则）。
+  注意这只取消拦截，不代表在 0.3.0-rc1 上验证过——运行期问题以真机日志为准。
 
 ## [1.39.0] - 2026-12-14
 
