@@ -204,3 +204,29 @@ test('buildLineDiff carries both line numbers so either side can be shown', () =
   const ctx = diff.rows.filter(row => row.kind === 'ctx')
   assert.deepEqual(ctx.map(row => [row.oldLine, row.newLine]), [[1, 1], [2, 4]])
 })
+
+test('parses a CRLF patch instead of reporting no changes', () => {
+  // svn on Windows always emits CRLF, and git does too for CRLF files. A
+  // trailing `\r` used to defeat the anchored `@@` header, so every hunk was
+  // skipped and the viewer claimed the file matched the index.
+  const text = patch(
+    'Index: WEB-INF/classes/app.properties',
+    '===================================================================',
+    '--- WEB-INF/classes/app.properties\t(revision 9425)',
+    '+++ WEB-INF/classes/app.properties\t(working copy)',
+    '@@ -36,3 +36,3 @@',
+    ' keep',
+    '-a=1',
+    '+a=2',
+    ' ',
+  ).replace(/\n/g, '\r\n')
+
+  const parsed = parsePatch(text)
+  assert.equal(parsed.empty, false)
+  assert.equal(parsed.files.length, 1)
+  assert.equal(parsed.added, 1)
+  assert.equal(parsed.removed, 1)
+  const change = parsed.files[0].rows.find(row => row.kind === 'change')
+  assert.equal(change.left.text, 'a=1')
+  assert.equal(change.right.text, 'a=2')
+})

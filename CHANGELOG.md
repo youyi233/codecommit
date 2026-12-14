@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.42.2] - 2026-12-14
+
+### Fixed
+
+- **点开文件显示「这个文件和暂存区内容一致」，其实明明改了。** `parsePatch` 只按
+  `\n` 切行，Windows 的补丁是 CRLF：svn 永远如此，git 对 CRLF 文件也一样。行尾多出的
+  `\r` 是 JS 的行终止符，`.` 不匹配它，于是 `/^@@ -(\d+)… @@ ?(.*)$/` 的 `$` 锚点失效，
+  **一个 hunk 都认不出来**，整个补丁被解析成「无差异」，`empty: true`，界面就落到了那句空状态。
+  现在解析前先把 `\r\n`／`\r` 归一成 `\n`，行号、增删计数、并排配对全部恢复。
+- SVN 仓库的差异弹窗不再借用 Git 的话术：左栏 `版本库`、右栏 `工作副本`，空状态改成
+  「和工作副本与版本库一致」，避免 SVN 下出现并不存在的「暂存区」。
+
 ## [1.42.1] - 2026-12-14
 
 ### Fixed

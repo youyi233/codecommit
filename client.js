@@ -1380,7 +1380,7 @@ window.__ModuleLoader__.load({
 
       async function openDiff(file, repoPath = repo?.path) {
         if (!repoPath) return
-        setDiffState({ repo: repoPath, path: file.path, loading: true, error: '', diff: '', patch: null, binary: false })
+        setDiffState({ repo: repoPath, path: file.path, loading: true, error: '', diff: '', patch: null, binary: false, kind: '' })
         try {
           const data = await api('/diff', { repo: repoPath, path: file.path })
           setDiffState({
@@ -1391,9 +1391,10 @@ window.__ModuleLoader__.load({
             diff: data.diff,
             patch: data.patch || null,
             binary: data.binary,
+            kind: data.kind || '',
           })
         } catch (diffError) {
-          setDiffState({ repo: repoPath, path: file.path, loading: false, error: diffError.message, diff: '', patch: null, binary: false })
+          setDiffState({ repo: repoPath, path: file.path, loading: false, error: diffError.message, diff: '', patch: null, binary: false, kind: '' })
         }
       }
 
@@ -6867,6 +6868,7 @@ window.__ModuleLoader__.load({
     function DiffOverlay({ state, onClose }) {
       const [mode, setMode] = useState('split')
       const find = useFind()
+      const svnRepo = state.kind === 'svn'
       const needle = find.open ? find.needle : ''
       const total = useMemo(() => countPatchHits(state.patch, mode, needle), [state.patch, mode, needle])
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '文件差异' },
@@ -6900,9 +6902,11 @@ window.__ModuleLoader__.load({
                     ? h(PatchDiff, {
                       patch: state.patch,
                       mode,
-                      leftLabel: '暂存区',
-                      rightLabel: '工作区',
-                      emptyText: '这个文件和暂存区内容一致。',
+                      leftLabel: svnRepo ? '版本库' : '暂存区',
+                      rightLabel: svnRepo ? '工作副本' : '工作区',
+                      emptyText: svnRepo
+                        ? '这个文件和工作副本与版本库一致（已无未提交改动）。'
+                        : '这个文件和暂存区内容一致。',
                       find: needle ? { needle, active: find.active } : null,
                     })
                     // A host that has not been restarted yet sends no row model;
