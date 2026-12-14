@@ -1778,6 +1778,33 @@ window.__ModuleLoader__.load({
       }
 
       /**
+       * Create a branch from the one the context menu was opened on. Creating
+       * never changes the working tree, so the dialog stays open and just
+       * reloads the list; `checkout: true` is the only path that touches HEAD.
+       */
+      async function createBranch({ name, from, checkout }) {
+        const repo = branchState?.repo
+        if (!repo) return
+        const result = await api('/branch/create', { repo, name, from, checkout })
+        showToast(
+          result.checkedOut
+            ? `已从 ${result.from} 创建并切换到 ${result.branch}。`
+            : result.warning
+              ? `已创建 ${result.branch}（基于 ${result.from}），但没切过去：${result.warning}`
+              : `已创建 ${result.branch}（基于 ${result.from}），没有切换。`,
+          result.warning ? 'error' : 'success',
+        )
+        try {
+          const data = await api('/branches', { repo })
+          setBranchState(current => current ? { ...current, loading: false, data } : null)
+        } catch {
+          // The branch exists either way; the list just stays as it was.
+        }
+        if (result.checkedOut) await refreshAfterAction()
+        return result
+      }
+
+      /**
        * Fast-forward a local branch in place. `git pull` only works on the
        * checked-out branch, and switching just to update one loses the work
        * context, so this uses the branch-update route.
@@ -2476,6 +2503,7 @@ window.__ModuleLoader__.load({
             onClose: () => setBranchState(null),
             onCheckout: checkoutBranch,
             onUpdate: updateBranch,
+            onCreate: createBranch,
           }) : null,
           compareState ? h(CompareDialog, {
             repo: compareState.repo,
@@ -2929,9 +2957,12 @@ window.__ModuleLoader__.load({
             saving ? '保存中…' : '保存配置')))
     }
 
-    function BranchDialog({ state, onClose, onCheckout, onUpdate }) {
+    function BranchDialog({ state, onClose, onCheckout, onUpdate, onCreate }) {
       const [query, setQuery] = useState('')
       const [menu, setMenu] = useState(null)
+      // { from, name, checkout, busy, error } — kept next to the dialog instead
+      // of a `prompt()` so a rejected name does not throw the form away.
+      const [creator, setCreator] = useState(null)
       const data = state.data
       const current = data?.current || ''
       const tracking = data?.tracking || {}
@@ -2978,6 +3009,23 @@ window.__ModuleLoader__.load({
         }, text)
       }
 
+      async function submitCreate() {
+        if (!creator || creator.busy) return
+        const name = creator.name.trim()
+        if (!name) {
+          setCreator(current => (current ? { ...current, error: '请填写新分支名。' } : null))
+          return
+        }
+        setCreator(current => (current ? { ...current, busy: true, error: '' } : null))
+        try {
+          await onCreate({ name, from: creator.from, checkout: creator.checkout })
+          setCreator(null)
+        } catch (createError) {
+          // Stay in the form: the name is the thing that has to be fixed.
+          setCreator(current => (current ? { ...current, busy: false, error: createError.message } : null))
+        }
+      }
+
       const keyword = query.trim().toLowerCase()
       const local = (data?.local || []).filter(branch => !keyword || branch.toLowerCase().includes(keyword))
       const remote = (data?.remote || [])
@@ -3009,7 +3057,7 @@ window.__ModuleLoader__.load({
               type: 'button',
               key: `local-${branch}`,
               className: 'cc-branch-row' + (branch === current ? ' is-current' : ''),
-              title: '右键可以拉取最新；标记按上次 fetch 的结果',
+              title: '右键可以新建分支或拉取最新；标记按上次 fetch 的结果',
               // A disabled button swallows right-click, and the current branch
               // is exactly the one you most often want to update.
               onClick: () => {
@@ -3018,7 +3066,7 @@ window.__ModuleLoader__.load({
               onContextMenu: event => {
                 event.preventDefault()
                 event.stopPropagation()
-                if (!state.busy) setMenu({ branch, x: event.clientX, y: event.clientY })
+                if (!state.busy) setMenu({ branch, from: branch, label: branch, remote: false, x: event.clientX, y: event.clientY })
               },
             },
             h(Icon, { name: 'branch', size: 14 }),
@@ -3034,7 +3082,13 @@ window.__ModuleLoader__.load({
               type: 'button',
               key: `remote-${branch}`,
               className: 'cc-branch-row is-remote',
+              title: '右键可以基于这个远程分支新建本地分支',
               onClick: () => onCheckout(branch),
+              onContextMenu: event => {
+                event.preventDefault()
+                event.stopPropagation()
+                if (!state.busy) setMenu({ branch, from: `origin/${branch}`, label: `origin/${branch}`, remote: true, x: event.clientX, y: event.clientY })
+              },
               disabled: Boolean(state.busy),
             },
             h(Icon, { name: 'cloud', size: 14 }),
@@ -3052,21 +3106,84 @@ window.__ModuleLoader__.load({
               h(Icon, { name: 'close', size: 17 }))),
           h('div', { className: 'cc-branch-body' }, content),
           h('div', { className: 'cc-branch-footer' },
-            h('span', { className: 'cc-muted' }, '右键本地分支可以拉取最新（先 fetch 再快进，不切换分支）；标记是上次 fetch 的结果。'),
+            h('span', { className: 'cc-muted' }, '右键本地分支：从这里新建分支，或拉取最新（先 fetch 再快进，不切换分支）；标记是上次 fetch 的结果。'),
             h(Button, { onClick: onClose }, '关闭'))),
+        creator ? h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '新建分支' },
+          h('form', {
+            className: 'cc-overlay-card cc-branch-card cc-branch-create',
+            onSubmit: event => {
+              event.preventDefault()
+              void submitCreate()
+            },
+          },
+          h('div', { className: 'cc-overlay-head' },
+            h('div', null,
+              h('strong', null, '新建分支'),
+              h('p', null, `基于 ${creator.label || creator.from} 当前的提交，不会动它的分支指针`)),
+            h('button', {
+              type: 'button', className: 'cc-icon-btn', 'aria-label': '关闭新建分支',
+              onClick: () => setCreator(null),
+            }, h(Icon, { name: 'close', size: 17 }))),
+          h('div', { className: 'cc-branch-body' },
+            h('label', { className: 'cc-config-field' },
+              h('span', null, '新分支名'),
+              h('input', {
+                value: creator.name,
+                placeholder: '例如 feat/xxx',
+                'aria-label': '新分支名',
+                autoFocus: true,
+                spellCheck: false,
+                onChange: event => {
+                  const name = event.target.value
+                  setCreator(current => (current ? { ...current, name, error: '' } : null))
+                },
+              })),
+            h('label', { className: 'cc-config-check' },
+              h('input', {
+                type: 'checkbox',
+                checked: creator.checkout,
+                onChange: event => {
+                  const checkout = event.target.checked
+                  setCreator(current => (current ? { ...current, checkout } : null))
+                },
+              }),
+              h('span', null,
+                h('strong', null, '创建后切换过去'),
+                h('small', null, '工作区有未提交改动时 Git 可能拒绝切换，分支仍然会建好。'))),
+            creator.error
+              ? h('div', { className: 'cc-banner cc-banner-error', role: 'alert' },
+                h(Icon, { name: 'alert', size: 16 }), h('span', null, creator.error))
+              : null),
+          h('div', { className: 'cc-branch-footer' },
+            h('span', { className: 'cc-muted' }, `起点：${creator.label || creator.from}`),
+            h('div', { className: 'cc-inline-actions' },
+              h(Button, { onClick: () => setCreator(null) }, '取消'),
+              h(Button, { tone: 'primary', onClick: submitCreate, disabled: creator.busy }, creator.busy ? '创建中…' : '创建'))))) : null,
         menu ? h('div', {
           className: 'cc-context-menu',
           role: 'menu',
           'aria-label': `${menu.branch} 的分支操作`,
           style: {
             left: Math.max(8, Math.min(menu.x, window.innerWidth - 250)),
-            top: Math.max(8, Math.min(menu.y, window.innerHeight - 160)),
+            top: Math.max(8, Math.min(menu.y, window.innerHeight - 230)),
           },
           onPointerDown: event => event.stopPropagation(),
           onContextMenu: event => { event.preventDefault(); event.stopPropagation() },
         },
         h('span', { className: 'cc-context-title' }, menu.branch),
         h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          disabled: Boolean(state.busy),
+          title: `基于 ${menu.branch} 的当前提交新建一个分支，不切换、不改它的提交`,
+          onClick: () => {
+            const { from, label } = menu
+            setMenu(null)
+            setCreator({ from, label, name: '', checkout: false, busy: false, error: '' })
+          },
+        }, '从这里新建分支…'),
+        menu.remote ? null : h('button', {
           type: 'button',
           className: 'cc-context-item',
           role: 'menuitem',
@@ -3085,9 +3202,11 @@ window.__ModuleLoader__.load({
           },
         }, state.busy === `update|${menu.branch}` ? '拉取中…' : '拉取最新（快进）'),
         h('span', { className: 'cc-context-hint' },
-          tracking[menu.branch]?.upstream
-            ? `会先 fetch ${tracking[menu.branch].upstream}，落后就快进；分叉时不会强推。`
-            : '这个分支没配上游：会先 fetch，再按同名的远程分支比较；分叉时不会强推。')) : null)
+          menu.remote
+            ? `新分支会从 ${menu.label} 当前的提交开始，并跟踪它。`
+            : tracking[menu.branch]?.upstream
+              ? `会先 fetch ${tracking[menu.branch].upstream}，落后就快进；分叉时不会强推。`
+              : '这个分支没配上游：会先 fetch，再按同名的远程分支比较；分叉时不会强推。')) : null)
     }
 
     function MavenDialog({ repo, onClose, onDone }) {

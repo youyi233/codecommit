@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.43.0] - 2026-12-14
+
+### Added
+
+- **切换分支弹窗里右键新建分支。** 本地分支右键菜单新增「从这里新建分支…」：基于该分支当前
+  提交建一个本地分支，**默认不切换**、不动它的分支指针；勾「创建后切换过去」才 `checkout`。
+- **远程分支也能当起点。** `origin/xxx` 上右键建出的本地分支会自动跟踪它，省掉「先切过去
+  再改名」那一步，也不会因为切换而换掉当前工作区。
+- 服务端新增 `POST /branch/create`；工具新增 `branchcreate` 动作（`branch` 新名、
+  `branchFrom` 起点、默认当前分支）。
+
+### Changed
+
+- 分支名走 `git check-ref-format` 校验，非法名/重名在创建前就被拒，错误留在表单里，
+  不用重开弹窗；切换失败时分支照样保留，提示直说「没切过去」的原因。
+
 ## [1.42.3] - 2026-12-14
 
 ### Fixed

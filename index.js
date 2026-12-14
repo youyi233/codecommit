@@ -75,7 +75,7 @@ function installTools(ctx, service) {
   const properties = {
     action: {
       type: 'string',
-      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve', 'search', 'readfile', 'definition', 'ignore', 'restore', 'update', 'rebase', 'sequence', 'branches', 'checkout', 'branchupdate', 'history', 'commitdetail', 'compare', 'cherrypick', 'maven', 'mavenstatus', 'mavenbatch', 'batchstatus', 'batchrepack', 'batchdiagnose', 'batchhandoff', 'detectmaven', 'package'],
+      enum: ['scan', 'status', 'diff', 'commit', 'push', 'conflicts', 'conflict', 'resolve', 'search', 'readfile', 'definition', 'ignore', 'restore', 'update', 'rebase', 'sequence', 'branches', 'checkout', 'branchupdate', 'branchcreate', 'history', 'commitdetail', 'compare', 'cherrypick', 'maven', 'mavenstatus', 'mavenbatch', 'batchstatus', 'batchrepack', 'batchdiagnose', 'batchhandoff', 'detectmaven', 'package'],
       description: 'scan: 扫描工作区；status: 仓库状态；diff: 文件差异；commit: 提交；push: 推送；conflicts: 冲突列表；conflict: 读取冲突详情；resolve: 应用解决结果；search: 搜索文件名或内容；readfile: 读取文件预览；definition: 查找代码标识符的定义；ignore: 写入忽略规则；restore: 撤销改动并把文件恢复到上次提交；update: 更新仓库；branches: 分支列表；checkout: 切换分支；branchupdate: 不切换分支、把某个本地分支快进到它的上游（便于优选前先更新）；history: 提交记录；commitdetail: 提交详情；compare: 对比分支；cherrypick: 优选提交；rebase: 变基冲突后的处理；sequence: 冲突解决后继续/中止优选（cherry-pick）、变基或回滚提交；maven: 启动 Maven install；mavenstatus: 查询 Maven 任务；mavenbatch: 按 pom 识别出的依赖顺序依次构建多个仓库并打包 .rar 更新包；batchstatus: 查询批量构建进度；batchrepack: 构建失败后不重新构建、直接用 target 里现有产物打包；batchdiagnose: 诊断批量构建失败的原因、报错文件行与跨仓库依赖，并给出修复动作；batchhandoff: 把失败日志、报错文件行和候选修复拼成一段排查提示词，可直接在新会话里交给 AI 处理；detectmaven: 自动识别 Maven 配置；package: 把多个仓库的 target 产物打成 .rar 更新包。',
     },
     workspaceDir: { type: 'string', description: '工作区绝对目录，省略时使用当前会话工作目录。' },
@@ -100,7 +100,8 @@ function installTools(ctx, service) {
     untrack: { type: 'boolean', description: '忽略已跟踪文件时，是否同时停止跟踪并保留本地文件。' },
     line: { type: 'integer', description: '当前代码行的行号。' },
     word: { type: 'string', description: '要跳转定义的标识符。' },
-    branch: { type: 'string', description: '要切换到的 Git 分支。' },
+    branch: { type: 'string', description: '要切换到的 Git 分支；branchcreate 时要创建的分支名。' },
+    branchFrom: { type: 'string', description: 'branchcreate 的起点分支，默认当前分支。' },
     job: { type: 'string', description: 'Maven 任务 ID。' },
     strategy: { type: 'string', enum: ['ff', 'rebase', 'merge'], description: '更新策略：ff 只允许快进；rebase 把本地提交变基到远端；merge 生成合并提交。' },
     rebaseAction: { type: 'string', enum: ['continue', 'abort', 'skip'], description: '变基冲突后的处理：continue 继续、abort 中止并回到原状态、skip 跳过当前提交。' },
@@ -204,6 +205,8 @@ function installTools(ctx, service) {
           return service.checkout({ repo: args.repoDir, branch: args.branch })
         case 'branchupdate':
           return service.updateBranch({ repo: args.repoDir, branch: args.branch })
+        case 'branchcreate':
+          return service.createBranch({ repo: args.repoDir, name: args.branch, from: args.branchFrom })
         case 'history':
           return service.history({ repo: args.repoDir, limit: 50 })
         case 'commitdetail': {
@@ -383,6 +386,16 @@ export function apply(ctx, config = {}) {
   route('/checkout', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.checkout({ repo: body.repo, branch: body.branch }))
+  })
+
+  route('/branch/create', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.createBranch({
+      repo: body.repo,
+      name: body.name,
+      from: body.from,
+      checkout: body.checkout === true,
+    }))
   })
 
   route('/branch/update', 'POST', async request => {

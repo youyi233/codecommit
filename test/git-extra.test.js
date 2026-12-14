@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtemp, rm, writeFile, access } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { gitBranches, gitCheckout, gitUpdate } from '../lib/git.js'
+import { gitBranches, gitCheckout, gitCreateBranch, gitUpdate } from '../lib/git.js'
 
 function git(cwd, ...args) {
   const result = spawnSync('git', ['-c', 'core.quotepath=false', ...args], { cwd, encoding: 'utf8' })
@@ -54,5 +54,57 @@ test('pulls from upstream and switches branches', async () => {
     await rm(first, { recursive: true, force: true })
     await rm(second, { recursive: true, force: true })
     await rm(remote, { recursive: true, force: true })
+  }
+})
+
+test('creates a branch from another branch without touching it', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-create-'))
+  try {
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'Code Commit Test')
+    git(root, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(root, 'a.txt'), 'one\n', 'utf8')
+    git(root, 'add', '--', 'a.txt')
+    git(root, 'commit', '-m', 'first')
+    git(root, 'checkout', '-b', 'feature')
+    await writeFile(join(root, 'b.txt'), 'two\n', 'utf8')
+    git(root, 'add', '--', 'b.txt')
+    git(root, 'commit', '-m', 'second')
+    git(root, 'checkout', 'main')
+
+    const mainHead = git(root, 'rev-parse', '--short', 'main')
+    const created = await gitCreateBranch(root, { name: 'feat/from-main', from: 'main' })
+    assert.equal(created.branch, 'feat/from-main')
+    assert.equal(created.from, 'main')
+    assert.equal(created.checkedOut, false)
+    assert.equal(created.head, mainHead)
+    // Creating must not move HEAD or the start branch.
+    assert.equal(git(root, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main')
+    assert.equal(git(root, 'rev-parse', '--short', 'main'), mainHead)
+    assert.equal(git(root, 'rev-parse', '--short', 'feat/from-main'), mainHead)
+
+    await assert.rejects(() => gitCreateBranch(root, { name: 'feat/from-main', from: 'main' }), /已经有/)
+    await assert.rejects(() => gitCreateBranch(root, { name: 'bad name', from: 'main' }), /不是合法的分支名/)
+    await assert.rejects(() => gitCreateBranch(root, { name: 'ok-name', from: 'nope' }), /找不到/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('optionally checks out the branch it just created', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-create-switch-'))
+  try {
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'Code Commit Test')
+    git(root, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(root, 'a.txt'), 'one\n', 'utf8')
+    git(root, 'add', '--', 'a.txt')
+    git(root, 'commit', '-m', 'first')
+
+    const created = await gitCreateBranch(root, { name: 'topic', from: 'main', checkout: true })
+    assert.equal(created.checkedOut, true)
+    assert.equal(git(root, 'rev-parse', '--abbrev-ref', 'HEAD'), 'topic')
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })
