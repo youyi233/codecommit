@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.39.0] - 2026-12-14
+
+### Changed
+
+- **提交区浮在面板底部，不再沉底。** 以前「变更」tab 的文件列表一长，提交说明框和
+  **推送 / 提交 / 提交并推送** 三个按钮就会被推到可视区外，看起来像这个面板根本没有提交入口。
+  现在提交区用 `position: sticky; bottom: 0` 贴着滚动区底部，滚到哪儿都在，文件列表从它下面穿过。
+  它下面就是关闭按钮和滚动条，遮住的比例很低，并且滚到最底部时它回到自然位置，不会永久压住最后几行。
+
 ## [1.38.0] - 2026-12-14
 
 ### Added

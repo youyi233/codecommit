@@ -7136,7 +7136,10 @@ window.__ModuleLoader__.load({
       .cc-icon-btn { width: 26px; height: 26px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--cc-muted); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
       .cc-icon-btn:hover { background: color-mix(in srgb, var(--cc-ink) 7%, transparent); color: var(--cc-ink); }
       .cc-icon-btn:disabled { opacity: .35; cursor: default; background: transparent; color: var(--cc-muted); }
-      .cc-commit-box { margin-top: 14px; border: 1px solid var(--cc-line); border-radius: 10px; background: var(--cc-raised); padding: 10px; }
+      /* The commit box is the only way out of the 变更 tab, so it floats: with a
+         long file list the buttons used to sit below the fold and the panel
+         looked like it had no submit at all. */
+      .cc-commit-box { position: sticky; bottom: 0; z-index: 6; margin-top: 14px; border: 1px solid var(--cc-line); border-radius: 10px; background: var(--cc-raised); padding: 10px; box-shadow: 0 -8px 24px rgba(15,23,42,.08), 0 1px 2px rgba(15,23,42,.05); }
       .cc-pending { margin-bottom: 10px; border: 1px solid color-mix(in srgb, var(--cc-info) 26%, var(--cc-line)); border-radius: 10px; background: color-mix(in srgb, var(--cc-info) 5%, var(--cc-raised)); }
       .cc-pending-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; flex-wrap: wrap; }
       .cc-pending-icon { width: 22px; height: 22px; flex: none; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: var(--cc-info-soft); color: var(--cc-info); }
