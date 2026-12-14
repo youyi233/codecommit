@@ -1465,7 +1465,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function doPush(targetPath) {
+      async function doPush(targetPath, options = {}) {
         const repoPath = targetPath || repo?.path
         if (!repoPath) return
         const name = (repos.find(candidate => candidate.path === repoPath) || repo)?.name || '仓库'
@@ -1479,14 +1479,18 @@ window.__ModuleLoader__.load({
           }
           await refreshAfterAction()
         } catch (pushError) {
-          if (pushError.code === 'PUSH_REJECTED') {
+          if (pushError.code === 'PUSH_REJECTED' && options.afterSync) {
+            // This push already came from 先更新. Reopening the same dialog would
+            // loop forever on a repo git cannot fast-forward, so answer in a toast.
+            showToast(`${name} 同步后仍然推送被拒绝：${pushError.message}`, 'error')
+          } else if (pushError.code === 'PUSH_REJECTED') {
             setConfirmState({
               title: '远端有更新，先同步吗？',
-              body: `${name}：${pushError.message}更新完再点一次推送即可；如果本地也分叉了，会先让你选择变基或合并。`,
-              confirmLabel: '先更新',
+              body: `${name}：${pushError.message}更新完会自动再推一次；如果本地也分叉了，会先让你选择变基或合并。`,
+              confirmLabel: '先更新并推送',
               onConfirm: () => {
                 setConfirmState(null)
-                void doUpdate(repoPath)
+                void doUpdate(repoPath, undefined, { pushAfter: true })
               },
             })
           } else {
@@ -1643,7 +1647,7 @@ window.__ModuleLoader__.load({
         setBusy('')
       }
 
-      async function doUpdate(repoPath, strategy) {
+      async function doUpdate(repoPath, strategy, options = {}) {
         const item = repos.find(candidate => candidate.path === repoPath)
         if (!item) return
         setBusy(`update:${repoPath}`)
@@ -1652,8 +1656,17 @@ window.__ModuleLoader__.load({
           const modeLabel = strategy === 'rebase' ? '（变基）' : strategy === 'merge' ? '（合并）' : ''
           showToast(result.fetchedWithoutUpstream
             ? result.message
-            : `${item.name} 已更新${modeLabel}。`, 'success')
+            : `${item.name} 已更新${modeLabel}${result.upstreamAdopted ? `，并按 ${result.upstream} 建立跟踪` : ''}。`, 'success')
           await refreshAfterAction()
+          // The update was triggered by a rejected push, so finish the job; the
+          // caller does not have to press 推送 a second time and wonder why the
+          // same question keeps coming back.
+          if (options.pushAfter && !result.fetchedWithoutUpstream) {
+            await doPush(repoPath, { afterSync: true })
+          }
+          if (options.pushAfter && result.fetchedWithoutUpstream) {
+            showToast(`${item.name} 没有可用的上游分支，推送前需要先建一次上游。`, 'info')
+          }
         } catch (error) {
           if (error.code === 'UPDATE_DIVERGED') {
             setUpdateState({ repo: repoPath, name: item.name, ...(error.meta || {}) })

@@ -386,3 +386,78 @@ test('flags a rebase that hits a conflict', async () => {
     await rm(base, { recursive: true, force: true })
   }
 })
+
+test('update adopts a same-named remote branch instead of deadlocking a rejected push', async () => {
+  // The loop: push is rejected with 先更新, update answers 没有 upstream, the
+  // dialog returns forever. A branch pushed once without -u is enough to hit it.
+  const author = await mkdtemp(join(tmpdir(), 'dsh-codecommit-adopt-author-'))
+  const clone = await mkdtemp(join(tmpdir(), 'dsh-codecommit-adopt-clone-'))
+  const remote = await mkdtemp(join(tmpdir(), 'dsh-codecommit-adopt-remote-'))
+  try {
+    await makeRepo(author)
+    git(remote, 'init', '--bare')
+    git(author, 'remote', 'add', 'origin', remote)
+    git(author, 'push', '-u', 'origin', 'main')
+    git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+    git(author, 'checkout', '-b', 'mock')
+    git(author, 'push', 'origin', 'mock')
+
+    git(clone, 'clone', remote, '.')
+    git(clone, 'config', 'user.name', 'Code Commit Test')
+    git(clone, 'config', 'user.email', 'codecommit@example.invalid')
+    git(clone, 'checkout', 'mock')
+    // Exactly the state a `push origin mock` (no -u) leaves behind.
+    git(clone, 'branch', '--unset-upstream')
+
+    await writeFile(join(author, 'app.txt'), 'line one\nline two from author\n', 'utf8')
+    git(author, 'commit', '-am', 'author moved on')
+    git(author, 'push', 'origin', 'mock')
+
+    await assert.rejects(() => gitPush(clone, { remote: 'origin' }), /先更新/)
+
+    const updated = await gitUpdate(clone)
+    assert.equal(updated.fetchedWithoutUpstream, false)
+    assert.equal(updated.upstreamAdopted, true)
+    assert.equal(updated.upstream, 'origin/mock')
+    assert.equal(git(clone, 'rev-parse', '--abbrev-ref', 'mock@{u}'), 'origin/mock')
+    assert.match(await readFile(join(clone, 'app.txt'), 'utf8'), /author/)
+
+    // The retry the UI now does automatically: nothing left to reject.
+    const pushed = await gitPush(clone, { remote: 'origin' })
+    assert.equal(pushed.setUpstream, false)
+    assert.equal(pushed.branch, 'mock')
+    assert.equal(git(clone, 'rev-parse', '--short', 'mock'), git(clone, 'rev-parse', '--short', 'origin/mock'))
+  } finally {
+    await rm(author, { recursive: true, force: true })
+    await rm(clone, { recursive: true, force: true })
+    await rm(remote, { recursive: true, force: true })
+  }
+})
+
+test('push goes to the upstream branch, not a same-named one', async () => {
+  // With push.default = simple a renamed pairing either errors out or pushes a
+  // ref that `pull` never reads, so "updated" and "still rejected" coexist.
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-push-upstream-'))
+  const remote = await mkdtemp(join(tmpdir(), 'dsh-codecommit-push-upstream-remote-'))
+  try {
+    await makeRepo(root)
+    git(remote, 'init', '--bare')
+    git(root, 'remote', 'add', 'origin', remote)
+    git(root, 'push', '-u', 'origin', 'main')
+    git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+
+    git(root, 'checkout', '-b', 'mock')
+    git(root, 'branch', '--set-upstream-to=origin/main', 'mock')
+    await writeFile(join(root, 'app.txt'), 'line one\nline two mock\n', 'utf8')
+    git(root, 'commit', '-am', 'mock work')
+
+    const pushed = await gitPush(root, { remote: 'origin' })
+    assert.equal(pushed.remote, 'origin')
+    assert.equal(pushed.branch, 'main')
+    assert.equal(git(remote, 'rev-parse', '--abbrev-ref', 'main'), 'main')
+    assert.equal(git(remote, 'log', '-1', '--format=%s', 'refs/heads/main'), 'mock work')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(remote, { recursive: true, force: true })
+  }
+})

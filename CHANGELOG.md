@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.44.1] - 2026-12-14
+
+### Fixed
+
+- **「远端有更新，先同步吗？」会无限循环。** 推送被拒 → 点先更新 → 更新只说
+  「当前分支没有 upstream，已执行 fetch」→ 再推送又被拒，同一个框反复弹。
+  - `gitUpdate` 在没有 upstream 时会 `fetch` 后找**同名远程分支**（优先 `origin`）认作上游，
+    直接快进并把配对写进分支配置；只有远程也没有同名分支、或处于分离 HEAD 时才保持
+    「只 fetch」。
+  - 「先同步」按钮改成 **先更新并推送**：更新成功后立刻自动重推一次；重推仍被拒则改为
+    一条错误提示，不再重新弹窗。
+- **推送目标是 upstream 本身**（`git push <remote> HEAD:refs/heads/<上游分支>`），
+  不再依赖 `push.default`：本地分支名和上游分支名不一致时（`mock` → `origin/dev`），
+  不会再推到同名但没人拉取的远程分支上。
+
 ## [1.44.0] - 2026-12-14
 
 ### Added
