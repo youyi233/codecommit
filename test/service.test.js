@@ -796,3 +796,65 @@ test('javac paths in POSIX or double-drive shape still resolve inside the repo',
     await rm(workspace, { recursive: true, force: true })
   }
 })
+
+test('a raised scan level makes repos outside the workspace operable', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-codecommit-updepth-repo-'))
+  const workspace = join(base, 'parent', 'work')
+  const sibling = join(base, 'parent', 'sibling')
+  try {
+    await mkdir(workspace, { recursive: true })
+    git(workspace, 'init', '-b', 'main')
+    git(workspace, 'config', 'user.name', 'Code Commit Test')
+    git(workspace, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(workspace, 'README.md'), 'inside\n', 'utf8')
+    git(workspace, 'add', '--', 'README.md')
+    git(workspace, 'commit', '-m', 'add readme')
+
+    await mkdir(sibling, { recursive: true })
+    git(sibling, 'init', '-b', 'main')
+    git(sibling, 'config', 'user.name', 'Code Commit Test')
+    git(sibling, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(sibling, 'NingXiaPI.java'), 'class NingXiaPI {}\n', 'utf8')
+    git(sibling, 'add', '--', 'NingXiaPI.java')
+    git(sibling, 'commit', '-m', 'add api')
+
+    const ctx = fakeContext(workspace, '')
+    const service = createCodeCommitService({
+      ctx,
+      options: {
+        configPath: join(workspace, '.dsh-config.json'),
+        skipPath: join(workspace, '.dsh-skip.json'),
+      },
+    })
+
+    // Flat scan: the sibling is invisible and refused, which is the old rule.
+    await assert.rejects(
+      () => service.readFile({ repo: sibling, path: 'NingXiaPI.java' }),
+      error => error.code === 'REPO_FORBIDDEN',
+    )
+
+    const scan = await service.scan({ workspace, refresh: true, upDepth: 1 })
+    assert.equal(scan.upDepth, 1)
+    assert.ok(scan.repos.some(repo => repo.path === sibling))
+
+    // Once scanned from the parent, opening a file in it must work instead of
+    // failing with "只能操作 DSH 已登记工作区内的仓库".
+    const file = await service.readFile({ repo: sibling, path: 'NingXiaPI.java' })
+    assert.match(file.content, /NingXiaPI/)
+
+    // "All repositories" search has to cover the same reach as the panel.
+    const found = await service.search({ workspace, query: 'NingXiaPI', mode: 'content' })
+    assert.ok(found.results.some(item => item.repo === sibling))
+
+    // A path nobody scanned is still refused.
+    const stranger = join(base, 'elsewhere', 'repo')
+    await mkdir(join(stranger, '.git'), { recursive: true })
+    await writeFile(join(stranger, 'x.txt'), 'x\n', 'utf8')
+    await assert.rejects(
+      () => service.readFile({ repo: stranger, path: 'x.txt' }),
+      error => error.code === 'REPO_FORBIDDEN',
+    )
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})

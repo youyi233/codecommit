@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.42.1] - 2026-12-14
+
+### Fixed
+
+- **向上层数扫出来的仓库不再是「无权操作」**：`upDepth > 0` 时仓库可能落在工作区外，点开文件会报「只能操作 DSH 已登记工作区内的仓库」。现在操作范围 = 已登记工作区 **或** 本次扫描实际走过的起点目录（`scanRoots`），扫描得到的仓库可以正常读取、对比、提交、跑 Maven。
+- 「全部仓库」搜索同样跟随扫描层数，否则列表里有、搜不到。
+- 跳转定义在仓库属于更高层根目录时不再报「不在已登记的工作区内」，改用最深的匹配根作为搜索起点。
+- Maven 配置归属找不到对应工作区时回退到第一个已登记工作区，不再拒绝工作区外的仓库构建。
+
 ## [1.42.0] - 2026-12-14
 
 ### Added
