@@ -404,3 +404,69 @@ test('limits the returned commits to a date window but keeps the branch counts',
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('history pages with skip, searches the whole history, and filters by branch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-history-page-'))
+  try {
+    git(root, 'init', '-b', 'main')
+    git(root, 'config', 'user.name', 'Base Author')
+    git(root, 'config', 'user.email', 'base@example.invalid')
+    await writeFile(join(root, 'a.txt'), '0\n', 'utf8')
+    git(root, 'add', '--', 'a.txt')
+    git(root, 'commit', '-m', 'initial')
+    for (let index = 1; index <= 5; index += 1) {
+      await writeFile(join(root, 'a.txt'), `${index}\n`, 'utf8')
+      git(root, '-c', `user.name=${index % 2 ? 'Alice Wu' : 'Bob Li'}`, 'commit', '-am', `change ${index}`)
+    }
+    await writeFile(join(root, 'b.txt'), 'tricky\n', 'utf8')
+    git(root, 'add', '--', 'b.txt')
+    git(root, 'commit', '-m', 'fix regex a{b and c++ literal')
+    const headHash = git(root, 'rev-parse', 'HEAD')
+    git(root, 'checkout', '-b', 'side')
+    await writeFile(join(root, 'c.txt'), 'side\n', 'utf8')
+    git(root, 'add', '--', 'c.txt')
+    git(root, 'commit', '-m', 'side work')
+    git(root, 'checkout', 'main')
+
+    const first = await gitHistory(root, { limit: 2 })
+    assert.equal(first.commits.length, 2)
+    assert.equal(first.hasMore, true)
+    const second = await gitHistory(root, { limit: 2, skip: 2 })
+    assert.equal(second.commits.length, 2)
+    assert.equal(second.hasMore, true)
+    assert.equal(second.commits.some(commit => commit.hash === first.commits[0].hash), false)
+    const last = await gitHistory(root, { limit: 20, skip: 6 })
+    assert.equal(last.commits.length, 1)
+    assert.equal(last.hasMore, false)
+    assert.equal(last.commits[0].subject, 'initial')
+
+    // Literal terms: regex syntax must neither error out nor match wrongly.
+    const literal = await gitHistory(root, { limit: 10, query: 'a{b' })
+    assert.equal(literal.commits.length, 1)
+    assert.equal(literal.commits[0].hash, headHash)
+    const plus = await gitHistory(root, { limit: 10, query: 'c++' })
+    assert.equal(plus.commits.length, 1)
+
+    const byAuthor = await gitHistory(root, { limit: 10, query: 'alice' })
+    assert.ok(byAuthor.commits.length >= 2)
+    assert.ok(byAuthor.commits.every(commit => /alice/i.test(commit.author)))
+    assert.equal(byAuthor.total, byAuthor.commits.length)
+
+    const byHash = await gitHistory(root, { limit: 10, query: headHash.slice(0, 8) })
+    assert.ok(byHash.commits.some(commit => commit.hash === headHash))
+
+    const byBranch = await gitHistory(root, { limit: 10, branch: 'side' })
+    assert.equal(byBranch.branch, 'side')
+    assert.equal(byBranch.commits[0].subject, 'side work')
+    assert.equal(byBranch.commits.some(commit => commit.subject === 'initial'), true)
+
+    // Search paging keeps stable order and does not repeat a commit that
+    // matched both the subject and the author predicates.
+    const page1 = await gitHistory(root, { limit: 2, query: 'e' })
+    const page2 = await gitHistory(root, { limit: 2, skip: 2, query: 'e' })
+    const seen = new Set(page1.commits.map(commit => commit.hash))
+    assert.equal(page2.commits.some(commit => seen.has(commit.hash)), false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

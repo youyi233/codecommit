@@ -993,3 +993,43 @@ test('saveFile refuses binary files instead of truncating them', async () => {
     await rm(workspace, { recursive: true, force: true })
   }
 })
+
+test('service prechecks, amends and undoes an unpushed commit', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-service-rewrite-'))
+  try {
+    const repo = join(workspace, 'app')
+    await mkdir(join(repo, 'config'), { recursive: true })
+    git(repo, 'init', '-b', 'main')
+    git(repo, 'config', 'user.name', 'Code Commit Test')
+    git(repo, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(repo, 'app.txt'), 'one\n', 'utf8')
+    await writeFile(join(repo, 'config/application.properties'), 'server.port=8080\n', 'utf8')
+    git(repo, 'add', '--', 'app.txt', 'config/application.properties')
+    git(repo, 'commit', '-m', 'initial')
+
+    const service = createCodeCommitService({ ctx: fakeContext(workspace) })
+    const scanned = await service.scan({ workspace, refresh: true })
+    assert.equal(scanned.repos.length, 1)
+
+    await writeFile(join(repo, 'config/application.properties'), 'server.port=8080\nspring.datasource.password=SuperSecret123\n', 'utf8')
+    const checked = await service.precheck({ repo, paths: ['config/application.properties'] })
+    assert.equal(checked.findings.length, 1)
+    assert.equal(checked.findings[0].code, 'secret')
+    assert.doesNotMatch(JSON.stringify(checked), /SuperSecret123/)
+
+    const first = await service.commit({ repo, paths: ['config/application.properties'], message: 'add db config' })
+    assert.equal(first.amended, false)
+    await writeFile(join(repo, 'config/application.properties'), 'server.port=8080\nspring.datasource.password=AnotherSecret456\n', 'utf8')
+    const amended = await service.commit({ repo, paths: ['config/application.properties'], message: 'add db config v2', amend: true })
+    assert.equal(amended.amended, true)
+    assert.equal(git(repo, 'rev-list', '--count', 'HEAD'), '2')
+    assert.equal(git(repo, 'log', '-1', '--pretty=%s'), 'add db config v2')
+
+    const undone = await service.undoLastCommit({ repo })
+    assert.equal(undone.undone.subject, 'add db config v2')
+    assert.equal(git(repo, 'rev-list', '--count', 'HEAD'), '1')
+    assert.match(await readFile(join(repo, 'config/application.properties'), 'utf8'), /AnotherSecret456/)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})

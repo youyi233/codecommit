@@ -924,50 +924,105 @@ window.__ModuleLoader__.load({
     }
     // #endregion highlight
 
-    // Paint one line: tokens first, find hits on top. A hit inside a token keeps
-    // the token's colour because the mark only paints a background and inherits
-    // its parent span - that is why the mark lives inside the span, not around it.
+    function mergeRanges(ranges, length) {
+      const list = (Array.isArray(ranges) ? ranges : [])
+        .map(range => [Math.max(0, Math.min(length, range[0])), Math.max(0, Math.min(length, range[1]))])
+        .filter(range => range[1] > range[0])
+        .sort((a, b) => a[0] - b[0])
+      const out = []
+      for (const range of list) {
+        const last = out[out.length - 1]
+        if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1])
+        else out.push(range)
+      }
+      return out
+    }
+
+    // Paint one line: tokens, find hits and (in diffs) the word-level changed
+    // ranges on top. Cut points come from all three so a token split in half by
+    // a hit or a changed word keeps its colour on both sides; classes compose
+    // instead of nesting, which keeps the text width - and therefore the caret
+    // in the editor - untouched.
     function renderCode(text, tokens, needle, options) {
       const source = String(text ?? '')
-      const plain = () => (needle ? renderHits(source, needle, options) : source)
-      if (!tokens || tokens.length === 0) return plain()
-      const total = tokens.reduce((sum, token) => sum + token.v.length, 0)
-      // The lexer must cover every character; if it ever drifts, show the line
-      // uncoloured rather than colouring the wrong half of it.
-      if (total !== source.length) return plain()
+      const emphasis = mergeRanges(options?.emphasis, source.length)
+      const emphasisClass = options?.emphasisClass || 'cc-word'
+      let spans = tokens
+      if (spans && spans.length > 0) {
+        const total = spans.reduce((sum, token) => sum + token.v.length, 0)
+        // The lexer must cover every character; if it ever drifts, colour
+        // nothing rather than the wrong half of the line.
+        if (total !== source.length) spans = null
+      } else {
+        spans = null
+      }
       const hits = needle ? findOffsets(source, needle) : []
+      if (!spans && hits.length === 0 && emphasis.length === 0) return source
+      const cuts = new Set([0, source.length])
+      if (spans) {
+        let cursor = 0
+        for (const span of spans) {
+          cuts.add(cursor)
+          cursor += span.v.length
+          cuts.add(cursor)
+        }
+      }
+      for (const start of hits) {
+        cuts.add(start)
+        cuts.add(start + needle.length)
+      }
+      for (const [start, end] of emphasis) {
+        cuts.add(start)
+        cuts.add(end)
+      }
+      const points = [...cuts].filter(point => point >= 0 && point <= source.length).sort((a, b) => a - b)
+      const tokenClassAt = offset => {
+        if (!spans) return ''
+        let cursor = 0
+        for (const span of spans) {
+          const end = cursor + span.v.length
+          if (offset < end) return span.t === 'plain' ? '' : `cc-tk-${span.t}`
+          cursor = end
+        }
+        return ''
+      }
+      const hitIndexAt = offset => {
+        for (let index = 0; index < hits.length; index += 1) {
+          if (offset >= hits[index] && offset < hits[index] + needle.length) return index
+        }
+        return -1
+      }
+      const inEmphasis = offset => {
+        for (const [start, end] of emphasis) {
+          if (offset >= start && offset < end) return true
+        }
+        return false
+      }
       const parts = []
-      let offset = 0
-      tokens.forEach((token, tokenIndex) => {
-        const start = offset
-        offset += token.v.length
-        const inside = hits
-          .map((hit, index) => ({ hit, index }))
-          .filter(entry => entry.hit < offset && entry.hit + needle.length > start)
-        if (inside.length === 0) {
-          parts.push(token.t === 'plain'
-            ? token.v
-            : h('span', { className: `cc-tk-${token.t}`, key: tokenIndex }, token.v))
-          return
+      for (let index = 0; index < points.length - 1; index += 1) {
+        const from = points[index]
+        const to = points[index + 1]
+        if (to <= from) continue
+        const piece = source.slice(from, to)
+        const tokenClass = tokenClassAt(from)
+        const hitIndex = hitIndexAt(from)
+        const word = inEmphasis(from)
+        if (hitIndex >= 0) {
+          const isCurrent = options?.allCurrent || hitIndex === (options?.current ?? -1)
+          const classes = ['cc-hit']
+          if (isCurrent) classes.push('is-current')
+          if (word) classes.push(emphasisClass)
+          if (tokenClass) classes.push(tokenClass)
+          parts.push(h('mark', { key: `p${index}`, className: classes.join(' ') }, piece))
+        } else if (tokenClass || word) {
+          parts.push(h('span', {
+            key: `p${index}`,
+            className: [tokenClass, word ? emphasisClass : ''].filter(Boolean).join(' '),
+          }, piece))
+        } else {
+          parts.push(piece)
         }
-        const cells = []
-        let cursor = start
-        for (const entry of inside) {
-          const from = Math.max(entry.hit, start)
-          const to = Math.min(entry.hit + needle.length, offset)
-          if (from > cursor) cells.push(source.slice(cursor, from))
-          const isCurrent = options?.allCurrent || entry.index === (options?.current ?? -1)
-          cells.push(h('mark', {
-            key: `h${entry.index}`,
-            className: isCurrent ? 'cc-hit is-current' : 'cc-hit',
-          }, source.slice(from, to)))
-          cursor = to
-        }
-        if (cursor < offset) cells.push(source.slice(cursor, offset))
-        parts.push(token.t === 'plain'
-          ? cells
-          : h('span', { className: `cc-tk-${token.t}`, key: tokenIndex }, cells))
-      })
+      }
       return parts
     }
 
@@ -1220,6 +1275,9 @@ window.__ModuleLoader__.load({
       const [browseFile, setBrowseFile] = useState(null)
       const [ignoreState, setIgnoreState] = useState(null)
       const [confirmState, setConfirmState] = useState(null)
+      const [amendMode, setAmendMode] = useState(false)
+      const [amendInfo, setAmendInfo] = useState(null)
+      const [precheckState, setPrecheckState] = useState(null)
       const [repoMenu, setRepoMenu] = useState(null)
       const [toast, showToast, hideToast] = useToast()
       const selectionRepo = useRef('')
@@ -1351,6 +1409,8 @@ window.__ModuleLoader__.load({
           setMessage('')
           setConflictState(null)
           setChoices({})
+          setAmendMode(false)
+          setAmendInfo(null)
         } else {
           setSelectedPaths(current => {
             const valid = new Set(files.filter(file => !file.conflicted).map(file => file.path))
@@ -1413,6 +1473,7 @@ window.__ModuleLoader__.load({
           const focused = document.activeElement
           if (focused && typeof focused.closest === 'function' && focused.closest('.cc-find')) return
           if (confirmState) setConfirmState(null)
+          else if (precheckState) setPrecheckState(null)
           else if (aiState) setAiState(null)
           else if (batchReport) setBatchReport(null)
           else if (branchState) setBranchState(null)
@@ -1425,7 +1486,7 @@ window.__ModuleLoader__.load({
         }
         window.addEventListener('keydown', handler)
         return () => window.removeEventListener('keydown', handler)
-      }, [confirmState, aiState, batchReport, branchState, compareState, mavenState, batchPick, batchMaven, batchBranch, updateState, diffState])
+      }, [confirmState, precheckState, aiState, batchReport, branchState, compareState, mavenState, batchPick, batchMaven, batchBranch, updateState, diffState])
 
       // The task bar keeps polling while something is building, even after the
       // dialog is closed: Maven and the batch queue live in the host process,
@@ -1506,7 +1567,117 @@ window.__ModuleLoader__.load({
         if (workspace) await runScan(workspace, { refresh: true, silent: true })
       }
 
-      async function doCommit(push) {
+      async function doToggleAmend() {
+        if (!repo || repo.kind !== 'git') return
+        if (amendMode) {
+          setAmendMode(false)
+          setAmendInfo(null)
+          return
+        }
+        if (!repo.hasCommits) {
+          showToast(`${repo.name} 还没有提交，没法修改上次提交。`, 'info')
+          return
+        }
+        setBusy('amend-info')
+        try {
+          const result = await api('/history', { repo: repo.path, limit: 1 })
+          const last = result.commits?.[0]
+          if (!last) {
+            showToast(`${repo.name} 还没有提交，没法修改上次提交。`, 'info')
+            return
+          }
+          setAmendInfo({ hash: last.shortHash || last.hash, subject: last.subject || '' })
+          if (!message.trim()) setMessage(last.subject || '')
+          setAmendMode(true)
+        } catch (amendError) {
+          showToast(amendError.message || '读取上次提交失败。', 'error')
+        } finally {
+          setBusy('')
+        }
+      }
+
+      function doUndoLastCommit() {
+        if (!repo || repo.kind !== 'git') return
+        if (!repo.hasCommits) {
+          showToast(`${repo.name} 还没有提交可以撤销。`, 'info')
+          return
+        }
+        setConfirmState({
+          title: '撤销上次提交？',
+          body: `将把 ${repo.name} 当前分支的 HEAD 退回上一个提交，那次提交里的文件改动全部保留在工作区，不会丢代码。`
+            + '只对还没进远程分支的提交有效，已经推上去的会被拒绝。',
+          confirmLabel: '撤销提交',
+          onConfirm: () => {
+            setConfirmState(null)
+            setAmendMode(false)
+            setAmendInfo(null)
+            setBusy('undo-commit')
+            void (async () => {
+              try {
+                const result = await api('/undo-commit', { repo: repo.path })
+                const undone = result.undone || {}
+                showToast(
+                  `${repo.name} 已撤销提交 ${undone.shortHash || ''}${undone.subject ? `（${undone.subject}）` : ''}，文件改动留在工作区。`,
+                  'success',
+                )
+                setMessage('')
+                setSelectedPaths(new Set())
+                await refreshAfterAction()
+              } catch (undoError) {
+                showToast(`${repo.name} 撤销提交失败：${undoError.message}`, 'error')
+              } finally {
+                setBusy('')
+              }
+            })()
+          },
+        })
+      }
+
+      async function runCommit(push, amend, paths) {
+        setBusy(push ? 'commit-push' : 'commit')
+        try {
+          const result = await api('/commit', {
+            repo: repo.path,
+            paths,
+            message,
+            push: Boolean(push) && repo.kind === 'git',
+            amend: Boolean(amend) && repo.kind === 'git',
+          })
+          const wasAmend = Boolean(result.amended)
+          if (result.pushError) {
+            showToast(`${wasAmend ? '已修改上次提交' : '已提交'}，但推送失败：${result.pushError}`, 'error')
+          } else if (result.push) {
+            showToast(wasAmend
+              ? `已修改上次提交并推送 ${result.files.length} 个文件。`
+              : result.mergeCommit
+                ? `已创建合并提交并推送（包含全部已暂存内容）。`
+                : result.ignoredDeletions
+                  ? `已提交并推送 ${result.files.length} 个文件（含 ${result.ignoredDeletions} 条从仓库移除的删除记录）。`
+                  : `已提交并推送 ${result.files.length} 个文件。`, 'success')
+          } else if (repo.kind === 'svn') {
+            showToast(`已提交 ${result.files.length} 个文件到 SVN 服务器。`, 'success')
+          } else {
+            showToast(wasAmend
+              ? `已修改上次提交 ${result.files.length} 个文件（没有新增提交）。`
+              : result.mergeCommit
+                ? '已创建合并提交（包含全部已暂存内容）。'
+                : result.ignoredDeletions
+                  ? `已提交 ${result.files.length} 个文件（含 ${result.ignoredDeletions} 条从仓库移除的删除记录）。`
+                  : `已提交 ${result.files.length} 个文件。`, 'success')
+          }
+          setMessage('')
+          setSelectedPaths(new Set())
+          setAmendMode(false)
+          setAmendInfo(null)
+          await refreshAfterAction()
+        } catch (commitError) {
+          showToast(commitError.message, 'error')
+        } finally {
+          setBusy('')
+        }
+      }
+
+      async function doCommit(push, options = {}) {
         if (!repo || selectedCount === 0) return
         if (!message.trim()) {
           showToast('先写一句提交说明。', 'error')
@@ -1516,39 +1687,29 @@ window.__ModuleLoader__.load({
           showToast(`${repo.name} 还在变基中，先继续或中止变基再提交。`, 'error')
           return
         }
-        setBusy(push ? 'commit-push' : 'commit')
-        try {
-          const result = await api('/commit', {
-            repo: repo.path,
-            paths: [...selectedPaths],
-            message,
-            push: Boolean(push) && repo.kind === 'git',
-          })
-          if (result.pushError) {
-            showToast(`已提交，但推送失败：${result.pushError}`, 'error')
-          } else if (result.push) {
-            showToast(result.mergeCommit
-              ? `已创建合并提交并推送（包含全部已暂存内容）。`
-              : result.ignoredDeletions
-                ? `已提交并推送 ${result.files.length} 个文件（含 ${result.ignoredDeletions} 条从仓库移除的删除记录）。`
-                : `已提交并推送 ${result.files.length} 个文件。`, 'success')
-          } else if (repo.kind === 'svn') {
-            showToast(`已提交 ${result.files.length} 个文件到 SVN 服务器。`, 'success')
-          } else {
-            showToast(result.mergeCommit
-              ? '已创建合并提交（包含全部已暂存内容）。'
-              : result.ignoredDeletions
-                ? `已提交 ${result.files.length} 个文件（含 ${result.ignoredDeletions} 条从仓库移除的删除记录）。`
-                : `已提交 ${result.files.length} 个文件。`, 'success')
+        const paths = options.paths || [...selectedPaths]
+        if (!options.skipPrecheck) {
+          setBusy('precheck')
+          try {
+            const check = await api('/precheck', { repo: repo.path, paths })
+            if (check.findings?.length) {
+              setPrecheckState({
+                findings: check.findings,
+                push: Boolean(push),
+                amend: amendMode && repo.kind === 'git',
+                paths,
+                batch: null,
+              })
+              return
+            }
+          } catch {
+            // Precheck is a safety net, not a gate: a host that cannot answer
+            // must not stop the user from committing.
+          } finally {
+            setBusy('')
           }
-          setMessage('')
-          setSelectedPaths(new Set())
-          await refreshAfterAction()
-        } catch (commitError) {
-          showToast(commitError.message, 'error')
-        } finally {
-          setBusy('')
         }
+        await runCommit(push, amendMode && repo.kind === 'git', paths)
       }
 
       async function doPush(targetPath, options = {}) {
@@ -1644,8 +1805,8 @@ window.__ModuleLoader__.load({
         })
       }
 
-      async function doBatchCommit(push) {
-        const jobs = repos
+      async function doBatchCommit(push, options = {}) {
+        const jobs = options.jobs || repos
           .filter(item => batchRepoPaths.has(item.path))
           .map(item => ({ repo: item, paths: [...(batchFiles[item.path] || [])] }))
           .filter(job => job.paths.length > 0)
@@ -1666,6 +1827,27 @@ window.__ModuleLoader__.load({
         if (rebasing) {
           showToast(`${rebasing.repo.name} 还在变基中，先继续或中止变基再批量提交。`, 'error')
           return
+        }
+        if (!options.skipPrecheck) {
+          setBusy('precheck')
+          const findings = []
+          try {
+            const checks = await Promise.all(jobs.map(async job => {
+              try {
+                const result = await api('/precheck', { repo: job.repo.path, paths: job.paths })
+                return (result.findings || []).map(item => ({ ...item, repoName: job.repo.name }))
+              } catch {
+                return []
+              }
+            }))
+            for (const list of checks) findings.push(...list)
+          } finally {
+            setBusy('')
+          }
+          if (findings.length > 0) {
+            setPrecheckState({ findings, push: Boolean(push), amend: false, batch: jobs, paths: [] })
+            return
+          }
         }
         setBusy(push ? 'batch-commit-push' : 'batch-commit')
         const results = []
@@ -2575,6 +2757,10 @@ window.__ModuleLoader__.load({
                   onRestore: restoreFiles,
                   onCommit: () => doCommit(false),
                   onCommitPush: () => doCommit(true),
+                  amendMode,
+                  amendInfo,
+                  onToggleAmend: () => { void doToggleAmend() },
+                  onUndoLastCommit: doUndoLastCommit,
                   onPush: () => setConfirmState({
                     title: '推送这个仓库？',
                     body: `将把 ${repo.name} 当前分支的 ${repo.ahead || 0} 个提交推送到远程。`,
@@ -2776,6 +2962,49 @@ window.__ModuleLoader__.load({
             },
           }) : null,
           confirmState ? h(ConfirmOverlay, { state: confirmState, onClose: () => setConfirmState(null) }) : null,
+          precheckState ? h(PrecheckOverlay, {
+            state: precheckState,
+            onClose: () => setPrecheckState(null),
+            onContinue: () => {
+              const target = precheckState
+              setPrecheckState(null)
+              if (target.batch) {
+                void doBatchCommit(target.push, { skipPrecheck: true, jobs: target.batch })
+              } else {
+                void doCommit(target.push, { skipPrecheck: true, paths: target.paths })
+              }
+            },
+            onExclude: () => {
+              const target = precheckState
+              setPrecheckState(null)
+              const flagged = new Set(target.findings.map(item => item.path))
+              if (target.batch) {
+                const next = target.batch
+                  .map(job => ({ ...job, paths: job.paths.filter(path => !flagged.has(path)) }))
+                  .filter(job => job.paths.length > 0)
+                setBatchFiles(current => {
+                  const updated = { ...current }
+                  for (const job of target.batch) {
+                    updated[job.repo.path] = new Set(job.paths.filter(path => !flagged.has(path)))
+                  }
+                  return updated
+                })
+                if (next.length === 0) {
+                  showToast('勾选的文件都被标记了，没有剩下可以提交的。', 'info')
+                  return
+                }
+                void doBatchCommit(target.push, { skipPrecheck: true, jobs: next })
+                return
+              }
+              const remaining = target.paths.filter(path => !flagged.has(path))
+              if (remaining.length === 0) {
+                showToast('勾选的文件都被标记了，没有剩下可以提交的。', 'info')
+                return
+              }
+              setSelectedPaths(new Set(remaining))
+              void doCommit(target.push, { skipPrecheck: true, paths: remaining })
+            },
+          }) : null,
           repoMenu && menuRepo ? h('div', {
             className: 'cc-context-menu',
             role: 'menu',
@@ -3904,32 +4133,103 @@ window.__ModuleLoader__.load({
         h('span', { className: 'cc-context-hint cc-context-path' }, joinRepoPath(repo.path, menu.file.path))) : null)
     }
 
+    const HISTORY_PAGE = 80
+
     function HistoryPane({ repo }) {
       const [data, setData] = useState(null)
+      const [commits, setCommits] = useState([])
       const [selected, setSelected] = useState(null)
       const [detail, setDetail] = useState(null)
       const [diffMode, setDiffMode] = useState('split')
       const [loading, setLoading] = useState(true)
+      const [loadingMore, setLoadingMore] = useState(false)
       const [detailLoading, setDetailLoading] = useState(false)
       const [error, setError] = useState('')
       const [query, setQuery] = useState('')
+      const [search, setSearch] = useState('')
+      const [branch, setBranch] = useState('')
+      const [branchOptions, setBranchOptions] = useState([])
+      const seq = useRef(0)
+
+      // Typing in the search box must not fire one `git log` per keystroke;
+      // a short settle time keeps it one query per word. The search runs in
+      // git over the whole history, not over the page the panel holds.
+      useEffect(() => {
+        const timer = setTimeout(() => setSearch(query.trim()), 280)
+        return () => clearTimeout(timer)
+      }, [query])
 
       useEffect(() => {
+        setBranch('')
+        setQuery('')
+        setSearch('')
+        setBranchOptions([])
+        if (repo.kind !== 'git') return undefined
         let active = true
-        setLoading(true)
-        setError('')
-        setData(null)
-        setSelected(null)
-        api('/history', { repo: repo.path, limit: 80 })
+        api('/branches', { repo: repo.path })
           .then(result => {
             if (!active) return
-            setData(result)
-            setSelected(result.commits?.[0] || null)
+            const locals = result.local || []
+            const remotes = result.remote || []
+            setBranchOptions([
+              { value: '', label: '当前分支', hint: result.current || 'HEAD' },
+              ...locals.map(name => ({ value: name, label: name, hint: '本地分支' })),
+              ...remotes.map(name => ({ value: name, label: name, hint: '远程分支' })),
+            ])
           })
-          .catch(historyError => { if (active) setError(historyError.message) })
-          .finally(() => { if (active) setLoading(false) })
+          .catch(() => { if (active) setBranchOptions([{ value: '', label: '当前分支', hint: 'HEAD' }]) })
         return () => { active = false }
-      }, [repo.path])
+      }, [repo.path, repo.kind])
+
+      async function loadHistory(options = {}) {
+        const append = options.append === true
+        const skip = append ? commits.length : 0
+        const id = ++seq.current
+        if (append) setLoadingMore(true)
+        else {
+          setLoading(true)
+          setError('')
+        }
+        try {
+          const result = await api('/history', {
+            repo: repo.path,
+            limit: HISTORY_PAGE,
+            skip,
+            branch: repo.kind === 'git' && branch ? branch : undefined,
+            query: repo.kind === 'git' && search ? search : undefined,
+          })
+          if (id !== seq.current) return
+          const page = result.commits || []
+          setData({
+            branch: result.branch || '',
+            hasMore: Boolean(result.hasMore),
+            total: result.total,
+            query: result.query || '',
+          })
+          setCommits(current => {
+            if (!append) return page
+            const seen = new Set(current.map(commit => commit.hash))
+            return [...current, ...page.filter(commit => !seen.has(commit.hash))]
+          })
+          if (!append) setSelected(page[0] || null)
+        } catch (historyError) {
+          if (id === seq.current && !append) setError(historyError.message)
+        } finally {
+          if (id === seq.current) {
+            setLoading(false)
+            setLoadingMore(false)
+          }
+        }
+      }
+
+      useEffect(() => {
+        setCommits([])
+        setSelected(null)
+        setDetail(null)
+        void loadHistory()
+        return () => { seq.current += 1 }
+        // SVN filters the loaded page client-side, so retyping must not reload.
+      }, [repo.path, branch, repo.kind === 'git' ? search : ''])
 
       useEffect(() => {
         if (!selected) {
@@ -3949,11 +4249,14 @@ window.__ModuleLoader__.load({
         return () => { active = false }
       }, [repo.path, selected?.hash])
 
-      const commits = (data?.commits || []).filter(commit => {
-        const keyword = query.trim().toLowerCase()
-        if (!keyword) return true
-        return `${commit.subject} ${commit.author} ${commit.hash}`.toLowerCase().includes(keyword)
-      })
+      // SVN log has no search option here, so it keeps the old in-memory
+      // filter; git answers from the server over its full history.
+      const visible = (repo.kind === 'svn' && query.trim())
+        ? commits.filter(commit => {
+          const keyword = query.trim().toLowerCase()
+          return `${commit.subject} ${commit.author} ${commit.hash}`.toLowerCase().includes(keyword)
+        })
+        : commits
 
       return h('div', { className: 'cc-history' },
         h('div', { className: 'cc-history-list' },
@@ -3961,30 +4264,52 @@ window.__ModuleLoader__.load({
             h('div', null,
               h('strong', null, '提交记录'),
               h('span', { className: 'cc-muted' }, data?.branch || '当前分支')),
-            h('span', { className: 'cc-muted' }, `${data?.commits?.length || 0} 条`)),
+            h('span', { className: 'cc-muted' }, data?.query
+              ? `匹配 ${data.total ?? commits.length} 条`
+              : `${commits.length}${data?.hasMore ? '+' : ''} 条`)),
+          repo.kind === 'git' && branchOptions.length > 1 ? h('div', { className: 'cc-history-filter' },
+            h(SearchableSelect, {
+              className: 'cc-history-branch',
+              value: branch,
+              options: branchOptions,
+              onChange: setBranch,
+              icon: 'branch',
+              ariaLabel: '查看哪个分支的提交记录',
+              placeholder: '当前分支',
+              searchPlaceholder: '搜索分支…',
+              emptyText: '没有这个分支',
+            })) : null,
           h('label', { className: 'cc-file-search cc-history-search' },
             h(Icon, { name: 'search', size: 13 }),
             h('input', {
               value: query,
               onChange: event => setQuery(event.target.value),
-              placeholder: '搜索提交说明、作者或哈希',
+              placeholder: repo.kind === 'git' ? '搜索提交说明、作者或哈希（全历史）' : '搜索提交说明、作者或哈希',
               'aria-label': '搜索提交记录',
             })),
-          loading ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取提交记录…' }))
+          loading ? h('div', { className: 'cc-center' }, h(Spinner, { label: search ? '搜索提交记录…' : '读取提交记录…' }))
             : error ? h('div', { className: 'cc-config-empty' }, error)
-              : commits.length === 0 ? h('div', { className: 'cc-config-empty' }, '没有提交记录。')
-                : h('div', { className: 'cc-commit-list' },
-                  commits.map(commit => h('button', {
+              : visible.length === 0 ? h('div', { className: 'cc-config-empty' },
+                data?.query ? `没有匹配「${data.query}」的提交。` : '没有提交记录。')
+                : h(React.Fragment, null,
+                  h('div', { className: 'cc-commit-list' },
+                    visible.map(commit => h('button', {
+                      type: 'button',
+                      key: commit.hash,
+                      className: 'cc-commit-row' + (selected?.hash === commit.hash ? ' is-active' : ''),
+                      onClick: () => setSelected(commit),
+                    },
+                    h('span', { className: 'cc-commit-subject' }, commit.subject || `r${commit.hash}`),
+                    h('span', { className: 'cc-commit-meta' },
+                      h('span', null, commit.author || '未知作者'),
+                      h('code', null, commit.shortHash || commit.hash),
+                      h('span', null, String(commit.date || '').slice(0, 10)))))),
+                  data?.hasMore ? h('button', {
                     type: 'button',
-                    key: commit.hash,
-                    className: 'cc-commit-row' + (selected?.hash === commit.hash ? ' is-active' : ''),
-                    onClick: () => setSelected(commit),
-                  },
-                  h('span', { className: 'cc-commit-subject' }, commit.subject || `r${commit.hash}`),
-                  h('span', { className: 'cc-commit-meta' },
-                    h('span', null, commit.author || '未知作者'),
-                    h('code', null, commit.shortHash || commit.hash),
-                    h('span', null, String(commit.date || '').slice(0, 10)))))),
+                    className: 'cc-history-more',
+                    disabled: loadingMore,
+                    onClick: () => { void loadHistory({ append: true }) },
+                  }, loadingMore ? '加载中…' : `加载更早的提交（已显示 ${commits.length} 条）`) : null),
         ),
         h('div', { className: 'cc-history-detail' },
           !selected ? h(Empty, { icon: 'history', title: '选择一条提交查看详情' })
@@ -6649,7 +6974,7 @@ window.__ModuleLoader__.load({
     function ChangesPane({
       repo, files, filter, setFilter, selectedPaths, selectedCount, allCommittable, message, setMessage,
       busy, canPush, onToggle, onToggleMany, onToggleAll, onDiff, onIgnore, onIgnoreByExt, onCommit, onCommitPush, onPush,
-      onRestore,
+      onRestore, amendMode, amendInfo, onToggleAmend, onUndoLastCommit,
     }) {
       const [query, setQuery] = useState('')
       const [visible, setVisible] = useState(240)
@@ -7033,6 +7358,17 @@ window.__ModuleLoader__.load({
           onClick: () => { setFileMenu(null); onIgnore(fileMenu.file) },
         }, '忽略此文件…')) : null,
         h('div', { className: 'cc-commit-box' },
+          amendMode ? h('div', { className: 'cc-amend-banner' },
+            h(Icon, { name: 'alert', size: 14 }),
+            h('span', null,
+              `将修改上次提交 ${amendInfo?.hash || ''}${amendInfo?.subject ? `（${amendInfo.subject}）` : ''}：`
+              + '本次勾选的文件和提交说明会替换它，不产生新提交。'),
+            h('button', {
+              type: 'button',
+              className: 'cc-link-btn',
+              onClick: onToggleAmend,
+              disabled: Boolean(busy),
+            }, '取消')) : null,
           h('textarea', {
             className: 'cc-message',
             value: message,
@@ -7042,7 +7378,23 @@ window.__ModuleLoader__.load({
             'aria-label': '提交说明',
           }),
           h('div', { className: 'cc-commit-actions' },
-            h('span', { className: 'cc-muted' }, selectedCount > 0 ? `已选择 ${selectedCount} 个文件` : '还没有选择文件'),
+            h('div', { className: 'cc-commit-meta' },
+              h('span', { className: 'cc-muted' }, selectedCount > 0 ? `已选择 ${selectedCount} 个文件` : '还没有选择文件'),
+              repo.kind === 'git' ? h('div', { className: 'cc-commit-tools' },
+                h('button', {
+                  type: 'button',
+                  className: 'cc-link-btn' + (amendMode ? ' is-active' : ''),
+                  disabled: Boolean(busy) || !repo.hasCommits,
+                  title: repo.hasCommits ? '把这次勾选的文件和说明并进上次提交（只对未推送的 HEAD 有效）' : '还没有提交可以修改',
+                  onClick: onToggleAmend,
+                }, amendMode ? '取消修改' : '修改上次提交…'),
+                h('button', {
+                  type: 'button',
+                  className: 'cc-link-btn',
+                  disabled: Boolean(busy) || !repo.hasCommits,
+                  title: repo.hasCommits ? '退回上一个提交，文件改动保留在工作区（只对未推送的 HEAD 有效）' : '还没有提交可以撤销',
+                  onClick: onUndoLastCommit,
+                }, '撤销上次提交…')) : null),
             h('div', { className: 'cc-action-buttons' },
               h(Button, {
                 icon: 'push',
@@ -7056,13 +7408,13 @@ window.__ModuleLoader__.load({
                 icon: 'commit',
                 onClick: onCommit,
                 disabled: selectedCount === 0 || !message.trim() || Boolean(busy),
-              }, busy === 'commit' ? '提交中…' : repo.kind === 'svn' ? '提交' : '提交'),
+              }, busy === 'commit' ? (amendMode ? '修改中…' : '提交中…') : amendMode ? '修改提交' : '提交'),
               h(Button, {
                 tone: 'primary',
                 icon: 'commit',
                 onClick: onCommitPush,
                 disabled: repo.kind === 'svn' || selectedCount === 0 || !message.trim() || Boolean(busy),
-              }, busy === 'commit-push' ? '提交并推送中…' : '提交并推送')))))
+              }, busy === 'commit-push' ? (amendMode ? '修改并推送中…' : '提交并推送中…') : amendMode ? '修改并推送' : '提交并推送')))))
     }
 
     function ConflictsPane({
@@ -7292,7 +7644,106 @@ window.__ModuleLoader__.load({
       return out
     }
 
-    function SbsBody({ rows, leftLabel, rightLabel, maxHeight = 520, renderTools, highlights, lang }) {
+    // #region word-diff
+    // A changed row used to be painted as one solid red / green strip, so a
+    // one-character edit in a long Java line read like the whole line was
+    // rewritten. Split both versions into word tokens (words, whitespace,
+    // single punctuation), trim the shared head/tail and run an LCS on what is
+    // left - the tokens outside the LCS are the ones that really changed.
+    const WORD_TOKEN = /[\p{L}\p{N}_$]+|\s+|[^\p{L}\p{N}_$\s]/gu
+
+    function wordTokens(text) {
+      const out = []
+      WORD_TOKEN.lastIndex = 0
+      let match
+      while ((match = WORD_TOKEN.exec(text))) {
+        out.push({ v: match[0], s: match.index, e: match.index + match[0].length })
+      }
+      return out
+    }
+
+    function changedRanges(tokens, head, changed) {
+      const out = []
+      for (let index = 0; index < changed.length; index += 1) {
+        if (!changed[index]) continue
+        const token = tokens[head + index]
+        const last = out[out.length - 1]
+        if (last && last[1] >= token.s) last[1] = token.e
+        else out.push([token.s, token.e])
+      }
+      return out
+    }
+
+    /** Character ranges that actually changed between two versions of a line. */
+    function inlineWordDiff(left, right) {
+      const a = String(left ?? '')
+      const b = String(right ?? '')
+      if (a === b) return { left: [], right: [] }
+      // Minified or generated one-line files: the whole line is "changed" and
+      // an LCS would cost seconds for no readable gain.
+      if (a.length > 4_000 || b.length > 4_000) return { left: [], right: [] }
+      const A = wordTokens(a)
+      const B = wordTokens(b)
+      let head = 0
+      while (head < A.length && head < B.length && A[head].v === B[head].v) head += 1
+      let tailA = A.length
+      let tailB = B.length
+      while (tailA > head && tailB > head && A[tailA - 1].v === B[tailB - 1].v) {
+        tailA -= 1
+        tailB -= 1
+      }
+      const na = tailA - head
+      const nb = tailB - head
+      if (na === 0 && nb === 0) return { left: [], right: [] }
+      const changedA = new Array(na).fill(true)
+      const changedB = new Array(nb).fill(true)
+      if (na > 0 && nb > 0 && na * nb <= 160_000) {
+        const dp = []
+        for (let i = 0; i <= na; i += 1) dp.push(new Uint32Array(nb + 1))
+        for (let i = na - 1; i >= 0; i -= 1) {
+          for (let j = nb - 1; j >= 0; j -= 1) {
+            dp[i][j] = A[head + i].v === B[head + j].v
+              ? dp[i + 1][j + 1] + 1
+              : Math.max(dp[i + 1][j], dp[i][j + 1])
+          }
+        }
+        let i = 0
+        let j = 0
+        while (i < na && j < nb) {
+          if (A[head + i].v === B[head + j].v) {
+            changedA[i] = false
+            changedB[j] = false
+            i += 1
+            j += 1
+          } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+            i += 1
+          } else {
+            j += 1
+          }
+        }
+      }
+      return {
+        left: changedRanges(A, head, changedA),
+        right: changedRanges(B, head, changedB),
+      }
+    }
+
+    /** Per-row changed ranges for both sides of a diff. */
+    function computeRowEmphasis(rows) {
+      const left = new Array(rows.length).fill(null)
+      const right = new Array(rows.length).fill(null)
+      if (rows.length > 30_000) return { left, right }
+      rows.forEach((row, index) => {
+        if (row.kind !== 'change') return
+        const diff = inlineWordDiff(row.left?.text, row.right?.text)
+        if (diff.left.length) left[index] = diff.left
+        if (diff.right.length) right[index] = diff.right
+      })
+      return { left, right }
+    }
+    // #endregion word-diff
+
+    function SbsBody({ rows, leftLabel, rightLabel, maxHeight = 520, renderTools, highlights, lang, emphasis }) {
       const leftRef = useRef(null)
       const rightRef = useRef(null)
       const gutterRef = useRef(null)
@@ -7377,6 +7828,7 @@ window.__ModuleLoader__.load({
         const current = index === hitRow && side === 'right'
           ? highlights.active - highlights.bases[index]
           : -1
+        const wordRanges = emphasis ? emphasis[side]?.[index] : null
         return h('div', {
           className: `cc-sbs-line is-${side} is-${row.kind}${cell ? '' : ' is-void'}`,
           key: `${side}:${index}`,
@@ -7386,6 +7838,8 @@ window.__ModuleLoader__.load({
           ? renderCode(cell.text, sideTokens ? sideTokens[side][index] : null, needle, {
             current,
             allCurrent: index === hitRow && side === 'left',
+            emphasis: wordRanges || undefined,
+            emphasisClass: side === 'left' ? 'cc-word-del' : 'cc-word-add',
           })
           : ''))
       }))
@@ -7418,6 +7872,24 @@ window.__ModuleLoader__.load({
       const unifiedRows = useMemo(() => unifiedFromRows(rows), [rows])
       // Colour by the file's own name; a rename still reads as its new path.
       const lang = useMemo(() => detectLang(path), [path])
+      const rowEmphasis = useMemo(() => computeRowEmphasis(rows), [rows])
+      const uniEmphasis = useMemo(() => {
+        if (mode !== 'unified') return null
+        const out = []
+        rows.forEach((row, index) => {
+          if (row.kind === 'change') {
+            out.push(rowEmphasis.left[index] ? { ranges: rowEmphasis.left[index], className: 'cc-word-del' } : null)
+            out.push(rowEmphasis.right[index] ? { ranges: rowEmphasis.right[index], className: 'cc-word-add' } : null)
+          } else if (row.kind === 'ctx' || row.kind === 'skip') {
+            out.push(null)
+          } else if (row.kind === 'del') {
+            out.push(rowEmphasis.left[index] ? { ranges: rowEmphasis.left[index], className: 'cc-word-del' } : null)
+          } else {
+            out.push(rowEmphasis.right[index] ? { ranges: rowEmphasis.right[index], className: 'cc-word-add' } : null)
+          }
+        })
+        return out
+      }, [rows, rowEmphasis, mode])
       const uniTokens = useMemo(
         () => (mode === 'unified' ? hlLines(unifiedRows.map(row => row.text || ''), lang) : null),
         [mode, unifiedRows, lang],
@@ -7474,10 +7946,13 @@ window.__ModuleLoader__.load({
               h('span', { className: 'cc-uni-sign' }, row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : row.kind === 'skip' ? '⋯' : ' '),
               h('span', { className: 'cc-uni-text' }, renderCode(row.text || ' ', uniTokens ? uniTokens[index] : null, needle, {
                 current: index === hitRow ? highlights.active - highlights.bases[index] : -1,
+                emphasis: uniEmphasis?.[index]?.ranges,
+                emphasisClass: uniEmphasis?.[index]?.className,
               })))))
             : h(SbsBody, {
               rows,
               lang,
+              emphasis: rowEmphasis,
               leftLabel: leftLabel || (file?.oldPath ? shortPath(file.oldPath) : '（新文件）'),
               rightLabel: rightLabel || (file?.newPath ? shortPath(file.newPath) : '（已删除）'),
               maxHeight: compact ? 330 : Math.round((window.innerHeight || 900) * 0.52),
@@ -7715,6 +8190,45 @@ window.__ModuleLoader__.load({
           h('div', { className: 'cc-confirm-actions' },
             h(Button, { onClick: onClose }, '取消'),
             h(Button, { tone: 'primary', onClick: state.onConfirm }, state.confirmLabel || '确认'))))
+    }
+
+    function PrecheckOverlay({ state, onClose, onContinue, onExclude }) {
+      const findings = state.findings || []
+      const flagged = new Set(findings.map(item => item.path))
+      const hasRemaining = state.batch
+        ? state.batch.some(job => job.paths.some(path => !flagged.has(path)))
+        : (state.paths || []).some(path => !flagged.has(path))
+      const danger = findings.some(item => item.severity === 'danger')
+      const shown = findings.slice(0, 60)
+      return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '提交前检查' },
+        h('div', { className: 'cc-overlay-card cc-precheck-card' },
+          h('div', { className: 'cc-overlay-head' },
+            h('div', null,
+              h('strong', null, '提交前检查：这些文件要确认一下'),
+              h('p', null, `${findings.length} 条提醒${danger ? '，其中有疑似明文密码/密钥' : ''}；只是提醒，可以排除它们或仍然提交。`)),
+            h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '取消' },
+              h(Icon, { name: 'close', size: 16 }))),
+          h('div', { className: 'cc-precheck-list' },
+            shown.map((item, index) => h('div', {
+              key: `${item.repoName || ''}:${item.path}:${item.code}:${index}`,
+              className: 'cc-precheck-row',
+              'data-severity': item.severity || 'warn',
+            },
+            h('div', { className: 'cc-precheck-path' },
+              item.repoName ? h('span', { className: 'cc-muted' }, `${item.repoName} · `) : null,
+              h('span', { className: 'cc-precheck-file' }, shortPath(item.path)),
+              h('span', { className: 'cc-precheck-title' }, item.title || item.code)),
+            h('div', { className: 'cc-precheck-detail' }, item.detail || ''))),
+            findings.length > shown.length
+              ? h('div', { className: 'cc-fd-note' }, `还有 ${findings.length - shown.length} 条提醒没有列出。`) : null),
+          h('div', { className: 'cc-confirm-actions' },
+            h(Button, { onClick: onClose }, '取消'),
+            h(Button, {
+              disabled: !hasRemaining,
+              title: hasRemaining ? '取消勾选这些问题文件，只提交其余的' : '没有剩下可以提交的文件',
+              onClick: onExclude,
+            }, '排除这些问题文件后提交'),
+            h(Button, { tone: 'primary', onClick: onContinue }, '仍然全部提交'))))
     }
 
     const css = `
@@ -8205,6 +8719,32 @@ window.__ModuleLoader__.load({
       .cc-compare-commit { display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px; border-top: 1px solid var(--cc-line); cursor: pointer; }
       .cc-compare-commit.is-selected { background: color-mix(in srgb, var(--cc-accent) 5%, transparent); }
       .cc-compare-commit.is-picked { opacity: .5; }
+      .cc-history-filter { padding: 0 11px 7px; }
+      .cc-history-branch { width: 100%; max-width: none; }
+      .cc-history-branch .cc-select-trigger { width: 100%; height: 28px; font-size: 11px; }
+      .cc-history-more { display: block; width: calc(100% - 16px); margin: 6px 8px 8px; padding: 6px 8px; border: 1px dashed var(--cc-line-strong); border-radius: 7px; background: transparent; color: var(--cc-muted); font-size: 11px; cursor: pointer; }
+      .cc-history-more:hover:not(:disabled) { color: var(--cc-ink); border-color: var(--cc-accent); background: var(--cc-accent-soft); }
+      .cc-history-more:disabled { opacity: .6; cursor: default; }
+      .cc-word-del { background: color-mix(in srgb, var(--cc-danger) 32%, transparent); border-radius: 2px; }
+      .cc-word-add { background: color-mix(in srgb, var(--cc-ok) 34%, transparent); border-radius: 2px; }
+      .cc-commit-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      .cc-commit-tools { display: inline-flex; align-items: center; gap: 10px; }
+      .cc-link-btn { border: 0; background: transparent; padding: 0; color: var(--cc-muted); font: inherit; font-size: 11px; cursor: pointer; text-decoration: underline dotted transparent; text-underline-offset: 2px; }
+      .cc-link-btn:hover:not(:disabled) { color: var(--cc-accent); text-decoration-color: currentColor; }
+      .cc-link-btn.is-active { color: var(--cc-accent); font-weight: 600; }
+      .cc-link-btn:disabled { opacity: .45; cursor: default; }
+      .cc-amend-banner { display: flex; align-items: flex-start; gap: 7px; margin-bottom: 8px; padding: 7px 9px; border: 1px solid color-mix(in srgb, var(--cc-warn) 40%, var(--cc-line)); border-radius: 8px; background: var(--cc-warn-soft); color: var(--cc-ink); font-size: 11px; line-height: 1.45; }
+      .cc-amend-banner > span { flex: 1; min-width: 0; }
+      .cc-amend-banner .cc-link-btn { flex: none; }
+      .cc-precheck-card { width: min(680px, 94vw); max-height: 86vh; }
+      .cc-precheck-list { display: flex; flex-direction: column; gap: 6px; padding: 4px 0 2px; overflow-y: auto; }
+      .cc-precheck-row { padding: 7px 9px; border: 1px solid var(--cc-line); border-left: 3px solid var(--cc-warn); border-radius: 7px; background: var(--cc-surface); }
+      .cc-precheck-row[data-severity="danger"] { border-left-color: var(--cc-danger); background: color-mix(in srgb, var(--cc-danger) 4%, var(--cc-surface)); }
+      .cc-precheck-path { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 12px; color: var(--cc-ink); }
+      .cc-precheck-file { font-family: "Cascadia Code", Consolas, monospace; font-size: 11.5px; overflow-wrap: anywhere; }
+      .cc-precheck-title { padding: 1px 6px; border-radius: 5px; background: var(--cc-warn-soft); color: var(--cc-warn); font-size: 10.5px; font-weight: 600; }
+      .cc-precheck-row[data-severity="danger"] .cc-precheck-title { background: var(--cc-danger-soft); color: var(--cc-danger); }
+      .cc-precheck-detail { margin-top: 3px; color: var(--cc-faint); font-size: 11px; line-height: 1.45; }
       .cc-compare-commit.is-picked.is-selected { opacity: .78; }
       .cc-compare-commit.is-picked strong { color: var(--cc-muted); font-weight: 500; }
       .cc-picked-tag { margin-left: 6px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--cc-line); color: var(--cc-muted); font-style: normal; font-size: 9.5px; }

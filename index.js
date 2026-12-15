@@ -308,8 +308,19 @@ export function apply(ctx, config = {}) {
       paths: body.paths,
       message: body.message,
       push: body.push === true,
+      amend: body.amend === true,
       remote: body.remote,
     }))
+  })
+
+  route('/precheck', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.precheck({ repo: body.repo, paths: body.paths }))
+  })
+
+  route('/undo-commit', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.undoLastCommit({ repo: body.repo }))
   })
 
   route('/push', 'POST', async request => {
@@ -418,7 +429,13 @@ export function apply(ctx, config = {}) {
 
   route('/history', 'POST', async request => {
     const body = await readJson(request)
-    return json(await service.history({ repo: body.repo, limit: body.limit, branch: body.branch }))
+    return json(await service.history({
+      repo: body.repo,
+      limit: body.limit,
+      skip: body.skip,
+      branch: body.branch,
+      query: body.query,
+    }))
   })
 
   route('/commit-detail', 'POST', async request => {

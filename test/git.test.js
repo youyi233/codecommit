@@ -11,6 +11,7 @@ import {
   gitRestore,
   gitStage,
   gitStatus,
+  gitUndoLastCommit,
   gitUpdate,
 } from '../lib/git.js'
 
@@ -530,5 +531,90 @@ test('a hook rejection is not sold as "pull first"', async () => {
   } finally {
     await rm(root, { recursive: true, force: true })
     await rm(remote, { recursive: true, force: true })
+  }
+})
+
+test('amend rewrites only the selected files and leaves other staged work alone', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-amend-'))
+  try {
+    await makeRepo(root)
+    await writeFile(join(root, 'app.txt'), 'line one\nline two v2\n', 'utf8')
+    await gitCommit(root, ['app.txt'], 'second commit')
+
+    await writeFile(join(root, 'app.txt'), 'line one\nline two v3\n', 'utf8')
+    await writeFile(join(root, 'notes.txt'), 'staged but not selected\n', 'utf8')
+    git(root, 'add', '--', 'notes.txt')
+
+    const result = await gitCommit(root, ['app.txt'], 'second commit amended', { amend: true })
+    assert.equal(result.wholeIndex, false)
+    assert.equal(git(root, 'log', '-1', '--pretty=%s'), 'second commit amended')
+    assert.equal(git(root, 'rev-list', '--count', 'HEAD'), '2')
+    assert.match(git(root, 'show', 'HEAD:app.txt'), /v3/)
+    assert.equal(git(root, 'ls-tree', '--name-only', 'HEAD').includes('notes.txt'), false)
+    // The unselected staged file must still sit in the index, untouched.
+    assert.equal(git(root, 'diff', '--cached', '--name-only'), 'notes.txt')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('amend and undo refuse a HEAD a remote branch already contains', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-rewrite-'))
+  const remote = await mkdtemp(join(tmpdir(), 'dsh-codecommit-rewrite-remote-'))
+  try {
+    await makeRepo(root)
+    git(remote, 'init', '--bare')
+    git(root, 'remote', 'add', 'origin', remote)
+    git(root, 'push', '-u', 'origin', 'main')
+    git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+    // A second commit so HEAD has a parent: undo must fail because the branch
+    // is already on the remote, not because HEAD is the root commit.
+    await writeFile(join(root, 'app.txt'), 'line one\nline two v2\n', 'utf8')
+    await gitCommit(root, ['app.txt'], 'second pushed')
+    git(root, 'push', 'origin', 'main')
+
+    await writeFile(join(root, 'app.txt'), 'changed\n', 'utf8')
+    await assert.rejects(
+      () => gitCommit(root, ['app.txt'], 'nope', { amend: true }),
+      error => {
+        assert.equal(error.code, 'AMEND_PUSHED')
+        return true
+      },
+    )
+    await assert.rejects(
+      () => gitUndoLastCommit(root),
+      error => {
+        assert.equal(error.code, 'UNDO_PUSHED')
+        return true
+      },
+    )
+    assert.equal(git(root, 'rev-list', '--count', 'HEAD'), '2')
+    assert.match(git(root, 'status', '--porcelain'), /^M app\.txt$/m)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(remote, { recursive: true, force: true })
+  }
+})
+
+test('undo last commit keeps every file change in the working tree', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-undo-'))
+  try {
+    await makeRepo(root)
+    await assert.rejects(
+      () => gitUndoLastCommit(root),
+      error => {
+        assert.equal(error.code, 'UNDO_ROOT_COMMIT')
+        return true
+      },
+    )
+    await writeFile(join(root, 'app.txt'), 'line one\nline two\nline three\n', 'utf8')
+    await gitCommit(root, ['app.txt'], 'second')
+    const undone = await gitUndoLastCommit(root)
+    assert.equal(undone.undone.subject, 'second')
+    assert.equal(git(root, 'rev-list', '--count', 'HEAD'), '1')
+    assert.match(git(root, 'status', '--porcelain'), /^M app\.txt$/m)
+    assert.match(await readFile(join(root, 'app.txt'), 'utf8'), /line three/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })
