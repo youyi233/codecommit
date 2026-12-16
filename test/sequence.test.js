@@ -114,3 +114,38 @@ test('refuses to continue a merge, which has no continue step', async () => {
     await rm(work, { recursive: true, force: true })
   }
 })
+
+test('real unresolved conflict still reports SEQUENCE_UNRESOLVED', async () => {
+  const { work } = await makeConflict()
+  try {
+    await assert.rejects(
+      () => gitSequenceAction(work, 'continue'),
+      error => error.code === 'SEQUENCE_UNRESOLVED',
+    )
+  } finally {
+    await rm(work, { recursive: true, force: true })
+  }
+})
+
+test('resolving to the current side yields an empty cherry-pick, not a conflict', async () => {
+  const { work } = await makeConflict()
+  try {
+    // Taking main's version makes the cherry-pick empty (same tree as HEAD).
+    await writeFile(join(work, 'a.txt'), 'main\n', 'utf8')
+    git(work, 'add', '--', 'a.txt')
+    await assert.rejects(
+      () => gitSequenceAction(work, 'continue'),
+      error => {
+        assert.equal(error.code, 'SEQUENCE_EMPTY')
+        assert.doesNotMatch(error.message, /还有冲突没解决/)
+        return true
+      },
+    )
+    const skipped = await gitSequenceAction(work, 'skip')
+    assert.equal(skipped.operation, 'cherry-pick')
+    assert.equal(skipped.inProgress, null)
+    assert.equal(await gitSequence(work), null)
+  } finally {
+    await rm(work, { recursive: true, force: true })
+  }
+})

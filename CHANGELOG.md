@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.52.3] - 2026-12-16
+
+### Fixed
+
+- **解决冲突后变成空提交被误报为「还有冲突没解决」**：`git cherry-pick --continue` 在改动已全部在当前分支时
+  输出 “previous cherry-pick is now empty, possibly due to conflict resolution”，旧逻辑用正则命中 `conflict`
+  就报 `SEQUENCE_UNRESOLVED`。现在先查 `git ls-files -u` 判断是否真有未合并文件，空提交单独归类为
+  `SEQUENCE_EMPTY`；前端点「继续优选并推送」时自动 `--skip` 该空提交并继续（必要时继续推送）。
+
 ## [1.52.2] - 2026-12-16
 
 ### Added

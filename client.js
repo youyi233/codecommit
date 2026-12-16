@@ -2057,10 +2057,27 @@ window.__ModuleLoader__.load({
         if (!repo) return
         setBusy(`rebase:${repo.path}`)
         try {
-          const result = await api('/sequence', { repo: repo.path, action })
+          let result
+          let autoSkipped = false
+          try {
+            result = await api('/sequence', { repo: repo.path, action })
+          } catch (error) {
+            // 解决冲突后选成了和当前分支一样的内容时，这次 cherry-pick 变成空提交，
+            // git 让用户 skip。不是还有冲突，直接跳过继续，避免误导。
+            if (error.code === 'SEQUENCE_EMPTY' && action === 'continue') {
+              autoSkipped = true
+              result = await api('/sequence', { repo: repo.path, action: 'skip' })
+            } else {
+              throw error
+            }
+          }
           const label = SEQUENCE_LABELS[result.operation] || '变基'
           if (action === 'abort') {
             showToast(`已中止${label}，分支回到开始前的状态。`, 'success')
+          } else if (autoSkipped) {
+            showToast(result.inProgress
+              ? `这个提交的改动已经在当前分支里，已跳过并继续${label}。`
+              : `这个提交的改动已经在当前分支里，已跳过，${label}完成。`, 'success')
           } else if (result.inProgress) {
             showToast(`还停在${label}中，继续解决剩下的冲突。`, 'info')
           } else if (action === 'skip') {
