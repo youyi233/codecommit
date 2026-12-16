@@ -5155,6 +5155,9 @@ window.__ModuleLoader__.load({
       const [running, setRunning] = useState(false)
       const [error, setError] = useState('')
       const [query, setQuery] = useState('')
+      const [timePreset, setTimePreset] = useState('all')
+      const [dateFrom, setDateFrom] = useState('')
+      const [dateTo, setDateTo] = useState('')
       const alive = useRef(true)
       const autoRead = useRef(false)
       useEffect(() => () => { alive.current = false }, [])
@@ -5322,21 +5325,61 @@ window.__ModuleLoader__.load({
         }))
       }
 
+      // Time presets mirror how people ask for "recent work": the list is
+      // scrolled by the shift that just landed, not by exact calendars.
+      const TIME_PRESETS = [
+        { value: 'all', label: '不限时间' },
+        { value: 'today', label: '今天' },
+        { value: '24h', label: '24 小时内', hours: 24 },
+        { value: '3d', label: '3 天内', hours: 72 },
+        { value: '7d', label: '7 天内', hours: 168 },
+        { value: '30d', label: '30 天内', hours: 720 },
+        { value: 'custom', label: '自定义日期…' },
+      ]
+      let timeMin = -Infinity
+      let timeMax = Infinity
+      if (timePreset === 'today') {
+        const start = new Date()
+        start.setHours(0, 0, 0, 0)
+        timeMin = start.getTime()
+      } else if (timePreset === 'custom') {
+        if (dateFrom) {
+          const from = new Date(`${dateFrom}T00:00:00`)
+          if (!Number.isNaN(from.getTime())) timeMin = from.getTime()
+        }
+        if (dateTo) {
+          const to = new Date(`${dateTo}T23:59:59.999`)
+          if (!Number.isNaN(to.getTime())) timeMax = to.getTime()
+        }
+      } else {
+        const preset = TIME_PRESETS.find(item => item.value === timePreset)
+        if (preset?.hours) timeMin = Date.now() - preset.hours * 60 * 60 * 1000
+      }
+      const timeActive = timePreset !== 'all'
+        && !(timePreset === 'custom' && !dateFrom && !dateTo)
+      const timeMatches = commit => {
+        if (!timeActive) return true
+        const at = Date.parse(commit.date || '')
+        return !Number.isNaN(at) && at >= timeMin && at <= timeMax
+      }
       // Filter matches repo name too, so typing `ztb` narrows to that module.
       const queryText = query.trim().toLowerCase()
+      const repoQueryHit = row => Boolean(queryText)
+        && String(row.name || '').toLowerCase().includes(queryText)
       const commitMatches = (row, commit) => {
-        if (!queryText) return true
-        if (String(row.name || '').toLowerCase().includes(queryText)) return true
-        return [commit.subject, commit.shortHash, commit.hash, commit.author]
-          .some(value => String(value || '').toLowerCase().includes(queryText))
+        const textOk = !queryText || repoQueryHit(row)
+          || [commit.subject, commit.shortHash, commit.hash, commit.author]
+            .some(value => String(value || '').toLowerCase().includes(queryText))
+        return textOk && timeMatches(commit)
       }
+      const filtered = Boolean(queryText) || timeActive
       const groups = rows.map(row => {
         const all = row.commits || []
         return { row, all, shown: all.filter(commit => commitMatches(row, commit)) }
       }).filter(group => {
-        if (!queryText) return true
+        if (!filtered) return true
         if (group.all.length > 0) return group.shown.length > 0
-        return String(group.row.name || '').toLowerCase().includes(queryText)
+        return repoQueryHit(group.row)
       })
       const selectedHashesByRow = new Map(rows.map(row => [row.path, new Set(row.selected || [])]))
       const visiblePairs = groups.flatMap(group => group.shown
@@ -5503,23 +5546,50 @@ window.__ModuleLoader__.load({
             progressDetail ? h('small', { className: 'cc-batch-progress-note' }, progressDetail) : null) : null,
           rows.length > 0 && !loading
             ? h('div', { className: 'cc-batch-toolbar cc-pick-toolbar' },
-              h('div', { className: 'cc-pick-search' },
-                h(Icon, { name: 'search', size: 13 }),
-                h('input', {
-                  type: 'text',
-                  value: query,
-                  placeholder: '筛选提交：标题 / 哈希 / 作者 / 仓库',
+              h('div', { className: 'cc-pick-filters' },
+                h('div', { className: 'cc-pick-search' },
+                  h(Icon, { name: 'search', size: 13 }),
+                  h('input', {
+                    type: 'text',
+                    value: query,
+                    placeholder: '筛选提交：标题 / 哈希 / 作者 / 仓库',
+                    disabled: running,
+                    onChange: event => setQuery(event.target.value),
+                    'aria-label': '筛选提交',
+                  }),
+                  query ? h('button', {
+                    type: 'button',
+                    onClick: () => setQuery(''),
+                    'aria-label': '清除筛选',
+                  }, '×') : null),
+                h('select', {
+                  className: 'cc-pick-time',
+                  value: timePreset,
                   disabled: running,
-                  onChange: event => setQuery(event.target.value),
-                  'aria-label': '筛选提交',
-                }),
-                query ? h('button', {
-                  type: 'button',
-                  onClick: () => setQuery(''),
-                  'aria-label': '清除筛选',
-                }, '×') : null),
-              h('span', { className: 'cc-muted' },
-                `已勾选 ${selectedCount} 个提交 · ${selectedRepoCount} 个仓库${queryText ? ` · 筛选出 ${visibleTotal}/${totalSelectable}` : ''}`),
+                  onChange: event => setTimePreset(event.target.value),
+                  'aria-label': '按提交时间筛选',
+                  title: '按提交时间筛选',
+                }, TIME_PRESETS.map(preset => h('option', { key: preset.value, value: preset.value }, preset.label))),
+                timePreset === 'custom' ? h('div', { className: 'cc-pick-dates' },
+                  h('input', {
+                    type: 'date',
+                    value: dateFrom,
+                    max: dateTo || undefined,
+                    disabled: running,
+                    onChange: event => setDateFrom(event.target.value),
+                    'aria-label': '提交起始日期',
+                  }),
+                  h('span', { className: 'cc-muted' }, '至'),
+                  h('input', {
+                    type: 'date',
+                    value: dateTo,
+                    min: dateFrom || undefined,
+                    disabled: running,
+                    onChange: event => setDateTo(event.target.value),
+                    'aria-label': '提交结束日期',
+                  })) : null),
+              h('span', { className: 'cc-muted cc-pick-count' },
+                `已勾选 ${selectedCount} 个提交 · ${selectedRepoCount} 个仓库${filtered ? ` · 筛选出 ${visibleTotal}/${totalSelectable}` : ''}`),
               h('button', {
                 type: 'button',
                 className: 'cc-link-button',
@@ -5527,7 +5597,7 @@ window.__ModuleLoader__.load({
                 onClick: toggleVisibleSelection,
               }, everyVisibleSelected
                 ? '清除全选'
-                : queryText
+                : filtered
                   ? `全选筛选结果（${visibleTotal}）`
                   : `全选全部未优选（${totalSelectable}）`))
             : null,
@@ -5580,7 +5650,7 @@ window.__ModuleLoader__.load({
                         type: 'button',
                         className: 'cc-link-button cc-pick-toggle',
                         disabled: checkboxDisabled,
-                        title: queryText ? '只切换当前筛选出来的提交' : '切换该仓库全部待优选提交',
+                        title: filtered ? '只切换当前筛选出来的提交' : '切换该仓库全部待优选提交',
                         onClick: () => toggleHashes(row.path, shown.map(commit => commit.hash)),
                       }, everyShown ? '取消全选' : `全选 ${shown.length}`)
                       : null),
@@ -9568,7 +9638,16 @@ window.__ModuleLoader__.load({
       .cc-pick-commits-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; background: var(--cc-sunken); font-size: 11px; position: sticky; top: 0; z-index: 1; }
       .cc-pick-commits .cc-compare-commit { padding: 6px 9px; }
       .cc-pick-list.cc-batch-pick-list { max-height: none; flex: 1 1 auto; min-height: 0; }
-      .cc-pick-toolbar { flex-wrap: nowrap; }
+      .cc-pick-toolbar { flex-wrap: wrap; row-gap: 6px; }
+      .cc-pick-filters { display: flex; align-items: center; gap: 6px; flex: 1 1 360px; min-width: 0; flex-wrap: wrap; }
+      .cc-pick-filters .cc-pick-search { flex: 1 1 200px; }
+      .cc-pick-time { flex: none; height: 28px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); color: var(--cc-ink); font-size: 11.5px; padding: 0 6px; outline: none; }
+      .cc-pick-time:focus { border-color: var(--cc-accent); }
+      .cc-pick-dates { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+      .cc-pick-dates input { width: 122px; height: 28px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); color: var(--cc-ink); font-size: 11px; padding: 0 5px; outline: none; }
+      .cc-pick-dates input:focus { border-color: var(--cc-accent); }
+      .cc-pick-count { flex: 1 1 200px; min-width: 0; font-size: 11px; }
+      .cc-pick-toolbar > .cc-link-button { flex: none; }
       .cc-pick-search { display: flex; align-items: center; gap: 6px; flex: 1 1 240px; min-width: 0; height: 28px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); padding: 0 8px; color: var(--cc-muted); }
       .cc-pick-search:focus-within { border-color: var(--cc-accent); }
       .cc-pick-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--cc-ink); font-size: 11.5px; height: 26px; }

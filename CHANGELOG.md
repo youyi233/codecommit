@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.51.0] - 2026-12-16
+
+### Added
+
+- **批量优选按提交时间筛选**：工具栏新增时间下拉（不限时间 / 今天 / 24 小时内 / 3 天内 /
+  7 天内 / 30 天内 / 自定义起止日期），与文字筛选同时生效；筛选只影响显示和全选作用域，
+  已勾选提交保留，计数显示「筛选出 X/Y」。
+
 ## [1.50.0] - 2026-12-16
 
 ### Changed
