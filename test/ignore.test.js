@@ -111,3 +111,29 @@ test('ignores the directories of a loose multi-file selection', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('ignore presets append whole rule sets alongside a path rule', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-ignore-preset-'))
+  try {
+    await makeRepo(root)
+    await writeFile(join(root, 'junk.tmp'), 'x\n', 'utf8')
+    const result = await applyGitIgnore({ repo: root, paths: ['junk.tmp'], presets: ['maven', 'ide'] })
+    assert.ok(result.added.includes('/junk.tmp'))
+    assert.ok(result.added.includes('/target/'))
+    assert.ok(result.added.includes('*.class'))
+    assert.ok(result.added.includes('/.idea/'))
+    assert.ok(result.presetPatterns.includes('*.iml'))
+    const content = await readFile(join(root, '.gitignore'), 'utf8')
+    assert.match(content, /^\/target\/$/m)
+    const again = await applyGitIgnore({ repo: root, paths: ['junk.tmp'], presets: ['maven'] })
+    assert.deepEqual(again.added, [])
+    await assert.rejects(
+      () => applyGitIgnore({ repo: root, paths: ['junk.tmp'], presets: ['nope'] }),
+      error => error.code === 'UNKNOWN_IGNORE_PRESET',
+    )
+    const presetsOnly = await applyGitIgnore({ repo: root, presets: ['node'] })
+    assert.deepEqual(presetsOnly.added, ['/node_modules/', '/dist/'])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -5,6 +5,8 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
+  gitBlame,
+  gitCheckout,
   gitCommit,
   gitDiff,
   gitPush,
@@ -614,6 +616,69 @@ test('undo last commit keeps every file change in the working tree', async () =>
     assert.equal(git(root, 'rev-list', '--count', 'HEAD'), '1')
     assert.match(git(root, 'status', '--porcelain'), /^M app\.txt$/m)
     assert.match(await readFile(join(root, 'app.txt'), 'utf8'), /line three/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+
+test('blame reports per-line commit info and marks uncommitted lines', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-blame-'))
+  try {
+    await makeRepo(root)
+    await writeFile(join(root, 'app.txt'), 'line one\nline two v2\n', 'utf8')
+    git(root, 'commit', '-am', 'second')
+    await writeFile(join(root, 'app.txt'), 'line one\nline two v2\nline three local\n', 'utf8')
+    const result = await gitBlame(root, 'app.txt')
+    assert.equal(result.lines.length, 3)
+    assert.equal(result.lines[0].author, 'Code Commit Test')
+    assert.equal(result.lines[0].summary, 'initial')
+    assert.equal(result.lines[1].summary, 'second')
+    assert.match(result.lines[1].shortHash, /^[0-9a-f]{7}$/)
+    assert.equal(result.lines[0].hash.startsWith('0000000'), false)
+    assert.equal(result.lines[2].uncommitted, true)
+    assert.equal(result.lines[2].hash, '')
+    await writeFile(join(root, 'fresh.txt'), 'new\n', 'utf8')
+    await assert.rejects(() => gitBlame(root, 'fresh.txt'), error => error.code === 'BLAME_UNTRACKED')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('checkout with stash parks dirty edits, restores them and flags conflicts', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-stash-'))
+  try {
+    await makeRepo(root)
+    git(root, 'checkout', '-b', 'feature')
+    await writeFile(join(root, 'app.txt'), 'feature line\n', 'utf8')
+    git(root, 'commit', '-am', 'feature tweak')
+    git(root, 'checkout', 'main')
+
+    await writeFile(join(root, 'notes.txt'), 'untracked note\n', 'utf8')
+    const carried = await gitCheckout(root, 'feature', { stash: true })
+    assert.equal(carried.stashed, true)
+    assert.equal(carried.stashConflict, false)
+    assert.equal(git(root, 'rev-parse', '--abbrev-ref', 'HEAD'), 'feature')
+    assert.equal((await readFile(join(root, 'notes.txt'), 'utf8')).replace(/\r\n/g, '\n'), 'untracked note\n')
+    assert.equal(git(root, 'stash', 'list'), '')
+
+    await writeFile(join(root, 'app.txt'), 'dirty local\n', 'utf8')
+    await assert.rejects(
+      () => gitCheckout(root, 'main'),
+      error => {
+        assert.equal(error.code, 'CHECKOUT_DIRTY')
+        assert.match(error.message, /先暂存/)
+        return true
+      },
+    )
+    assert.equal(git(root, 'rev-parse', '--abbrev-ref', 'HEAD'), 'feature')
+
+    const conflicted = await gitCheckout(root, 'main', { stash: true })
+    assert.equal(conflicted.stashed, true)
+    assert.equal(conflicted.stashConflict, true)
+    assert.equal(git(root, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main')
+    assert.match(git(root, 'status', '--porcelain'), /^UU app\.txt$/m)
+    assert.match(git(root, 'stash', 'list'), /codecommit: 切换到 main 前暂存/)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

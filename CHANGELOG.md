@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.47.0] - 2026-12-16
+
+### Added
+
+- **行级标注（Git blame）**：文件查看器新增 **标注** 按钮，逐行显示作者、日期与短哈希，
+  悬停看提交说明，未提交的本地改动单独标出；SVN 工作副本明确提示不支持。
+- **AI 写提交说明 + 提交前风险审查**：提交框新增 **AI 写提交说明**，当前模型读取勾选
+  文件的差异、最近提交风格和未跟踪新文件预览，回填一句中文提交说明并给出最多 4 条风险
+  提醒（只读，不自动提交）。
+- **忽略模板**：忽略弹窗可勾选 Java/Maven 构建产物、IDE 与系统杂项、前端依赖与产物三套
+  常用规则，与本次规则一起写入 `.gitignore`。
+- **切换分支前暂存改动**：单仓库切换分支与多仓库批量分支都新增「先暂存未提交的改动」选项，
+  切换后自动恢复；恢复冲突时保留 stash 并逐仓库报告。
+
 ## [1.46.0] - 2026-12-15
 
 ### Added

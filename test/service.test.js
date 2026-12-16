@@ -1033,3 +1033,58 @@ test('service prechecks, amends and undoes an unpushed commit', async () => {
     await rm(workspace, { recursive: true, force: true })
   }
 })
+
+
+test('service drafts a commit message from the selected diff and checks risks', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-service-ai-'))
+  try {
+    const repo = join(workspace, 'app')
+    await mkdir(repo, { recursive: true })
+    git(repo, 'init', '-b', 'main')
+    git(repo, 'config', 'user.name', 'Code Commit Test')
+    git(repo, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(repo, 'app.txt'), 'one\n', 'utf8')
+    git(repo, 'add', '--', 'app.txt')
+    git(repo, 'commit', '-m', 'initial')
+    await writeFile(join(repo, 'app.txt'), 'one\ntwo\n', 'utf8')
+    await writeFile(join(repo, 'fresh.txt'), 'hello new file\n', 'utf8')
+
+    let prompt = ''
+    const workspaceRegistry = { list: () => [{ id: 'workspace-1', title: 'Test workspace', path: workspace }] }
+    const ctx = {
+      workspaceRegistry,
+      get(key) {
+        if (key === 'workspaceRegistry') return workspaceRegistry
+        if (key === 'llm') {
+          return {
+            async *stream(options) {
+              prompt = options.messages[0].content[0].text
+              yield { type: 'text-delta', text: '<message>补充 app.txt 的修改并新增 fresh.txt</message>\n<risks>\n- fresh.txt 尚未被 Git 跟踪\n</risks>' }
+              yield { type: 'finish', reason: { kind: 'stop' } }
+            },
+          }
+        }
+        if (key === 'agentDefaultModel') {
+          return { currentSelection: () => ({ provider: 'fake', model: 'fake-model' }) }
+        }
+        return undefined
+      },
+    }
+    const service = createCodeCommitService({ ctx })
+    await service.scan({ workspace, refresh: true })
+    const result = await service.aiCommitMessage({ repo, paths: ['app.txt', 'fresh.txt'] })
+    assert.equal(result.message, '补充 app.txt 的修改并新增 fresh.txt')
+    assert.deepEqual(result.risks, ['fresh.txt 尚未被 Git 跟踪'])
+    assert.match(prompt, /\+two/)
+    assert.match(prompt, /未被 Git 跟踪的新文件/)
+    assert.match(prompt, /hello new file/)
+    assert.match(prompt, /- initial/)
+
+    const blame = await service.blame({ repo, path: 'app.txt' })
+    assert.equal(blame.lines.length, 2)
+    assert.equal(blame.lines[0].summary, 'initial')
+    assert.equal(blame.lines[1].uncommitted, true)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})

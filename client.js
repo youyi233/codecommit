@@ -2070,12 +2070,18 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function checkoutBranch(branch) {
+      async function checkoutBranch(branch, options = {}) {
         if (!branchState) return
         setBranchState(current => current ? { ...current, busy: branch } : null)
         try {
-          await api('/checkout', { repo: branchState.repo, branch })
-          showToast(`已切换到 ${branch}。`, 'success')
+          const result = await api('/checkout', { repo: branchState.repo, branch, stash: options.stash === true })
+          if (result.stashConflict) {
+            showToast(`已切换到 ${branch}，但恢复暂存的改动时发生冲突，请先解决冲突（改动仍保存在 stash）。`, 'error')
+          } else if (result.stashed) {
+            showToast(`已切换到 ${branch}，之前的改动已暂存并在切换后恢复。`, 'success')
+          } else {
+            showToast(`已切换到 ${branch}。`, 'success')
+          }
           setBranchState(null)
           await refreshAfterAction()
         } catch (error) {
@@ -2219,6 +2225,7 @@ window.__ModuleLoader__.load({
         if (list.length === 0) return
         setIgnoreState({
           repo: targetRepo.path,
+          kind: targetRepo.kind,
           files: list,
           pick: true,
           ...ignoreContext(list),
@@ -2238,6 +2245,7 @@ window.__ModuleLoader__.load({
         }
         setIgnoreState({
           repo: targetRepo.path,
+          kind: targetRepo.kind,
           files: [],
           pick: false,
           ...ignoreContext(list),
@@ -2246,7 +2254,7 @@ window.__ModuleLoader__.load({
         })
       }
 
-      async function doIgnore(scope, mode, extensions) {
+      async function doIgnore(scope, mode, extensions, presetIds = []) {
         if (!ignoreState) return
         setIgnoreState(current => current ? { ...current, busy: true } : null)
         const byExtension = scope === 'ext'
@@ -2275,12 +2283,13 @@ window.__ModuleLoader__.load({
           const rulePaths = byExtension
             ? []
             : (action === 'restore' ? ruleFiles.map(file => file.path) : files.map(file => file.path))
-          if (byExtension || rulePaths.length > 0) {
+          if (byExtension || rulePaths.length > 0 || presetIds.length > 0) {
             result = await api('/ignore', {
               repo: ignoreState.repo,
               paths: rulePaths,
               scope,
               extensions: byExtension ? extensions : [],
+              presets: presetIds,
               untrack: action === 'untrack',
             })
             parts.push(result.added?.length
@@ -3340,6 +3349,7 @@ window.__ModuleLoader__.load({
 
     function BranchDialog({ state, onClose, onCheckout, onUpdate, onCreate }) {
       const [query, setQuery] = useState('')
+      const [stash, setStash] = useState(false)
       const [menu, setMenu] = useState(null)
       // { from, name, checkout, busy, error } — kept next to the dialog instead
       // of a `prompt()` so a rejected name does not throw the form away.
@@ -3433,6 +3443,9 @@ window.__ModuleLoader__.load({
               'aria-label': '搜索分支',
               autoFocus: true,
             })),
+          h('label', { className: 'cc-branch-stash' },
+            h('input', { type: 'checkbox', checked: stash, onChange: event => setStash(event.target.checked) }),
+            h('span', null, '切换前先暂存未提交的改动（含未跟踪文件），切换后自动恢复')),
           h('div', { className: 'cc-branch-list' },
             local.map(branch => h('button', {
               type: 'button',
@@ -3442,7 +3455,7 @@ window.__ModuleLoader__.load({
               // A disabled button swallows right-click, and the current branch
               // is exactly the one you most often want to update.
               onClick: () => {
-                if (!state.busy && branch !== current) onCheckout(branch)
+                if (!state.busy && branch !== current) onCheckout(branch, { stash })
               },
               onContextMenu: event => {
                 event.preventDefault()
@@ -3464,7 +3477,7 @@ window.__ModuleLoader__.load({
               key: `remote-${branch}`,
               className: 'cc-branch-row is-remote',
               title: '右键可以基于这个远程分支新建本地分支',
-              onClick: () => onCheckout(branch),
+              onClick: () => onCheckout(branch, { stash }),
               onContextMenu: event => {
                 event.preventDefault()
                 event.stopPropagation()
@@ -3612,6 +3625,7 @@ window.__ModuleLoader__.load({
       const [running, setRunning] = useState('')
       const [result, setResult] = useState(null)
       const [error, setError] = useState('')
+      const [stash, setStash] = useState(false)
 
       const gitRepos = repos.filter(repo => repo.kind === 'git')
       const svnRepos = repos.filter(repo => repo.kind !== 'git')
@@ -3643,6 +3657,7 @@ window.__ModuleLoader__.load({
             repos: gitRepos.map(repo => repo.path),
             branch: name,
             mode,
+            stash,
           })
           setResult(data)
         } catch (batchError) {
@@ -3683,6 +3698,9 @@ window.__ModuleLoader__.load({
             svnRepos.length > 0
               ? h('p', { className: 'cc-muted' }, `其中 ${svnRepos.length} 个是 SVN 工作副本，会直接跳过。`)
               : null,
+            h('label', { className: 'cc-branch-stash' },
+              h('input', { type: 'checkbox', checked: stash, onChange: event => setStash(event.target.checked) }),
+              h('span', null, '切换前自动暂存未提交的改动（含未跟踪文件），切换后恢复；恢复冲突时留在 stash，需手动处理')),
             error ? h('div', { className: 'cc-banner cc-banner-error', role: 'alert' },
               h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
             result ? h(React.Fragment, null,
@@ -3692,7 +3710,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'cc-batch-branch-list' },
                 result.results.map(entry => h('div', {
                   key: entry.repo,
-                  className: 'cc-batch-branch-row is-' + (entry.action === 'failed' ? 'failed'
+                  className: 'cc-batch-branch-row is-' + (entry.action === 'failed' || entry.stashConflict ? 'failed'
                     : entry.action === 'switched' || entry.action === 'created' ? 'ok' : 'skip'),
                 },
                 h('strong', { title: entry.repo }, entry.name),
@@ -6363,6 +6381,8 @@ window.__ModuleLoader__.load({
       const [saving, setSaving] = useState(false)
       const [saveError, setSaveError] = useState('')
       const [saved, setSaved] = useState(false)
+      // null = off, otherwise { loading, error, lines }
+      const [blame, setBlame] = useState(null)
       const highlightRef = useRef(null)
       const bodyRef = useRef(null)
       const editorRef = useRef(null)
@@ -6520,6 +6540,7 @@ window.__ModuleLoader__.load({
         setEditing(false)
         setDraft('')
         setSaveError('')
+        setBlame(null)
         api('/file', { repo: state.repo, path: state.path })
           .then(result => {
             if (!active) return
@@ -6623,6 +6644,21 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function toggleBlame() {
+        if (blame?.loading) return
+        if (blame?.lines || blame?.error) {
+          setBlame(null)
+          return
+        }
+        setBlame({ loading: true, error: '', lines: [] })
+        try {
+          const result = await api('/blame', { repo: state.repo, path: state.path })
+          setBlame({ loading: false, error: '', lines: result.lines || [] })
+        } catch (blameError) {
+          setBlame({ loading: false, error: blameError.message, lines: [] })
+        }
+      }
+
       function startEdit() {
         setDraft(original)
         setSaveError('')
@@ -6656,6 +6692,7 @@ window.__ModuleLoader__.load({
           const fresh = await api('/file', { repo: state.repo, path: state.path })
           setData(fresh)
           setDraft((fresh.lines || []).join('\n'))
+          setBlame(null)
           setEditing(false)
           setSaved(true)
           setTimeout(() => setSaved(false), 1800)
@@ -6698,6 +6735,15 @@ window.__ModuleLoader__.load({
                     disabled: saving || !dirty,
                   }, saving ? '保存中…' : '保存'))
                 : h(React.Fragment, null,
+                  data && !data.binary && !data.tooLarge
+                    ? h(Button, {
+                      size: 'sm',
+                      icon: 'history',
+                      onClick: () => void toggleBlame(),
+                      disabled: blame?.loading,
+                      title: '显示每一行最后一次是谁、哪个提交改的（Git blame）',
+                    }, blame?.loading ? '读取标注…' : blame?.lines ? '隐藏标注' : '标注')
+                    : null,
                   h(Button, {
                     size: 'sm',
                     onClick: startEdit,
@@ -6708,6 +6754,8 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭文件预览' },
                 h(Icon, { name: 'close', size: 17 })))),
           find.open && !editing ? h(FindBar, { find, total: hits.total, label: '在这个文件里查找（Ctrl+F）' }) : null,
+          blame?.error && !editing ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: '0 14px 8px' } },
+            h(Icon, { name: 'alert', size: 15 }), h('span', null, blame.error)) : null,
           lookup && !editing ? h('div', { className: 'cc-definition-panel' },
             h('div', { className: 'cc-definition-head' },
               h('span', null, lookup.loading ? `正在查找 ${lookup.word} 的定义…` : `${lookup.word} 的定义`),
@@ -6825,6 +6873,22 @@ window.__ModuleLoader__.load({
                         className: 'cc-viewer-line' + (target ? ' is-target' : ''),
                       },
                       h('span', { className: 'cc-viewer-no' }, number),
+                      blame?.lines ? (() => {
+                        const info = blame.lines[index]
+                        const label = !info
+                          ? ''
+                          : info.uncommitted
+                            ? '未提交'
+                            : `${info.author || '未知作者'} · ${String(info.date || '').slice(0, 10)} · ${info.shortHash}`
+                        return h('span', {
+                          className: 'cc-viewer-blame' + (info?.uncommitted ? ' is-dirty' : ''),
+                          title: info
+                            ? (info.uncommitted
+                              ? '这行有尚未提交的本地修改'
+                              : `${info.shortHash} ${info.author} ${String(info.date || '').slice(0, 10)}\n${info.summary || ''}`)
+                            : '',
+                        }, label)
+                      })() : null,
                       h('span', {
                         className: 'cc-viewer-text',
                         title: 'Ctrl+点击标识符跳转定义',
@@ -6849,8 +6913,22 @@ window.__ModuleLoader__.load({
             : null))
     }
 
+    const IGNORE_PRESET_OPTIONS = [
+      { id: 'maven', label: 'Java / Maven 构建产物', hint: '/target/、*.class、*.jar、*.war、*.log、/logs/' },
+      { id: 'ide', label: 'IDE 与系统杂项', hint: '/.idea/、*.iml、/.settings/、.DS_Store、Thumbs.db' },
+      { id: 'node', label: '前端依赖与产物', hint: '/node_modules/、/dist/' },
+    ]
+
     function IgnoreDialog({ state, onClose, onConfirm }) {
       const paths = state.files.map(file => file.path)
+      const isGit = state.kind === 'git'
+      const [presetChosen, setPresetChosen] = useState(() => new Set())
+      const togglePreset = id => setPresetChosen(current => {
+        const next = new Set(current)
+        if (next.has(id)) next.delete(id)
+        else next.add(id)
+        return next
+      })
       const dirs = state.dirs || []
       const extensions = state.extensions || []
       const [scope, setScope] = useState(state.defaultScope || 'file')
@@ -6881,7 +6959,7 @@ window.__ModuleLoader__.load({
         ? '按后缀忽略文件'
         : (paths.length === 1 ? '忽略这个文件？' : `忽略选中的 ${paths.length} 个文件？`)
       const reverting = mode === 'restore' && !byExtension
-      const writingRules = byExtension || (reverting ? ruleFiles.length > 0 : rules.length > 0)
+      const writingRules = byExtension || presetChosen.size > 0 || (reverting ? ruleFiles.length > 0 : rules.length > 0)
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '忽略文件' },
         h('div', { className: 'cc-overlay-card cc-ignore-card' },
           h('div', { className: 'cc-overlay-head' },
@@ -6921,6 +6999,21 @@ window.__ModuleLoader__.load({
                 h('code', null, `*.${item.ext}`),
                 h('span', { className: 'cc-ext-count' }, `${item.count} 个`))))
               : h('div', { className: 'cc-muted' }, '这些文件都没有后缀，无法按后缀忽略。')) : null,
+            isGit ? h('div', { className: 'cc-ignore-presets' },
+              h('span', { className: 'cc-ignore-label' }, '同时追加常用忽略模板（一起写入 .gitignore）'),
+              h('div', { className: 'cc-preset-list' },
+                IGNORE_PRESET_OPTIONS.map(preset => h('label', {
+                  key: preset.id,
+                  className: 'cc-ext-option' + (presetChosen.has(preset.id) ? ' is-checked' : ''),
+                },
+                h('input', {
+                  type: 'checkbox',
+                  checked: presetChosen.has(preset.id),
+                  onChange: () => togglePreset(preset.id),
+                }),
+                h('span', null,
+                  h('strong', null, preset.label),
+                  h('small', null, preset.hint)))))) : null,
             h('div', { className: 'cc-ignore-preview' },
               h('span', { className: 'cc-ignore-label' },
                 rules.length === 0 ? '还没有可写入的规则' : `将写入 ${rules.length} 条规则`),
@@ -6965,7 +7058,7 @@ window.__ModuleLoader__.load({
                 tone: 'primary',
                 icon: reverting ? 'refresh' : 'eyeOff',
                 disabled: state.busy || (!reverting && !writingRules),
-                onClick: () => onConfirm(scope, mode, [...chosen]),
+                onClick: () => onConfirm(scope, mode, [...chosen], [...presetChosen]),
               }, state.busy ? '处理中…' : (reverting
                 ? (writingRules ? '撤销改动并忽略' : '撤销改动')
                 : '写入忽略规则'))))))
@@ -6985,7 +7078,22 @@ window.__ModuleLoader__.load({
       // tree by default; flat stays one click away for a quick scan.
       const [tree, setTree] = useState(true)
       const [collapsed, setCollapsed] = useState(() => new Set())
+      const [aiSuggest, setAiSuggest] = useState({ busy: false, risks: [], error: '', model: '' })
       useEffect(() => setVisible(240), [filter, query])
+      useEffect(() => {
+        setAiSuggest({ busy: false, risks: [], error: '', model: '' })
+      }, [repo.path])
+      async function suggestMessage() {
+        if (aiSuggest.busy || !repo || selectedPaths.size === 0) return
+        setAiSuggest({ busy: true, risks: [], error: '', model: '' })
+        try {
+          const result = await api('/ai/commit-message', { repo: repo.path, paths: [...selectedPaths] })
+          if (result.message) setMessage(result.message)
+          setAiSuggest({ busy: false, risks: result.risks || [], error: '', model: result.model || '' })
+        } catch (suggestError) {
+          setAiSuggest({ busy: false, risks: [], error: suggestError.message, model: '' })
+        }
+      }
       useEffect(() => {
         if (!fileMenu) return undefined
         const close = () => setFileMenu(null)
@@ -7377,6 +7485,25 @@ window.__ModuleLoader__.load({
             rows: 3,
             'aria-label': '提交说明',
           }),
+          h('div', { className: 'cc-commit-assist' },
+            h(Button, {
+              size: 'sm',
+              icon: 'sparkle',
+              onClick: () => void suggestMessage(),
+              disabled: aiSuggest.busy || selectedCount === 0 || Boolean(busy),
+              title: '让当前 DSH 模型读取勾选文件的改动，写一句提交说明并检查风险（手动触发，不会自动提交）',
+            }, aiSuggest.busy ? 'AI 正在读改动…' : 'AI 写提交说明'),
+            aiSuggest.error ? h('span', { className: 'cc-commit-assist-error' }, aiSuggest.error) : null),
+          aiSuggest.risks.length > 0 ? h('div', { className: 'cc-ai-risks' },
+            h('div', { className: 'cc-ai-risks-head' },
+              h(Icon, { name: 'alert', size: 13 }),
+              h('strong', null, '提交前留意'),
+              h('button', {
+                type: 'button',
+                className: 'cc-link-btn',
+                onClick: () => setAiSuggest(current => ({ ...current, risks: [] })),
+              }, '知道了')),
+            h('ul', null, aiSuggest.risks.map((risk, index) => h('li', { key: index }, risk)))) : null,
           h('div', { className: 'cc-commit-actions' },
             h('div', { className: 'cc-commit-meta' },
               h('span', { className: 'cc-muted' }, selectedCount > 0 ? `已选择 ${selectedCount} 个文件` : '还没有选择文件'),
@@ -8526,6 +8653,13 @@ window.__ModuleLoader__.load({
       .cc-pending-error { color: var(--cc-danger); }
       .cc-message { width: 100%; resize: vertical; min-height: 62px; max-height: 180px; border: 1px solid var(--cc-line); border-radius: 8px; padding: 8px 9px; outline: none; background: var(--cc-surface); color: var(--cc-ink); font-size: 12.5px; line-height: 1.5; }
       .cc-message:focus { border-color: var(--cc-accent); box-shadow: 0 0 0 2px var(--cc-accent-soft); }
+      .cc-commit-assist { display: flex; align-items: center; gap: 8px; margin-top: 7px; flex-wrap: wrap; }
+      .cc-commit-assist-error { color: var(--cc-danger); font-size: 11px; }
+      .cc-ai-risks { margin-top: 7px; padding: 7px 10px; border: 1px solid color-mix(in srgb, var(--cc-warn) 35%, var(--cc-line)); border-radius: 8px; background: color-mix(in srgb, var(--cc-warn) 8%, var(--cc-raised)); font-size: 11.5px; line-height: 1.55; }
+      .cc-ai-risks-head { display: flex; align-items: center; gap: 5px; color: var(--cc-warn); }
+      .cc-ai-risks-head .cc-link-btn { margin-left: auto; }
+      .cc-ai-risks ul { margin: 4px 0 0; padding-left: 18px; color: var(--cc-ink); }
+      .cc-ai-risks li + li { margin-top: 2px; }
       .cc-commit-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 9px; flex-wrap: wrap; }
       .cc-action-buttons { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
       .cc-btn { appearance: none; border: 1px solid var(--cc-line); background: var(--cc-surface); color: var(--cc-ink); border-radius: 7px; height: 30px; padding: 0 11px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer; font-size: 12px; font-weight: 550; white-space: nowrap; transition: background .12s ease, border-color .12s ease; }
@@ -8670,6 +8804,8 @@ window.__ModuleLoader__.load({
       .cc-batch-branch-row.is-skip .cc-batch-branch-state { color: var(--cc-faint); }
       .cc-batch-branch-row.is-failed .cc-batch-branch-state, .cc-batch-branch-row.is-failed .cc-batch-branch-msg { color: var(--cc-danger); }
       .cc-branch-body { padding: 12px 14px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+      .cc-branch-stash { display: flex; align-items: flex-start; gap: 7px; font-size: 11.5px; color: var(--cc-muted); cursor: pointer; }
+      .cc-branch-stash input { margin-top: 2px; flex: none; }
       .cc-branch-search { width: 100%; }
       .cc-branch-list { display: flex; flex-direction: column; gap: 2px; max-height: 48vh; overflow: auto; }
       .cc-branch-row { width: 100%; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--cc-ink); display: flex; align-items: center; gap: 8px; padding: 8px 9px; cursor: pointer; text-align: left; font-size: 12px; }
@@ -9047,6 +9183,8 @@ window.__ModuleLoader__.load({
       .cc-viewer-line { display: flex; min-width: max-content; padding-right: 16px; }
       .cc-viewer-line.is-target { background: var(--cc-accent-soft); }
       .cc-viewer-no { width: 50px; flex: none; text-align: right; padding-right: 12px; color: var(--cc-muted); opacity: .65; user-select: none; font-size: 10px; }
+      .cc-viewer-blame { flex: none; align-self: center; width: 200px; margin-right: 10px; padding: 0 10px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--cc-muted); opacity: .8; font-size: 10px; border-right: 1px solid var(--cc-line); user-select: none; }
+      .cc-viewer-blame.is-dirty { color: var(--cc-warn); opacity: 1; }
       .cc-viewer-text { white-space: pre; cursor: text; }
       .cc-definition-panel { flex: none; max-height: 230px; overflow: auto; border-bottom: 1px solid var(--cc-line); background: var(--cc-sunken); }
       .cc-definition-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 11.5px; color: var(--cc-faint); position: sticky; top: 0; background: var(--cc-sunken); z-index: 1; }
@@ -9111,6 +9249,11 @@ window.__ModuleLoader__.load({
       .cc-ext-option code { font: 11px/1 Consolas, monospace; }
       .cc-ext-count { color: var(--cc-muted); font-size: 10.5px; }
       .cc-ignore-preview { display: flex; flex-direction: column; gap: 5px; }
+      .cc-ignore-presets { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px dashed var(--cc-line); }
+      .cc-preset-list { display: flex; flex-direction: column; gap: 5px; }
+      .cc-preset-list .cc-ext-option { align-items: flex-start; }
+      .cc-preset-list .cc-ext-option span { display: flex; flex-direction: column; gap: 1px; text-align: left; }
+      .cc-preset-list .cc-ext-option small { color: var(--cc-muted); font-size: 10px; font-weight: 400; }
       .cc-ignore-label { color: var(--cc-muted); font-size: 11px; }
       .cc-path-toggle { border: 1px solid var(--cc-line); background: var(--cc-raised); color: var(--cc-muted); border-radius: 6px; padding: 3px 7px; font-size: 11px; cursor: pointer; flex: none; }
       .cc-path-toggle:hover { color: var(--cc-ink); }

@@ -369,6 +369,11 @@ export function apply(ctx, config = {}) {
     return json(await service.aiResolve({ repo: body.repo, path: body.path }, request.signal))
   })
 
+  route('/ai/commit-message', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.aiCommitMessage({ repo: body.repo, paths: body.paths }, request.signal))
+  })
+
   route('/config', ['GET', 'POST'], async request => {
     if (request.method === 'GET') {
       const workspace = new URL(request.url, 'http://localhost').searchParams.get('workspace') || ''
@@ -400,7 +405,7 @@ export function apply(ctx, config = {}) {
 
   route('/checkout', 'POST', async request => {
     const body = await readJson(request)
-    return json(await service.checkout({ repo: body.repo, branch: body.branch }))
+    return json(await service.checkout({ repo: body.repo, branch: body.branch, stash: body.stash === true }))
   })
 
   route('/branch/create', 'POST', async request => {
@@ -419,6 +424,7 @@ export function apply(ctx, config = {}) {
       repos: body.repos,
       branch: body.branch,
       mode: body.mode,
+      stash: body.stash === true,
     }))
   })
 
@@ -591,6 +597,11 @@ export function apply(ctx, config = {}) {
     }))
   })
 
+  route('/blame', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.blame({ repo: body.repo, path: body.path }))
+  })
+
   route('/files', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.listFiles({ repo: body.repo }))
@@ -613,6 +624,7 @@ export function apply(ctx, config = {}) {
       paths: body.paths,
       scope: body.scope,
       extensions: body.extensions,
+      presets: body.presets,
       untrack: body.untrack === true,
     }))
   })
