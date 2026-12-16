@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.53.0] - 2026-12-16
+
+### Added
+
+- **IDEA 风格三栏冲突合并**：每段冲突改为 左=当前分支 / 中=合并结果（可直接编辑）/ 右=传入分支；
+  左右栏头各带「采用」按钮把整侧内容放进中间结果，中栏可随时手改、支持 Tab 缩进、「两侧都保留」。
+- **批量优选队列提示**：`gitStatus` 解析 `.git/sequencer/todo` 返回 `sequenceQueue`；
+  冲突页与主界面序列横幅显示队列剩余提交，说明为何同一文件会连续多次冲突。
+
+### Fixed
+
+- 排查并说明「同一冲突反复出现」：批量优选一次选多个提交时 Git 用 sequencer 队列逐个套用，
+  下一个提交也会改同一文件时必然再次冲突，并非解决未生效。
+
 ## [1.52.4] - 2026-12-16
 
 ### Fixed
