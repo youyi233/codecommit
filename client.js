@@ -8565,6 +8565,7 @@ window.__ModuleLoader__.load({
     // IDEA 风格三栏合并：左 = 当前分支，中 = 合并结果（可直接编辑），右 = 传入分支。
     // 点左右两侧的「采用」会把那一侧整块放进中间结果；直接在中间改则记为自定义。
     function ConflictBlock({ block, choice, onChoice, onCustom }) {
+      const [full, setFull] = useState(false)
       const selected = choice?.choice || ''
       const ours = block.ours || []
       const theirs = block.theirs || []
@@ -8584,7 +8585,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'cc-line-no' }, startLine + index),
           h('span', { className: 'cc-line-text' }, line || ' ')))
       return h('section', {
-        className: 'cc-block' + (selected ? ' is-chosen' : ''),
+        className: 'cc-block' + (selected ? ' is-chosen' : '') + (full ? ' cc-block-full' : ''),
         'aria-label': `第 ${block.index + 1} 处冲突`,
       },
       h('div', { className: 'cc-block-head' },
@@ -8592,7 +8593,13 @@ window.__ModuleLoader__.load({
         h('span', { className: 'cc-muted' }, `文件第 ${block.startLine}-${block.endLine} 行`),
         selected
           ? h('span', { className: 'cc-block-choice' }, choiceLabel)
-          : h('span', { className: 'cc-block-choice cc-block-choice-empty' }, '未选择，点左侧采用或直接编辑中间结果')),
+          : h('span', { className: 'cc-block-choice cc-block-choice-empty' }, '未选择，点左侧采用或直接编辑中间结果'),
+        h('button', {
+          type: 'button',
+          className: 'cc-block-full-toggle' + (full ? ' is-active' : ''),
+          onClick: () => setFull(v => !v),
+          title: full ? '恢复到固定高度' : '展开整块内容，显示全部行',
+        }, full ? '收起' : '看全文')),
       h('div', { className: 'cc-merge' },
         h('div', { className: 'cc-merge-pane', 'data-tone': 'ours' },
           h('div', { className: 'cc-merge-label' },
@@ -8618,7 +8625,7 @@ window.__ModuleLoader__.load({
           h('textarea', {
             className: 'cc-merge-editor',
             value: resultText,
-            rows: resultLines,
+            rows: full ? Math.max(resultLines, resultText.split('\n').length + 1) : resultLines,
             onChange: event => onCustom(event.target.value),
             onKeyDown: event => {
               if (event.key !== 'Tab') return
@@ -10104,13 +10111,13 @@ window.__ModuleLoader__.load({
       .cc-block-columns { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 1px; background: var(--cc-line); border-top: 1px solid var(--cc-line); }
       .cc-merge { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.1fr) minmax(0,1fr); gap: 1px; background: var(--cc-line); border-top: 1px solid var(--cc-line); }
       .cc-merge-pane { min-width: 0; display: flex; flex-direction: column; background: var(--cc-surface); }
-      .cc-merge-label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 5px 8px; min-height: 34px; font-size: 10.5px; font-weight: 650; line-height: 1.45; color: var(--cc-muted); border-bottom: 1px solid var(--cc-line); }
+      .cc-merge-label { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; padding: 5px 8px; min-height: 34px; font-size: 10.5px; font-weight: 650; line-height: 1.45; color: var(--cc-muted); border-bottom: 1px solid var(--cc-line); white-space: nowrap; overflow: hidden; }
       .cc-merge-pane[data-tone=ours] .cc-merge-label { color: var(--cc-ok); background: var(--cc-ok-soft); }
       .cc-merge-pane[data-tone=theirs] .cc-merge-label { color: var(--cc-accent); background: var(--cc-accent-soft); }
       .cc-merge-pane[data-tone=result] .cc-merge-label { color: var(--cc-ink); background: color-mix(in srgb, var(--cc-ink) 4%, var(--cc-raised)); }
-      .cc-merge-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
-      .cc-merge-tip { flex: none; font-weight: 500; color: var(--cc-muted); font-size: 10px; }
-      .cc-merge-apply { flex: none; border: 1px solid var(--cc-line); background: var(--cc-surface); color: var(--cc-faint); border-radius: 5px; height: 22px; padding: 0 6px; cursor: pointer; font-size: 10.5px; display: inline-flex; align-items: center; }
+      .cc-merge-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-merge-tip { flex: 0 1 auto; min-width: 0; font-weight: 500; color: var(--cc-muted); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .cc-merge-apply { flex: none; border: 1px solid var(--cc-line); background: var(--cc-surface); color: var(--cc-faint); border-radius: 5px; height: 22px; padding: 0 6px; cursor: pointer; font-size: 10.5px; display: inline-flex; align-items: center; white-space: nowrap; }
       .cc-merge-apply:hover { color: var(--cc-ink); background: color-mix(in srgb, var(--cc-ink) 5%, transparent); }
       .cc-merge-pane[data-tone=ours] .cc-merge-apply.is-active { color: var(--cc-ok); border-color: color-mix(in srgb, var(--cc-ok) 40%, transparent); background: var(--cc-ok-soft); font-weight: 650; }
       .cc-merge-pane[data-tone=theirs] .cc-merge-apply.is-active { color: var(--cc-accent); border-color: color-mix(in srgb, var(--cc-accent) 40%, transparent); background: var(--cc-accent-soft); font-weight: 650; }
@@ -10127,6 +10134,11 @@ window.__ModuleLoader__.load({
       .cc-code-line { display: flex; min-width: max-content; }
       .cc-line-no { width: 34px; flex: none; text-align: right; padding-right: 9px; color: var(--cc-muted); user-select: none; font-size: 10px; opacity: .8; }
       .cc-line-text { padding-right: 10px; white-space: pre; }
+      .cc-block-full-toggle { flex: none; border: 1px solid var(--cc-line); background: var(--cc-surface); color: var(--cc-muted); border-radius: 5px; height: 22px; padding: 0 7px; cursor: pointer; font-size: 10.5px; white-space: nowrap; }
+      .cc-block-full-toggle:hover { color: var(--cc-ink); background: color-mix(in srgb, var(--cc-ink) 5%, transparent); }
+      .cc-block-full-toggle.is-active { color: var(--cc-accent); border-color: color-mix(in srgb, var(--cc-accent) 40%, transparent); background: var(--cc-accent-soft); font-weight: 650; }
+      .cc-block-full .cc-merge-code, .cc-conflict-focus .cc-block-full .cc-merge-code { max-height: none; overflow-y: visible; }
+      .cc-block-full .cc-merge-editor, .cc-conflict-focus .cc-block-full .cc-merge-editor { max-height: none; }
       .cc-base { border-top: 1px solid var(--cc-line); }
       .cc-base summary { padding: 6px 10px; cursor: pointer; color: var(--cc-muted); font-size: 10.8px; }
       .cc-base .cc-side-label { display: none; }

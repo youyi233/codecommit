@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.53.1] - 2026-12-16
+
+### Fixed
+
+- **三栏合并编辑器中栏样式错乱**：栏头改为单行不换行（名称超长省略、两侧比例更合理），
+  合并结果编辑区与左右代码栏头对齐，不再因为“可直接编辑 / 两侧都保留”换行把中栏挤变形。
+
+### Added
+
+- **冲突块「看全文」**：冲突块头部新增「看全文 / 收起」开关，展开后左右代码与中间编辑区取消高度限制，
+  中间编辑区自动撑到全部行，整块内容可直接滚页面看完，不用拖内部滚动条。
+
 ## [1.53.0] - 2026-12-16
 
 ### Added
