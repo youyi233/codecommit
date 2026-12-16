@@ -4953,7 +4953,7 @@ window.__ModuleLoader__.load({
     // common branch names are picked up automatically so the usual "everyone
     // follows sh-main" case needs no setup.
     function BatchPickDialog({ repos, onClose, onDone }) {
-      const [rows, setRows] = useState(() => repos.map(repo => ({
+      const initialRow = repo => ({
         path: repo.path,
         name: repo.name,
         current: repo.branch || '',
@@ -4961,8 +4961,10 @@ window.__ModuleLoader__.load({
         source: '',
         error: '',
         status: 'idle',
-        note: '等待',
-      })))
+        note: '等待读取分支…',
+      })
+      const [rows, setRows] = useState(() => repos.map(initialRow))
+      const [loadedCount, setLoadedCount] = useState(0)
       const [loading, setLoading] = useState(true)
       const [running, setRunning] = useState(false)
       const [error, setError] = useState('')
@@ -4972,37 +4974,55 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         let active = true
         const load = async () => {
-          const loaded = []
-          for (const repo of repos) {
-            try {
-              const data = await api('/branches', { repo: repo.path })
-              const names = [...new Set([...(data.local || []), ...(data.remote || [])]
-                .map(branch => branch.replace(/^origin\//, '')))]
-                .filter(branch => branch && branch !== data.current)
-              loaded.push({
-                path: repo.path,
-                name: repo.name,
-                current: data.current || repo.branch || '',
-                options: names,
-                source: '',
-                error: '',
-                status: 'idle',
-                note: '等待',
-              })
-            } catch (branchError) {
-              loaded.push({
-                path: repo.path,
-                name: repo.name,
-                current: repo.branch || '',
-                options: [],
-                source: '',
-                error: branchError.message,
-                status: 'idle',
-                note: '读取分支失败',
-              })
+          const loaded = new Map()
+          const total = repos.length
+          let finished = 0
+          const queue = [...repos]
+          const worker = async () => {
+            while (active && queue.length > 0) {
+              const repo = queue.shift()
+              let row = initialRow(repo)
+              try {
+                const data = await api('/branches', { repo: repo.path })
+                const names = [...new Set([...(data.local || []), ...(data.remote || [])]
+                  .map(branch => branch.replace(/^origin\//, '')))]
+                  .filter(branch => branch && branch !== data.current)
+                row = {
+                  path: repo.path,
+                  name: repo.name,
+                  current: data.current || repo.branch || '',
+                  options: names,
+                  source: '',
+                  error: '',
+                  status: 'idle',
+                  note: names.length ? '等待' : '没有可选的源分支',
+                }
+              } catch (branchError) {
+                row = {
+                  path: repo.path,
+                  name: repo.name,
+                  current: repo.branch || '',
+                  options: [],
+                  source: '',
+                  error: branchError.message,
+                  status: 'idle',
+                  note: '读取分支失败',
+                }
+              }
+              if (!active) return
+              loaded.set(repo.path, row)
+              finished += 1
+              setLoadedCount(finished)
+              // Render each repo as soon as its branches arrive instead of
+              // leaving the list empty until the slowest repo answers.
+              setRows(repos.map(repoItem => loaded.get(repoItem.path) || initialRow(repoItem)))
             }
           }
-          const usable = loaded.filter(row => row.options.length > 0)
+          // A slow repo (big Maven module) must not hold back the other 29.
+          await Promise.all(Array.from({ length: Math.min(4, total) }, worker))
+          if (!active) return
+          const all = repos.map(repo => loaded.get(repo.path) || initialRow(repo))
+          const usable = all.filter(row => row.options.length > 0)
           const common = usable.length > 0
             ? usable.reduce(
               (acc, row) => acc.filter(branch => row.options.includes(branch)),
@@ -5011,8 +5031,7 @@ window.__ModuleLoader__.load({
             : []
           const preferred = ['sh-main', 'master', 'main', 'develop', 'dev']
             .find(branch => common.includes(branch)) || common[0] || ''
-          if (!active) return
-          setRows(loaded.map(row => ({
+          setRows(all.map(row => ({
             ...row,
             source: row.options.includes(preferred) ? preferred : (row.options[0] || ''),
           })))
@@ -5036,7 +5055,7 @@ window.__ModuleLoader__.load({
             patch(row.path, { status: 'failed', note: row.error || '没有可选的源分支' })
             continue
           }
-          patch(row.path, { status: 'running', note: `读取 ${row.source} 的未优选提交…` })
+          patch(row.path, { status: 'running', note: `对比 ${row.source} 的未优选提交…` })
           try {
             const compare = await api('/branch/compare', { repo: row.path, branch: row.source })
             const candidates = (compare.commits || []).filter(commit => (
@@ -5046,7 +5065,10 @@ window.__ModuleLoader__.load({
               patch(row.path, { status: 'empty', note: '没有待优选的提交' })
               continue
             }
-            patch(row.path, { status: 'running', note: `优选中 ${candidates.length} 个提交…` })
+            patch(row.path, {
+              status: 'running',
+              note: `优选中 ${candidates.length} 个提交…`,
+            })
             const result = await api('/cherry-pick', {
               repo: row.path,
               commits: candidates.map(commit => commit.hash),
@@ -5078,6 +5100,25 @@ window.__ModuleLoader__.load({
           : status === 'empty' ? '无需优选'
             : status === 'running' ? '进行中' : '等待'
 
+      // One overview bar for both phases: branch discovery and the pick run.
+      // Per-repo work can take a while on big Maven modules, so the dialog
+      // must move instead of looking frozen or empty.
+      const total = rows.length || 1
+      const settled = rows.filter(row => ['done', 'empty', 'failed'].includes(row.status)).length
+      const pickedRows = rows.filter(row => row.status === 'done').length
+      const runningRow = rows.find(row => row.status === 'running') || null
+      const activePhase = loading || running
+      const progressValue = loading ? loadedCount : settled
+      const progressPct = Math.max(0, Math.min(100, Math.round((progressValue / total) * 100)))
+      const progressText = loading
+        ? `正在读取仓库分支 ${loadedCount}/${rows.length}`
+        : `正在优选 ${settled}/${rows.length}${runningRow ? ` · ${runningRow.name}` : ''}`
+      const progressDetail = loading
+        ? '分支读取完成后会自动填好各仓库的源分支'
+        : runningRow
+          ? runningRow.note
+          : ''
+
       return h('div', {
         className: 'cc-overlay',
         role: 'dialog',
@@ -5098,32 +5139,58 @@ window.__ModuleLoader__.load({
         h('div', { className: 'cc-maven-body' },
           error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
             h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
-          loading
-            ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取各仓库的分支…' }))
+          activePhase ? h('div', { className: 'cc-batch-progress', role: 'status', 'aria-live': 'polite' },
+            h('div', { className: 'cc-batch-progress-head' },
+              h('span', null, progressText),
+              h('span', { className: 'cc-batch-progress-pct' },
+                loading && loadedCount === 0 ? '准备中' : `${progressPct}%`)),
+            h('div', {
+              className: 'cc-batch-progress-track',
+              role: 'progressbar',
+              'aria-valuemin': 0,
+              'aria-valuemax': 100,
+              'aria-valuenow': progressPct,
+            }, h('i', {
+              className: progressValue === 0 ? 'is-waiting' : '',
+              style: { width: `${Math.max(progressPct, progressValue === 0 ? 8 : 2)}%` },
+            })),
+            progressDetail ? h('small', { className: 'cc-batch-progress-note' }, progressDetail) : null) : null,
+          rows.length === 0
+            ? h('div', { className: 'cc-center' }, h('p', { className: 'cc-muted' }, '没有选择仓库。'))
             : h('div', { className: 'cc-pick-list' },
-              rows.map(row => h('div', { key: row.path, className: 'cc-pick-row' },
-                h('div', { className: 'cc-pick-name' },
-                  h('b', null, row.name),
-                  h('small', { title: row.path }, row.error || `当前分支 ${row.current || '未知'}`)),
-                h('select', {
-                  className: 'cc-pick-source',
-                  value: row.source,
-                  disabled: running || !row.options.length,
-                  onChange: event => patch(row.path, { source: event.target.value }),
-                  'aria-label': `${row.name} 的源分支`,
-                },
-                row.options.length
-                  ? row.options.map(branch => h('option', { key: branch, value: branch }, branch))
-                  : h('option', { value: '' }, '无可用分支')),
-                h('span', {
-                  className: 'cc-pick-result',
-                  'data-status': row.status,
-                  title: row.note,
-                }, statusText(row.status))))),
+              rows.map(row => h('div', {
+                key: row.path,
+                className: 'cc-pick-row' + (row.status === 'running' ? ' is-running' : ''),
+              },
+              h('div', { className: 'cc-pick-name' },
+                h('b', null, row.name),
+                h('small', { title: row.path }, row.error || `当前分支 ${row.current || '未知'}`)),
+              h('select', {
+                className: 'cc-pick-source',
+                value: row.source,
+                disabled: running || loading || !row.options.length,
+                onChange: event => patch(row.path, { source: event.target.value }),
+                'aria-label': `${row.name} 的源分支`,
+              },
+              row.options.length
+                ? row.options.map(branch => h('option', { key: branch, value: branch }, branch))
+                : h('option', { value: '' }, loading ? '读取中…' : '无可用分支')),
+              row.status === 'running'
+                ? h('span', { className: 'cc-pick-spinner', 'aria-hidden': 'true' })
+                : null,
+              h('span', {
+                className: 'cc-pick-result',
+                'data-status': row.status,
+                title: row.note,
+              }, row.status === 'running' || (loading && row.status === 'idle')
+                ? row.note
+                : statusText(row.status))))),
           h('p', { className: 'cc-muted cc-maven-note' },
             '只挑「未优选」的提交，已优选、疑似已优选、标记无需优选的都会跳过。任一仓库冲突会立刻停下。')),
         h('div', { className: 'cc-maven-footer' },
-          h('span', { className: 'cc-muted' }, `可执行 ${ready.length}/${rows.length} 个仓库`),
+          h('span', { className: 'cc-muted' }, running
+            ? `已处理 ${settled}/${rows.length}${pickedRows ? ` · 已优选 ${pickedRows} 个仓库` : ''}`
+            : `可执行 ${ready.length}/${rows.length} 个仓库`),
           h('div', { className: 'cc-inline-actions' },
             h(Button, { onClick: onClose }, '关闭'),
             h(Button, {
@@ -9057,6 +9124,19 @@ window.__ModuleLoader__.load({
       .cc-pick-result[data-status=done] { color: var(--cc-ok); }
       .cc-pick-result[data-status=failed] { color: var(--cc-danger); }
       .cc-pick-result[data-status=running] { color: var(--cc-accent); }
+      .cc-pick-row.is-running { border-color: color-mix(in srgb, var(--cc-accent) 45%, var(--cc-line)); background: color-mix(in srgb, var(--cc-accent) 5%, var(--cc-surface)); }
+      .cc-pick-row.is-running .cc-pick-result { max-width: 44%; }
+      .cc-pick-spinner { flex: none; width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid color-mix(in srgb, var(--cc-accent) 28%, transparent); border-top-color: var(--cc-accent); animation: cc-pick-spin .8s linear infinite; }
+      @keyframes cc-pick-spin { to { transform: rotate(360deg); } }
+      .cc-batch-progress { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-raised); }
+      .cc-batch-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11.5px; font-weight: 650; color: var(--cc-ink); }
+      .cc-batch-progress-head > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-batch-progress-pct { flex: none; font-variant-numeric: tabular-nums; color: var(--cc-accent); }
+      .cc-batch-progress-track { position: relative; height: 5px; border-radius: 999px; background: var(--cc-line); overflow: hidden; }
+      .cc-batch-progress-track i { display: block; height: 100%; border-radius: 999px; background: var(--cc-accent); transition: width .2s ease; }
+      .cc-batch-progress-track i.is-waiting { animation: cc-batch-pulse 1.1s ease-in-out infinite; }
+      @keyframes cc-batch-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+      .cc-batch-progress-note { color: var(--cc-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .cc-pack-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
       .cc-pack-options label { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
       .cc-pack-options span { color: var(--cc-muted); font-size: 10.5px; }

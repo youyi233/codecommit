@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.48.1] - 2026-12-16
+
+### Fixed
+
+- **批量优选弹窗卡住 / 空白**：分支读取改为最多 4 路并发且逐行渲染；读取阶段与优选阶段
+  都新增顶部进度条（x/y、百分比、当前仓库与当前阶段），当前仓库行高亮并带旋转指示器，
+  底部显示已处理/已优选数量。
+
 ## [1.48.0] - 2026-12-16
 
 ### Added
