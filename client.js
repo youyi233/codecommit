@@ -137,6 +137,8 @@ window.__ModuleLoader__.load({
       settings: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z',
       cloud: 'M7 18h10a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.2 9 4.5 4.5 0 0 0 7 18z',
       history: 'M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 2',
+      expand: 'M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5',
+      shrink: 'M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5',
     }
 
     function Icon({ name, size = 16, className = '' }) {
@@ -2984,6 +2986,7 @@ window.__ModuleLoader__.load({
             state: aiState,
             onClose: () => setAiState(null),
             onApply: applyAi,
+            onRetry: askAi,
             busy: busy === 'ai-apply',
           }) : null,
           ignoreState ? h(IgnoreDialog, {
@@ -8308,6 +8311,23 @@ window.__ModuleLoader__.load({
       const sequence = repo.sequence || (repo.rebaseInProgress ? 'rebase' : null)
       const sequenceHint = sequence ? SEQUENCE_HINTS[sequence] : null
       const unfinished = Boolean(sequence) && (repo.counts?.conflicted || 0) === 0
+      const [focus, setFocus] = useState(false)
+      useEffect(() => {
+        if (conflictFiles.length > 0) return
+        setFocus(false)
+      }, [conflictFiles.length])
+      useEffect(() => {
+        if (!focus) return undefined
+        const onKey = event => {
+          if (event.key !== 'Escape') return
+          const target = event.target
+          // 自定义输入框里按 Esc 只退出输入，不直接收起放大页面。
+          if (target && typeof target.closest === 'function' && target.closest('textarea, input')) return
+          setFocus(false)
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [focus])
       const rebaseBanner = sequenceHint
         ? h('div', { className: 'cc-rebase-banner' },
           h(Icon, { name: 'alert', size: 15 }),
@@ -8367,6 +8387,12 @@ window.__ModuleLoader__.load({
             h('p', null, `${blocks.length} 处冲突${data.binary ? ' · 二进制文件' : ''}${data.tooLarge ? ' · 内容较长，已截断' : ''}`)),
           h('div', { className: 'cc-conflict-head-actions' },
             h(Button, {
+              size: 'sm',
+              icon: focus ? 'shrink' : 'expand',
+              onClick: () => setFocus(value => !value),
+              title: focus ? '退出放大（Esc）' : '全宽放大处理当前冲突文件',
+            }, focus ? '退出放大' : '放大处理'),
+            h(Button, {
               size: 'sm', icon: 'sparkle', tone: 'ai', onClick: onAi,
               disabled: Boolean(busy) || data.binary || blocks.length === 0,
             }, 'AI 帮我解决')))
@@ -8409,8 +8435,9 @@ window.__ModuleLoader__.load({
           h('div', { className: 'cc-conflict-inner' }, head, notice, blockNodes, footer))
       }
 
-      return h('div', { className: 'cc-conflict-wrap' }, rebaseBanner,
-        h('div', { className: 'cc-conflicts' }, list, body))
+      return h('div', { className: 'cc-conflict-wrap' + (focus ? ' cc-conflict-focus' : '') },
+        rebaseBanner,
+        h('div', { className: 'cc-conflicts' }, focus ? null : list, body))
     }
 
     function ConflictBlock({ block, choice, onChoice, onCustom }) {
@@ -8958,7 +8985,7 @@ window.__ModuleLoader__.load({
                     : h('pre', { className: 'cc-ai-preview' }, state.diff || '没有差异。'))))
     }
 
-    function AiOverlay({ state, onClose, onApply, busy }) {
+    function AiOverlay({ state, onClose, onApply, onRetry, busy }) {
       const [onlyChanges, setOnlyChanges] = useState(false)
       const diff = state.data?.diff || null
       const side = state.data?.side || null
@@ -8999,7 +9026,14 @@ window.__ModuleLoader__.load({
             h(Spinner, { label: '正在请求模型…' }),
             h('p', { className: 'cc-muted' }, '会把冲突文件和双方版本发送给当前选择的模型。')) : null,
           state.error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: '16px' } },
-            h(Icon, { name: 'alert', size: 16 }), h('span', null, state.error)) : null,
+            h(Icon, { name: 'alert', size: 16 }),
+            h('span', { className: 'cc-ai-error-text' }, state.error),
+            onRetry ? h('button', {
+              type: 'button',
+              className: 'cc-ai-retry',
+              onClick: onRetry,
+              disabled: busy,
+            }, '重试生成') : null) : null,
           state.data ? h('div', { className: 'cc-ai-body' },
             h('div', { className: 'cc-ai-summary' },
               h(Icon, { name: 'sparkle', size: 15 }),
@@ -9260,6 +9294,9 @@ window.__ModuleLoader__.load({
       .cc-sequence-banner > span { flex: 1; min-width: 0; }
       .cc-banner > span { flex: 1; min-width: 0; }
       .cc-banner > button { border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer; }
+      .cc-ai-error-text { flex: 1 1 auto; min-width: 0; }
+      .cc-ai-retry { flex: none; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 650; text-decoration: underline; cursor: pointer; padding: 0 2px; }
+      .cc-ai-retry:disabled { opacity: 0.5; cursor: default; }
       .cc-banner-actions { flex: none; display: flex; align-items: center; gap: 6px; }
       .cc-batch-resume-banner { align-items: center; flex-wrap: wrap; }
       .cc-batch-resume-banner > span { flex: 1 1 260px; }
@@ -9852,6 +9889,10 @@ window.__ModuleLoader__.load({
       .cc-pack-note { display: block; margin-top: -3px; }
       .cc-pack-result code { flex: 1 1 260px; min-width: 0; font: 10.5px Consolas, monospace; color: var(--cc-ink); overflow-wrap: anywhere; }
       .cc-conflict-wrap { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+      .cc-conflict-focus { position: fixed; inset: 0; z-index: 70; background: var(--cc-surface); }
+      .cc-conflict-focus .cc-conflicts { grid-template-columns: minmax(0, 1fr); }
+      .cc-conflict-focus .cc-conflict-body { padding: 0; }
+      .cc-conflict-focus .cc-conflict-inner { padding: 18px 26px 30px; max-width: none; }
       .cc-rebase-banner { display: flex; align-items: center; gap: 9px; margin: 10px 12px 0; padding: 9px 11px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--cc-warn) 34%, var(--cc-line)); background: var(--cc-warn-soft); color: var(--cc-warn); flex: none; }
       .cc-rebase-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
       .cc-rebase-copy b { font-size: 12px; color: var(--cc-ink); }

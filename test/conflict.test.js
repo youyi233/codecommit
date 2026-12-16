@@ -258,3 +258,56 @@ test('rejects an empty answer instead of deleting the block', async () => {
     error => error.code === 'AI_EMPTY' || error.code === 'AI_TRUNCATED',
   )
 })
+
+test('extracts resolutions even when a closing tag is missing', async () => {
+  const { extractBlockResolutions } = await import('../lib/ai.js')
+  const raw = [
+    '<resolution index="1">',
+    '    int port = 8080;',
+    '<resolution index="2">',
+    '    log.info("b");',
+    '</resolution>',
+    '<summary>补上缺失结束标签也要能解析</summary>',
+  ].join('\n')
+  const hunks = extractBlockResolutions(raw)
+  assert.equal(hunks.size, 2)
+  assert.equal(hunks.get(1), '    int port = 8080;')
+  assert.equal(hunks.get(2), '    log.info("b");')
+})
+
+test('asks once more for the conflict blocks the first answer skipped', async () => {
+  const { resolveWithAi } = await import('../lib/ai.js')
+  const parsed = parseConflicts(TWO_BLOCKS)
+  const prompts = []
+  const llm = {
+    stream: async function* stream(options) {
+      const prompt = options.messages[0].content[0].text
+      prompts.push(prompt)
+      if (prompts.length === 1) {
+        yield { type: 'text-delta', text: '<resolution index="1">\n    int port = 8080;\n</resolution>\n' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
+      yield { type: 'text-delta', text: '<resolution index="2">\n    log.info("b");\n</resolution>' }
+      yield { type: 'text-delta', text: '\n<summary>补上第 2 处</summary>' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  }
+  const result = await resolveWithAi({
+    getLlm: () => llm,
+    getModel: () => ({ provider: 'p', model: 'm' }),
+    path: 'src/Service.java',
+    kind: 'git',
+    content: TWO_BLOCKS,
+    blocks: parsed.blocks,
+    base: null,
+    ours: TWO_BLOCKS,
+    theirs: TWO_BLOCKS,
+  })
+  assert.equal(prompts.length, 2)
+  assert.match(prompts[1], /请只补上这个文件中第 2 处冲突块/)
+  assert.doesNotMatch(prompts[1], /冲突块 #1（/)
+  assert.equal(hasConflictMarkers(result.content), false)
+  assert.match(result.content, /int port = 8080;/)
+  assert.match(result.content, /log\.info\("b"\);/)
+})

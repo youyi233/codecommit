@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.52.1] - 2026-12-16
+
+### Fixed
+
+- **AI 冲突解决解析容错**：按 `<resolution>` 开标签切分，模型缺失闭合标签时不再把后续冲突块吞进前一块。
+- **缺失块自动补问**：首次回答只覆盖部分冲突块时，仅对缺失块再请求一次；仍缺失时明确报出「缺少第 N 处」。
+- **AI 错误条重试**：AI 冲突结果面板错误提示旁新增「重试生成」按钮。
+
+### Added
+
+- **手动冲突处理一键放大**：冲突详情右上角「放大处理」全宽铺满面板（隐藏侧栏与文件列表），
+  再点「退出放大」或按 Esc 还原；自定义输入框内 Esc 不触发收起。
+
 ## [1.52.0] - 2026-12-16
 
 ### Added
