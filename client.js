@@ -2474,6 +2474,30 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function applyManualConflict(content) {
+        if (!repo || !conflictState?.path) return false
+        setBusy('resolve')
+        try {
+          const result = await api('/resolve', {
+            repo: repo.path,
+            path: conflictState.path,
+            content,
+            stage: true,
+          })
+          showToast('已应用手动编辑并标记为已解决。', 'success')
+          setConflictState(null)
+          setChoices({})
+          await refreshAfterAction()
+          if (result.status?.files?.some(file => file.conflicted)) setTab('conflicts')
+          return true
+        } catch (manualError) {
+          showToast(manualError.message, 'error')
+          return false
+        } finally {
+          setBusy('')
+        }
+      }
+
       async function resolveWhole(side) {
         if (!repo || !conflictState?.path) return
         setBusy(`whole-${side}`)
@@ -2949,6 +2973,7 @@ window.__ModuleLoader__.load({
                   onCustom: setCustomText,
                   onApply: stage => applyResolution(stage),
                   onAi: askAi,
+                  onManual: applyManualConflict,
                   onWhole: resolveWhole,
                   onRebase: doRebaseAction,
                   rebaseBusy: busy === `rebase:${repo.path}`,
@@ -8305,17 +8330,33 @@ window.__ModuleLoader__.load({
 
     function ConflictsPane({
       repo, conflictFiles, conflictState, choices, busy,
-      onSelect, onChoice, onCustom, onApply, onAi, onWhole, onSetAll,
+      onSelect, onChoice, onCustom, onApply, onAi, onWhole, onSetAll, onManual,
       onRebase, rebaseBusy,
     }) {
       const sequence = repo.sequence || (repo.rebaseInProgress ? 'rebase' : null)
       const sequenceHint = sequence ? SEQUENCE_HINTS[sequence] : null
       const unfinished = Boolean(sequence) && (repo.counts?.conflicted || 0) === 0
       const [focus, setFocus] = useState(false)
+      const [manualDraft, setManualDraft] = useState(null)
+      const [manualBusy, setManualBusy] = useState(false)
       useEffect(() => {
         if (conflictFiles.length > 0) return
         setFocus(false)
+        setManualDraft(null)
       }, [conflictFiles.length])
+      useEffect(() => {
+        setManualDraft(null)
+      }, [conflictState?.path])
+      async function applyManualDraft() {
+        if (manualDraft === null || !conflictState?.path || manualBusy) return
+        setManualBusy(true)
+        try {
+          const ok = await onManual?.(manualDraft)
+          if (ok !== false) setManualDraft(null)
+        } finally {
+          setManualBusy(false)
+        }
+      }
       useEffect(() => {
         if (!focus) return undefined
         const onKey = event => {
@@ -8388,6 +8429,14 @@ window.__ModuleLoader__.load({
           h('div', { className: 'cc-conflict-head-actions' },
             h(Button, {
               size: 'sm',
+              icon: 'file',
+              onClick: () => setManualDraft(data?.content || ''),
+              disabled: Boolean(busy) || !data || data.binary || data.tooLarge,
+              title: data?.tooLarge ? '文件大于 1.5MB，无法在面板中编辑'
+                : data?.binary ? '二进制文件不支持手动编辑' : '直接编辑整份文件（像 IDEA 一样手改后应用）',
+            }, '手动编辑'),
+            h(Button, {
+              size: 'sm',
               icon: focus ? 'shrink' : 'expand',
               onClick: () => setFocus(value => !value),
               title: focus ? '退出放大（Esc）' : '全宽放大处理当前冲突文件',
@@ -8435,9 +8484,60 @@ window.__ModuleLoader__.load({
           h('div', { className: 'cc-conflict-inner' }, head, notice, blockNodes, footer))
       }
 
+      const manualMarkers = manualDraft === null ? 0
+        : (manualDraft.match(/^<<<<<<< /gm) || []).length
+          + (manualDraft.match(/^>>>>>>> /gm) || []).length
+      const manualOverlay = manualDraft === null ? null
+        : h('div', { className: 'cc-manual-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '手动编辑冲突文件' },
+          h('div', { className: 'cc-manual-card' },
+            h('div', { className: 'cc-manual-head' },
+              h('div', { className: 'cc-manual-title' },
+                h('strong', null, '手动编辑冲突文件'),
+                h('span', { className: 'cc-manual-path', title: data?.path }, data?.path || '')),
+              h('div', { className: 'cc-inline-actions' },
+                h(Button, { size: 'sm', onClick: () => setManualDraft(null), disabled: manualBusy || busy === 'resolve' }, '取消'),
+                h(Button, {
+                  size: 'sm', tone: 'primary', icon: 'check',
+                  onClick: applyManualDraft,
+                  disabled: manualBusy || busy === 'resolve' || manualMarkers > 0,
+                  title: manualMarkers > 0 ? '先删掉剩余的冲突标记' : undefined,
+                }, busy === 'resolve' || manualBusy ? '应用中…' : '应用并标记已解决'))),
+            h('div', { className: 'cc-manual-bar ' + (manualMarkers > 0 ? 'is-warn' : 'is-ok') },
+              h('span', null, manualMarkers > 0
+                ? `还有 ${manualMarkers} 行冲突标记（<<<<<<< 或 >>>>>>>），删掉标记并整理好代码后才能应用。`
+                : '没有残留冲突标记，可以应用并标记为已解决。'),
+              h('span', { className: 'cc-manual-hint' }, '整份文件可直接改，Tab 缩进 4 空格，Esc 取消')),
+            h('textarea', {
+              className: 'cc-manual-input',
+              value: manualDraft,
+              onChange: event => setManualDraft(event.target.value),
+              onKeyDown: event => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  if (!manualBusy && busy !== 'resolve') setManualDraft(null)
+                  return
+                }
+                if (event.key !== 'Tab') return
+                event.preventDefault()
+                const input = event.target
+                const start = input.selectionStart
+                const end = input.selectionEnd
+                const next = manualDraft.slice(0, start) + '    ' + manualDraft.slice(end)
+                setManualDraft(next)
+                requestAnimationFrame(() => {
+                  input.selectionStart = start + 4
+                  input.selectionEnd = start + 4
+                })
+              },
+              spellCheck: false,
+              'aria-label': '冲突文件内容',
+            })))
+
       return h('div', { className: 'cc-conflict-wrap' + (focus ? ' cc-conflict-focus' : '') },
         rebaseBanner,
-        h('div', { className: 'cc-conflicts' }, focus ? null : list, body))
+        h('div', { className: 'cc-conflicts' }, focus ? null : list, body),
+        manualOverlay)
     }
 
     function ConflictBlock({ block, choice, onChoice, onCustom }) {
@@ -9891,8 +9991,21 @@ window.__ModuleLoader__.load({
       .cc-conflict-wrap { display: flex; flex-direction: column; min-height: 0; flex: 1; }
       .cc-conflict-focus { position: fixed; inset: 0; z-index: 70; background: var(--cc-surface); }
       .cc-conflict-focus .cc-conflicts { grid-template-columns: minmax(0, 1fr); }
+      .cc-conflict-focus .cc-block-columns { grid-template-columns: minmax(0, 1fr); }
+      .cc-conflict-focus .cc-side-code { max-height: 48vh; }
       .cc-conflict-focus .cc-conflict-body { padding: 0; }
       .cc-conflict-focus .cc-conflict-inner { padding: 18px 26px 30px; max-width: none; }
+      .cc-manual-overlay { position: fixed; inset: 0; z-index: 85; background: rgba(15,23,42,.45); display: flex; align-items: stretch; justify-content: center; padding: 16px; }
+      .cc-manual-card { width: 100%; max-width: none; min-height: 0; display: flex; flex-direction: column; background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 12px; overflow: hidden; box-shadow: var(--cc-shadow); }
+      .cc-manual-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--cc-line); }
+      .cc-manual-title { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+      .cc-manual-title strong { font-size: 13px; }
+      .cc-manual-path { color: var(--cc-muted); font: 10.5px/1.4 "Cascadia Code", Consolas, monospace; overflow-wrap: anywhere; }
+      .cc-manual-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 7px 14px; font-size: 11px; border-bottom: 1px solid var(--cc-line); }
+      .cc-manual-bar.is-warn { color: var(--cc-warn); background: var(--cc-warn-soft); }
+      .cc-manual-bar.is-ok { color: var(--cc-ok); background: var(--cc-ok-soft); }
+      .cc-manual-hint { color: var(--cc-muted); font-size: 10.5px; }
+      .cc-manual-input { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; outline: none; resize: none; padding: 12px 14px; background: var(--cc-surface); color: var(--cc-ink); font: 12.5px/1.55 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; tab-size: 4; white-space: pre; overflow: auto; }
       .cc-rebase-banner { display: flex; align-items: center; gap: 9px; margin: 10px 12px 0; padding: 9px 11px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--cc-warn) 34%, var(--cc-line)); background: var(--cc-warn-soft); color: var(--cc-warn); flex: none; }
       .cc-rebase-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
       .cc-rebase-copy b { font-size: 12px; color: var(--cc-ink); }

@@ -311,3 +311,27 @@ test('asks once more for the conflict blocks the first answer skipped', async ()
   assert.match(result.content, /int port = 8080;/)
   assert.match(result.content, /log\.info\("b"\);/)
 })
+
+test('resolves a two-block answer that dropped an intermediate closing tag', async () => {
+  const { resolveWithAi } = await import('../lib/ai.js')
+  const parsed = parseConflicts(TWO_BLOCKS)
+  const llm = fakeLlm([
+    { type: 'text-delta', text: '<resolution index="1">\n    int port = 8080;\n<resolution index="2">\n    log.info("b");\n</resolution>\n<summary>模型漏写了一个结束标签</summary>' },
+    { type: 'finish', reason: { kind: 'stop' } },
+  ])
+  const result = await resolveWithAi({
+    getLlm: () => llm,
+    getModel: () => ({ provider: 'p', model: 'm' }),
+    path: 'src/Service.java',
+    kind: 'git',
+    content: TWO_BLOCKS,
+    blocks: parsed.blocks,
+    base: null,
+    ours: TWO_BLOCKS,
+    theirs: TWO_BLOCKS,
+  })
+  assert.equal(hasConflictMarkers(result.content), false)
+  assert.match(result.content, /int port = 8080;/)
+  assert.match(result.content, /log\.info\("b"\);/)
+  assert.equal(result.summary, '模型漏写了一个结束标签')
+})

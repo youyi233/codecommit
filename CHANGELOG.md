@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.52.2] - 2026-12-16
+
+### Added
+
+- **手动编辑整文件**：冲突详情右上角「手动编辑」打开全屏编辑器（参考 IDEA 合并结果区），直接改整份冲突文件；
+  顶部实时显示剩余冲突标记数量，清零后才能「应用并标记已解决」；Tab 缩进 4 空格，Esc 取消。
+- **放大模式上下布局**：放大处理时当前分支 / 传入分支改为上下排列、各占整行宽度，长行不再被截断。
+
+### Fixed
+
+- 补充缺失闭合标签场景的端到端回归测试，覆盖旧版本「只解决了 1 / 2 处冲突」的根因。
+
 ## [1.52.1] - 2026-12-16
 
 ### Fixed
