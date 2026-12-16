@@ -5145,7 +5145,6 @@ window.__ModuleLoader__.load({
         note: '等待读取分支…',
         commits: null,
         selected: [],
-        expanded: false,
       })
       const [rows, setRows] = useState(() => repos.map(initialRow))
       const [loadedCount, setLoadedCount] = useState(0)
@@ -5155,7 +5154,9 @@ window.__ModuleLoader__.load({
       const [preparing, setPreparing] = useState(false)
       const [running, setRunning] = useState(false)
       const [error, setError] = useState('')
+      const [query, setQuery] = useState('')
       const alive = useRef(true)
+      const autoRead = useRef(false)
       useEffect(() => () => { alive.current = false }, [])
 
       useEffect(() => {
@@ -5178,7 +5179,7 @@ window.__ModuleLoader__.load({
                   ...initialRow(repo),
                   current: data.current || repo.branch || '',
                   options: names,
-                  note: names.length ? '等待' : '没有可选的源分支',
+                  note: names.length ? '等待读取提交' : '没有可选的源分支',
                 }
               } catch (branchError) {
                 row = {
@@ -5219,6 +5220,14 @@ window.__ModuleLoader__.load({
         return () => { active = false }
       }, [])
 
+      // Once every repo's source branch is resolved, read all pending commits
+      // right away so the picker becomes one ready-to-tick list, no extra click.
+      useEffect(() => {
+        if (loading || autoRead.current) return
+        autoRead.current = true
+        void readCommits()
+      }, [loading])
+
       const patch = (path, next) => setRows(current => current.map(row => (
         row.path === path ? { ...row, ...next } : row
       )))
@@ -5228,9 +5237,8 @@ window.__ModuleLoader__.load({
       ))
       const selectedCount = rows.reduce((sum, row) => sum + (row.selected?.length || 0), 0)
       const selectedRepoCount = rows.filter(row => (row.selected?.length || 0) > 0).length
+      const totalSelectable = rows.reduce((sum, row) => sum + (row.commits?.length || 0), 0)
       const allSelectable = rows.filter(row => row.commits?.length > 0)
-      const everySelected = allSelectable.length > 0
-        && allSelectable.every(row => (row.selected?.length || 0) === row.commits.length)
       const runTargets = rows.filter(row => (row.selected?.length || 0) > 0)
       const settledRun = runTargets.filter(row => row.status === 'done' || row.status === 'failed').length
       const doneRepoCount = rows.filter(row => row.status === 'done').length
@@ -5254,7 +5262,6 @@ window.__ModuleLoader__.load({
             patch(row.path, {
               status: 'reading',
               note: `读取 ${row.source} 的未优选提交…`,
-              expanded: false,
             })
             try {
               const compare = await api('/branch/compare', { repo: row.path, branch: row.source })
@@ -5271,7 +5278,6 @@ window.__ModuleLoader__.load({
                 note: candidates.length
                   ? `待优选 ${candidates.length} 个提交${skipped ? `（跳过 ${skipped} 个已优选/无需/合并）` : ''}`
                   : '没有待优选的提交',
-                expanded: false,
               })
             } catch (readError) {
               if (!alive.current) return
@@ -5302,21 +5308,61 @@ window.__ModuleLoader__.load({
         }))
       }
 
-      function toggleRowAll(path) {
+      function toggleHashes(path, hashes) {
+        if (!hashes.length) return
         setRows(current => current.map(row => {
-          if (row.path !== path || !row.commits?.length) return row
-          const every = (row.selected?.length || 0) === row.commits.length
-          return { ...row, selected: every ? [] : row.commits.map(commit => commit.hash) }
+          if (row.path !== path) return row
+          const selected = new Set(row.selected || [])
+          const every = hashes.every(hash => selected.has(hash))
+          hashes.forEach(hash => {
+            if (every) selected.delete(hash)
+            else selected.add(hash)
+          })
+          return { ...row, selected: [...selected] }
         }))
       }
 
-      function toggleAllRows() {
-        const all = rows.filter(row => row.commits?.length > 0)
-        if (all.length === 0) return
-        const every = all.every(row => (row.selected?.length || 0) === row.commits.length)
+      // Filter matches repo name too, so typing `ztb` narrows to that module.
+      const queryText = query.trim().toLowerCase()
+      const commitMatches = (row, commit) => {
+        if (!queryText) return true
+        if (String(row.name || '').toLowerCase().includes(queryText)) return true
+        return [commit.subject, commit.shortHash, commit.hash, commit.author]
+          .some(value => String(value || '').toLowerCase().includes(queryText))
+      }
+      const groups = rows.map(row => {
+        const all = row.commits || []
+        return { row, all, shown: all.filter(commit => commitMatches(row, commit)) }
+      }).filter(group => {
+        if (!queryText) return true
+        if (group.all.length > 0) return group.shown.length > 0
+        return String(group.row.name || '').toLowerCase().includes(queryText)
+      })
+      const selectedHashesByRow = new Map(rows.map(row => [row.path, new Set(row.selected || [])]))
+      const visiblePairs = groups.flatMap(group => group.shown
+        .map(commit => ({ path: group.row.path, hash: commit.hash })))
+      const visibleTotal = visiblePairs.length
+      const visibleSelectedCount = visiblePairs
+        .filter(pair => selectedHashesByRow.get(pair.path)?.has(pair.hash)).length
+      const everyVisibleSelected = visibleTotal > 0 && visibleSelectedCount === visibleTotal
+
+      function toggleVisibleSelection() {
+        if (!visibleTotal) return
+        const hashesByPath = new Map()
+        groups.forEach(group => {
+          if (!group.shown.length) return
+          hashesByPath.set(group.row.path, group.shown.map(commit => commit.hash))
+        })
         setRows(current => current.map(row => {
-          if (!row.commits?.length) return row
-          return { ...row, selected: every ? [] : row.commits.map(commit => commit.hash) }
+          const hashes = hashesByPath.get(row.path)
+          if (!hashes) return row
+          const selected = new Set(row.selected || [])
+          const every = hashes.every(hash => selected.has(hash))
+          hashes.forEach(hash => {
+            if (every) selected.delete(hash)
+            else selected.add(hash)
+          })
+          return { ...row, selected: [...selected] }
         }))
       }
 
@@ -5333,7 +5379,6 @@ window.__ModuleLoader__.load({
           patch(row.path, {
             status: 'running',
             note: `优选中 ${hashes.length} 个提交…`,
-            expanded: false,
           })
           try {
             const result = await api('/cherry-pick', { repo: row.path, commits: hashes })
@@ -5360,12 +5405,16 @@ window.__ModuleLoader__.load({
         onDone?.()
       }
 
-      const statusText = status => status === 'done' ? '已优选'
-        : status === 'failed' ? '失败'
-          : status === 'empty' ? '无需优选'
-            : status === 'ready' ? '待选'
-              : status === 'reading' ? '读取中…'
-                : status === 'running' ? '进行中' : '等待'
+      const noteText = row => {
+        if (row.error) return `读取分支失败：${row.error}`
+        if (row.status === 'reading') return row.note || '读取提交中…'
+        if (row.status === 'running') return row.note || '优选中…'
+        if (row.status === 'ready') return `待优选 ${row.commits?.length || 0} 个提交`
+        if (row.status === 'empty') return '没有待优选的提交'
+        if (row.status === 'done') return row.note || '已优选'
+        if (row.status === 'failed') return row.note || '失败'
+        return row.note || '等待'
+      }
 
       // One overview bar covers all three slow phases: branch discovery,
       // reading commit records, and the cherry-pick run itself.
@@ -5382,9 +5431,9 @@ window.__ModuleLoader__.load({
           ? `正在读取待优选提交 ${readDone}/${readTotal}${readingRow ? ` · ${readingRow.name}` : ''}`
           : `正在优选 ${settledRun}/${runTargets.length}${runningRow ? ` · ${runningRow.name}` : ''}`
       const progressDetail = loading
-        ? '分支读取完成后会自动填好各仓库的源分支'
+        ? '分支读取完成后会自动读取各仓库的待优选提交'
         : preparing
-          ? (readingRow?.note || '读取完成后逐仓库勾选要优选的提交')
+          ? (readingRow?.note || '读取完成后直接在一个列表里勾选要优选的提交')
           : (runningRow?.note || '')
 
       const primaryDisabled = activePhase
@@ -5413,6 +5462,8 @@ window.__ModuleLoader__.load({
             : pendingRead.length > 0
               ? `已勾选 ${selectedCount} 个提交 · 还有 ${pendingRead.length} 个仓库未读取提交`
               : `已勾选 ${selectedCount} 个提交 · ${selectedRepoCount} 个仓库`
+
+      const checkboxDisabled = running || preparing || loading
 
       return h('div', {
         className: 'cc-overlay',
@@ -5450,100 +5501,109 @@ window.__ModuleLoader__.load({
               style: { width: `${Math.max(progressPct, progressValue === 0 ? 8 : 2)}%` },
             })),
             progressDetail ? h('small', { className: 'cc-batch-progress-note' }, progressDetail) : null) : null,
-          !activePhase && allSelectable.length > 0
-            ? h('div', { className: 'cc-batch-toolbar' },
+          rows.length > 0 && !loading
+            ? h('div', { className: 'cc-batch-toolbar cc-pick-toolbar' },
+              h('div', { className: 'cc-pick-search' },
+                h(Icon, { name: 'search', size: 13 }),
+                h('input', {
+                  type: 'text',
+                  value: query,
+                  placeholder: '筛选提交：标题 / 哈希 / 作者 / 仓库',
+                  disabled: running,
+                  onChange: event => setQuery(event.target.value),
+                  'aria-label': '筛选提交',
+                }),
+                query ? h('button', {
+                  type: 'button',
+                  onClick: () => setQuery(''),
+                  'aria-label': '清除筛选',
+                }, '×') : null),
               h('span', { className: 'cc-muted' },
-                `已勾选 ${selectedCount} 个提交 · ${selectedRepoCount} 个仓库（${allSelectable.length} 个仓库有待优选提交）`),
+                `已勾选 ${selectedCount} 个提交 · ${selectedRepoCount} 个仓库${queryText ? ` · 筛选出 ${visibleTotal}/${totalSelectable}` : ''}`),
               h('button', {
                 type: 'button',
                 className: 'cc-link-button',
-                onClick: toggleAllRows,
-              }, everySelected ? '清除全选' : '全选全部未优选'))
+                disabled: checkboxDisabled || totalSelectable === 0,
+                onClick: toggleVisibleSelection,
+              }, everyVisibleSelected
+                ? '清除全选'
+                : queryText
+                  ? `全选筛选结果（${visibleTotal}）`
+                  : `全选全部未优选（${totalSelectable}）`))
             : null,
           rows.length === 0
             ? h('div', { className: 'cc-center' }, h('p', { className: 'cc-muted' }, '没有选择仓库。'))
-            : h('div', { className: 'cc-pick-list cc-batch-pick-list' },
-              rows.map(row => {
-                const selectedSet = new Set(row.selected || [])
-                const rowAll = row.commits?.length > 0
-                  && (row.selected?.length || 0) === row.commits.length
-                return h('div', {
-                  key: row.path,
-                  className: 'cc-pick-item' + (row.expanded ? ' is-expanded' : ''),
-                },
-                h('div', {
-                  className: 'cc-pick-row' + (row.status === 'running' ? ' is-running' : ''),
-                },
-                h('div', { className: 'cc-pick-name' },
-                  h('b', null, row.name),
-                  h('small', { title: row.path }, row.error || `当前分支 ${row.current || '未知'}`)),
-                h('select', {
-                  className: 'cc-pick-source',
-                  value: row.source,
-                  disabled: running || preparing || loading || !row.options.length,
-                  onChange: event => patch(row.path, {
-                    source: event.target.value,
-                    commits: null,
-                    selected: [],
-                    expanded: false,
-                    status: 'idle',
-                    note: '源分支已变更，需重新读取提交',
-                  }),
-                  'aria-label': `${row.name} 的源分支`,
-                },
-                row.options.length
-                  ? row.options.map(branch => h('option', { key: branch, value: branch }, branch))
-                  : h('option', { value: '' }, loading ? '读取中…' : '无可用分支')),
-                row.status === 'reading' || row.status === 'running'
-                  ? h('span', { className: 'cc-pick-spinner', 'aria-hidden': 'true' })
-                  : null,
-                h('span', {
-                  className: 'cc-pick-result',
-                  'data-status': row.status,
-                  title: row.note,
-                }, row.status === 'running' || row.status === 'reading'
-                  ? row.note
-                  : row.status === 'ready'
-                    ? `已选 ${row.selected?.length || 0}/${row.commits?.length || 0}`
-                    : statusText(row.status)),
-                row.commits?.length > 0
-                  ? h('button', {
-                    type: 'button',
-                    className: 'cc-link-button cc-pick-toggle',
-                    disabled: running || preparing || loading,
-                    onClick: () => patch(row.path, { expanded: !row.expanded }),
-                  }, row.expanded ? '收起' : '选择提交…')
-                  : null),
-                row.expanded && row.commits?.length > 0
-                  ? h('div', { className: 'cc-pick-commits' },
-                    h('div', { className: 'cc-pick-commits-head' },
-                      h('span', { className: 'cc-muted' },
-                        `${row.name} · 源分支 ${row.source} · 待优选 ${row.commits.length} 个提交`),
-                      h('button', {
-                        type: 'button',
-                        className: 'cc-link-button',
-                        disabled: running || preparing,
-                        onClick: () => toggleRowAll(row.path),
-                      }, rowAll ? '取消全选' : '全选未优选')),
-                    row.commits.map(commit => h('label', {
-                      key: commit.hash,
-                      className: 'cc-compare-commit' + (selectedSet.has(commit.hash) ? ' is-selected' : ''),
-                      title: `${commit.hash}\n${commit.subject}`,
+            : h('div', { className: 'cc-pick-unified' },
+              groups.length === 0
+                ? h('div', { className: 'cc-pick-empty' }, '没有匹配筛选条件的提交。')
+                : groups.map(({ row, all, shown }) => {
+                  const selectedSet = selectedHashesByRow.get(row.path) || new Set()
+                  const shownSelected = shown.filter(commit => selectedSet.has(commit.hash)).length
+                  const everyShown = shown.length > 0 && shownSelected === shown.length
+                  return h('section', { key: row.path, className: 'cc-pick-group' },
+                    h('div', {
+                      className: 'cc-pick-group-head' + (row.status === 'running' ? ' is-running' : ''),
                     },
-                    h('input', {
-                      type: 'checkbox',
-                      checked: selectedSet.has(commit.hash),
-                      disabled: running || preparing,
-                      onChange: () => toggleCommit(row.path, commit.hash),
-                    }),
-                    h('span', { className: 'cc-compare-commit-main' },
-                      h('strong', null, commit.subject),
-                      h('small', null,
-                        `${commit.shortHash} · ${commit.author} · ${String(commit.date || '').slice(0, 10)}`)))))
-                  : null)
-              })),
+                    h(Icon, { name: 'branch', size: 12 }),
+                    h('b', { className: 'cc-pick-group-name', title: row.path }, row.name),
+                    h('small', {
+                      className: 'cc-pick-group-branch',
+                      title: `当前分支 ${row.current || '未知'}`,
+                    }, row.current || '未知'),
+                    h('select', {
+                      className: 'cc-pick-source',
+                      value: row.source,
+                      disabled: running || preparing || loading || !row.options.length,
+                      onChange: event => patch(row.path, {
+                        source: event.target.value,
+                        commits: null,
+                        selected: [],
+                        status: 'idle',
+                        note: '源分支已变更，需重新读取提交',
+                      }),
+                      'aria-label': `${row.name} 的源分支`,
+                    },
+                    row.options.length
+                      ? row.options.map(branch => h('option', { key: branch, value: branch }, branch))
+                      : h('option', { value: '' }, loading ? '读取中…' : '无可用分支')),
+                    h('span', {
+                      className: 'cc-pick-group-note',
+                      'data-status': row.status,
+                      title: row.note,
+                    },
+                    row.status === 'reading' || row.status === 'running'
+                      ? h('i', { className: 'cc-pick-spinner', 'aria-hidden': 'true' })
+                      : null,
+                    noteText(row)),
+                    all.length > 0
+                      ? h('button', {
+                        type: 'button',
+                        className: 'cc-link-button cc-pick-toggle',
+                        disabled: checkboxDisabled,
+                        title: queryText ? '只切换当前筛选出来的提交' : '切换该仓库全部待优选提交',
+                        onClick: () => toggleHashes(row.path, shown.map(commit => commit.hash)),
+                      }, everyShown ? '取消全选' : `全选 ${shown.length}`)
+                      : null),
+                    all.length > 0
+                      ? shown.map(commit => h('label', {
+                        key: commit.hash,
+                        className: 'cc-compare-commit' + (selectedSet.has(commit.hash) ? ' is-selected' : ''),
+                        title: `${commit.hash}\n${commit.subject}`,
+                      },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: selectedSet.has(commit.hash),
+                        disabled: checkboxDisabled,
+                        onChange: () => toggleCommit(row.path, commit.hash),
+                      }),
+                      h('span', { className: 'cc-compare-commit-main' },
+                        h('strong', null, commit.subject),
+                        h('small', null,
+                          `${commit.shortHash} · ${commit.author} · ${String(commit.date || '').slice(0, 10)}`))))
+                      : null)
+                })),
           h('p', { className: 'cc-muted cc-maven-note' },
-            '先读取各仓库的未优选提交，逐仓库勾选后再开始优选；已优选、疑似已优选、标记无需优选、合并提交都会被跳过。任一仓库冲突会立刻停下。')),
+            '读取完成后所有仓库的待优选提交汇总在同一列表里，直接勾选后点「开始优选」；已优选、疑似已优选、标记无需优选、合并提交都会被跳过。任一仓库冲突会立刻停下。')),
         h('div', { className: 'cc-maven-footer' },
           h('span', { className: 'cc-muted' }, footerLeft),
           h('div', { className: 'cc-inline-actions' },
@@ -9508,6 +9568,29 @@ window.__ModuleLoader__.load({
       .cc-pick-commits-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; background: var(--cc-sunken); font-size: 11px; position: sticky; top: 0; z-index: 1; }
       .cc-pick-commits .cc-compare-commit { padding: 6px 9px; }
       .cc-pick-list.cc-batch-pick-list { max-height: none; flex: 1 1 auto; min-height: 0; }
+      .cc-pick-toolbar { flex-wrap: nowrap; }
+      .cc-pick-search { display: flex; align-items: center; gap: 6px; flex: 1 1 240px; min-width: 0; height: 28px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); padding: 0 8px; color: var(--cc-muted); }
+      .cc-pick-search:focus-within { border-color: var(--cc-accent); }
+      .cc-pick-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--cc-ink); font-size: 11.5px; height: 26px; }
+      .cc-pick-search button { flex: none; border: 0; background: transparent; color: var(--cc-muted); cursor: pointer; font-size: 14px; line-height: 1; padding: 2px 3px; border-radius: 4px; }
+      .cc-pick-search button:hover { background: color-mix(in srgb, var(--cc-ink) 8%, transparent); color: var(--cc-ink); }
+      .cc-pick-unified { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: auto; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); overscroll-behavior: contain; }
+      .cc-pick-group { flex: none; display: flex; flex-direction: column; }
+      .cc-pick-group + .cc-pick-group { border-top: 1px solid var(--cc-line); }
+      .cc-pick-group-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 6px 9px; background: var(--cc-sunken); font-size: 11.5px; color: var(--cc-muted); }
+      .cc-pick-group-head.is-running { background: color-mix(in srgb, var(--cc-accent) 8%, var(--cc-sunken)); }
+      .cc-pick-group-head > svg { flex: none; color: var(--cc-faint); }
+      .cc-pick-group-name { flex: 0 1 auto; min-width: 0; max-width: 240px; margin-right: -1px; color: var(--cc-ink); font-size: 11.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-pick-group-branch { flex: none; color: var(--cc-muted); font-size: 10px; font-weight: 500; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-pick-group-head .cc-pick-source { height: 25px; max-width: 160px; font-size: 11px; margin-left: 2px; }
+      .cc-pick-group-note { flex: 1 1 120px; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 5px; margin-left: auto; color: var(--cc-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-pick-group-note[data-status=ready] { color: var(--cc-info); }
+      .cc-pick-group-note[data-status=done] { color: var(--cc-ok); }
+      .cc-pick-group-note[data-status=failed] { color: var(--cc-danger); }
+      .cc-pick-group-note[data-status=running], .cc-pick-group-note[data-status=reading] { color: var(--cc-accent); }
+      .cc-pick-group-head .cc-pick-toggle { flex: none; }
+      .cc-pick-group .cc-compare-commit { padding: 6px 9px; border-top: 1px solid var(--cc-line); }
+      .cc-pick-empty { padding: 12px 10px; color: var(--cc-muted); font-size: 11px; text-align: center; }
       .cc-pack-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
       .cc-pack-options label { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
       .cc-pack-options span { color: var(--cc-muted); font-size: 10.5px; }

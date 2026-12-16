@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.50.0] - 2026-12-16
+
+### Changed
+
+- **批量优选统一列表**：分支读完后自动读取待优选提交，所有仓库的提交汇总在同一张带仓库
+  分组头的列表里直接勾选，不再逐个点「选择提交…」展开；新增提交筛选框（标题/哈希/作者/
+  仓库名）与按当前筛选结果全选；逐仓库保留源分支下拉、状态与组内全选。默认仍不勾选任何提交。
+
 ## [1.49.0] - 2026-12-16
 
 ### Added
