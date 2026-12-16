@@ -8345,6 +8345,230 @@ window.__ModuleLoader__.load({
               }, busy === 'commit-push' ? (amendMode ? '修改并推送中…' : '提交并推送中…') : amendMode ? '修改并推送' : '提交并推送')))))
     }
 
+    // ---------------------------------------------------------------------
+    // IDEA 风格整文件三栏合并：左 = 当前分支完整文件，中 = 整份合并结果，
+    // 右 = 传入分支完整文件。冲突段落在中间直接点按钮采用某一侧/手改，上下文全程可见。
+    // ---------------------------------------------------------------------
+    const MERGE_CHOICE_LABELS = { ours: '采用当前', theirs: '采用传入', both: '两侧都保留', custom: '手动合并' }
+
+    function splitMergeLines(text) {
+      return String(text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
+    }
+
+    function mergePreviewText(data, blocks, choices) {
+      const source = splitMergeLines(data?.content || '')
+      const byStart = new Map((blocks || []).map(block => [block.startLine - 1, block]))
+      const out = []
+      for (let i = 0; i < source.length;) {
+        const block = byStart.get(i)
+        if (!block) {
+          out.push(source[i])
+          i += 1
+          continue
+        }
+        const choice = choices?.[block.index]
+        const kind = choice?.choice || ''
+        if (kind === 'ours') out.push(...(block.ours || []))
+        else if (kind === 'theirs') out.push(...(block.theirs || []))
+        else if (kind === 'both') out.push(...(block.ours || []), ...(block.theirs || []))
+        else if (kind === 'custom') out.push(...String(choice?.text ?? '').split('\n'))
+        else out.push(...source.slice(block.startLine - 1, block.endLine))
+        i = block.endLine
+      }
+      return out.join('\n')
+    }
+
+    // 找到冲突段在一侧完整文件里的行范围（1-based，闭区间），用于高亮。
+    function locateConflictRange(lines, needle, hint) {
+      if (!needle || needle.length === 0) return null
+      const n = needle.length
+      let best = -1
+      let bestDist = Infinity
+      for (let i = 0; i + n <= lines.length; i += 1) {
+        let same = true
+        for (let j = 0; j < n; j += 1) {
+          if (lines[i + j] !== needle[j]) { same = false; break }
+        }
+        if (!same) continue
+        const dist = Math.abs(i - hint)
+        if (dist < bestDist) { bestDist = dist; best = i }
+        if (dist === 0) break
+      }
+      return best < 0 ? null : [best + 1, best + n]
+    }
+
+    function FullFileMerge({ data, blocks, choices, onChoice, onCustom }) {
+      const [editing, setEditing] = useState(null)
+      const [draft, setDraft] = useState('')
+      const oursLines = data.sides?.ours === null || data.sides?.ours === undefined ? null : splitMergeLines(data.sides.ours)
+      const theirsLines = data.sides?.theirs === null || data.sides?.theirs === undefined ? null : splitMergeLines(data.sides.theirs)
+      const source = splitMergeLines(data.content || '')
+
+      const oursMarks = new Set()
+      const theirsMarks = new Set()
+      if (oursLines || theirsLines) {
+        for (const block of blocks) {
+          const hint = Math.max(0, block.startLine - 2)
+          const oursRange = oursLines ? locateConflictRange(oursLines, block.ours || [], hint) : null
+          if (oursRange) for (let l = oursRange[0]; l <= oursRange[1]; l += 1) oursMarks.add(l)
+          const theirsRange = theirsLines ? locateConflictRange(theirsLines, block.theirs || [], hint) : null
+          if (theirsRange) for (let l = theirsRange[0]; l <= theirsRange[1]; l += 1) theirsMarks.add(l)
+        }
+      }
+
+      const rows = []
+      const byStart = new Map(blocks.map(block => [block.startLine - 1, block]))
+      let lineNo = 0
+      for (let i = 0; i < source.length;) {
+        const block = byStart.get(i)
+        if (!block) {
+          lineNo += 1
+          rows.push({ k: 'line', no: lineNo, text: source[i] })
+          i += 1
+          continue
+        }
+        const choice = choices?.[block.index] || { choice: '', text: '' }
+        const kind = choice.choice || ''
+        let picked = null
+        if (kind === 'ours') picked = block.ours || []
+        else if (kind === 'theirs') picked = block.theirs || []
+        else if (kind === 'both') picked = [...(block.ours || []), ...(block.theirs || [])]
+        else if (kind === 'custom') picked = String(choice.text ?? '').split('\n')
+        rows.push({ k: 'bar', block, kind })
+        if (editing === block.index) rows.push({ k: 'editor', block })
+        if (picked) {
+          if (picked.length === 0) rows.push({ k: 'removed', block, kind })
+          for (const text of picked) {
+            lineNo += 1
+            rows.push({ k: 'block', no: lineNo, text, blockIndex: block.index, tone: kind })
+          }
+        } else {
+          rows.push({ k: 'placeholder', block })
+        }
+        i = block.endLine
+      }
+
+      function startEdit(block) {
+        if (editing === block.index) {
+          setEditing(null)
+          return
+        }
+        const choice = choices?.[block.index]
+        let initial
+        if (choice?.choice === 'custom') initial = choice.text ?? ''
+        else if (choice?.choice === 'ours') initial = (block.ours || []).join('\n')
+        else if (choice?.choice === 'theirs') initial = (block.theirs || []).join('\n')
+        else initial = [...(block.ours || []), ...(block.theirs || [])].join('\n')
+        setDraft(initial)
+        setEditing(block.index)
+      }
+
+      const blockButtons = (block, kind) => h('span', { className: 'cc-mf-btns' },
+        h('button', {
+          type: 'button',
+          className: 'cc-mf-btn' + (kind === 'ours' ? ' is-active' : ''),
+          title: '用当前分支（左侧）这段替换合并结果',
+          onClick: () => onChoice(block.index, 'ours'),
+        }, '采用当前'),
+        h('button', {
+          type: 'button',
+          className: 'cc-mf-btn' + (kind === 'theirs' ? ' is-active' : ''),
+          title: '用传入分支（右侧）这段替换合并结果',
+          onClick: () => onChoice(block.index, 'theirs'),
+        }, '采用传入'),
+        h('button', {
+          type: 'button',
+          className: 'cc-mf-btn' + (kind === 'both' ? ' is-active' : ''),
+          title: '当前和传入两侧内容都保留',
+          onClick: () => onChoice(block.index, 'both'),
+        }, '两侧都保留'),
+        h('button', {
+          type: 'button',
+          className: 'cc-mf-btn' + (kind === 'custom' ? ' is-active' : ''),
+          title: '直接编辑这一段',
+          onClick: () => startEdit(block),
+        }, editing === block.index ? '收起编辑' : kind === 'custom' ? '手改这段' : '编辑这段'))
+
+      const plainLine = (key, no, text, extraClass) => h('div', { key, className: 'cc-mf-line' + (extraClass || '') },
+        h('span', { className: 'cc-mf-no' }, no),
+        h('span', { className: 'cc-mf-text' }, text === '' ? ' ' : text))
+
+      const sideColumn = (tone, title, lines, marks) => h('div', { className: 'cc-mf-col', 'data-tone': tone },
+        h('div', { className: 'cc-mf-head' },
+          h('span', { className: 'cc-mf-dot' }),
+          h('strong', null, title),
+          h('span', { className: 'cc-mf-meta' }, lines ? `${lines.length} 行` : '不可用')),
+        h('div', { className: 'cc-mf-scroll' },
+          lines
+            ? lines.map((text, index) => plainLine(index, index + 1, text, marks.has(index + 1) ? ' is-conflict' : ''))
+            : h('div', { className: 'cc-mf-empty' }, '这一侧没有完整文件内容（文件可能是新增/删除或未能读取），只能通过冲突块处理。')))
+
+      return h('div', { className: 'cc-mf' },
+        sideColumn('ours', '当前分支', oursLines, oursMarks),
+        h('div', { className: 'cc-mf-col', 'data-tone': 'result' },
+          h('div', { className: 'cc-mf-head' },
+            h('strong', null, '合并结果'),
+            h('span', { className: 'cc-mf-meta' }, `${lineNo} 行 · 点按钮替换或编辑这段`),
+            h('span', { className: 'cc-mf-meta cc-mf-meta-right' },
+              `${blocks.filter(block => choices?.[block.index]?.choice).length}/${blocks.length} 处已选`)),
+          h('div', { className: 'cc-mf-scroll' }, rows.map((row, index) => {
+            if (row.k === 'bar') {
+              return h('div', { key: index, className: 'cc-mf-bar', 'data-kind': row.kind || 'none' },
+                h('span', { className: 'cc-mf-bar-label' }, `冲突 ${row.block.index + 1}`),
+                row.kind
+                  ? h('span', { className: 'cc-mf-bar-choice' }, MERGE_CHOICE_LABELS[row.kind] || row.kind)
+                  : h('span', { className: 'cc-mf-bar-choice is-empty' }, `文件第 ${row.block.startLine}-${row.block.endLine} 行 · 未选择`),
+                blockButtons(row.block, row.kind))
+            }
+            if (row.k === 'editor') {
+              return h('div', { key: index, className: 'cc-mf-editor-wrap' },
+                h('textarea', {
+                  className: 'cc-mf-editor',
+                  value: draft,
+                  rows: Math.max(4, Math.min(24, draft.split('\n').length + 1)),
+                  spellCheck: false,
+                  'aria-label': `第 ${row.block.index + 1} 处冲突的自定义结果`,
+                  onChange: event => setDraft(event.target.value),
+                  onKeyDown: event => {
+                    if (event.key !== 'Tab') return
+                    event.preventDefault()
+                    const input = event.target
+                    const at = input.selectionStart
+                    const next = draft.slice(0, at) + '    ' + draft.slice(input.selectionEnd)
+                    setDraft(next)
+                    requestAnimationFrame(() => {
+                      input.selectionStart = at + 4
+                      input.selectionEnd = at + 4
+                    })
+                  },
+                }),
+                h('div', { className: 'cc-mf-editor-actions' },
+                  h(Button, { size: 'sm', onClick: () => setEditing(null) }, '取消'),
+                  h(Button, {
+                    size: 'sm',
+                    tone: 'primary',
+                    onClick: () => {
+                      onCustom(row.block.index, draft)
+                      setEditing(null)
+                    },
+                  }, '保存这段')))
+            }
+            if (row.k === 'removed') {
+              return h('div', { key: index, className: 'cc-mf-removed' },
+                `冲突 ${row.block.index + 1} · ${MERGE_CHOICE_LABELS[row.kind] || row.kind}：这一侧没有内容，这几行被删除`)
+            }
+            if (row.k === 'placeholder') {
+              return h('div', { key: index, className: 'cc-mf-placeholder' },
+                h('span', null, `冲突 ${row.block.index + 1} 还没选择（当前 ${row.block.ours?.length || 0} 行 / 传入 ${row.block.theirs?.length || 0} 行）：点上方按钮让这段内容进入合并结果，或点「编辑这段」自己写。`))
+            }
+            if (row.k === 'block') {
+              return plainLine(index, row.no, row.text, ` cc-mf-block-line is-${row.tone}`)
+            }
+            return plainLine(index, row.no, row.text, '')
+          }))),
+        sideColumn('theirs', '传入分支', theirsLines, theirsMarks))
+    }
+
     function ConflictsPane({
       repo, conflictFiles, conflictState, choices, busy,
       onSelect, onChoice, onCustom, onApply, onAi, onWhole, onSetAll, onManual,
@@ -8452,7 +8676,7 @@ window.__ModuleLoader__.load({
             h(Button, {
               size: 'sm',
               icon: 'file',
-              onClick: () => setManualDraft(data?.content || ''),
+              onClick: () => setManualDraft(mergePreviewText(data, blocks, choices)),
               disabled: Boolean(busy) || !data || data.binary || data.tooLarge,
               title: data?.tooLarge ? '文件大于 1.5MB，无法在面板中编辑'
                 : data?.binary ? '二进制文件不支持手动编辑' : '直接编辑整份文件（像 IDEA 一样手改后应用）',
@@ -8481,13 +8705,16 @@ window.__ModuleLoader__.load({
               h(Button, { size: 'sm', onClick: () => onSetAll('ours') }, '全部采用当前'),
               h(Button, { size: 'sm', onClick: () => onSetAll('theirs') }, '全部采用传入')))
 
-        const blockNodes = blocks.map(block => h(ConflictBlock, {
-          key: block.index,
-          block,
-          choice: choices[block.index] || { choice: '', text: '' },
-          onChoice: choice => onChoice(block.index, choice),
-          onCustom: text => onCustom(block.index, text),
-        }))
+        const hasWholeSides = Boolean(data.sides && (typeof data.sides.ours === 'string' || typeof data.sides.theirs === 'string'))
+        const blockNodes = hasWholeSides && !data.binary && blocks.length > 0
+          ? h(FullFileMerge, { data, blocks, choices, onChoice, onCustom })
+          : blocks.map(block => h(ConflictBlock, {
+            key: block.index,
+            block,
+            choice: choices[block.index] || { choice: '', text: '' },
+            onChoice: choice => onChoice(block.index, choice),
+            onCustom: text => onCustom(block.index, text),
+          }))
 
         const footer = h('div', { className: 'cc-conflict-footer' },
           h('div', { className: 'cc-muted' },
@@ -10134,6 +10361,42 @@ window.__ModuleLoader__.load({
       .cc-code-line { display: flex; min-width: max-content; }
       .cc-line-no { width: 34px; flex: none; text-align: right; padding-right: 9px; color: var(--cc-muted); user-select: none; font-size: 10px; opacity: .8; }
       .cc-line-text { padding-right: 10px; white-space: pre; }
+      .cc-mf { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 1fr); gap: 1px; background: var(--cc-line); border: 1px solid var(--cc-line); border-radius: 9px; overflow: hidden; height: min(70vh, 780px); }
+      .cc-conflict-focus .cc-mf { height: calc(100vh - 232px); min-height: 420px; }
+      .cc-mf-col { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--cc-surface); }
+      .cc-mf-head { flex: none; display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px; border-bottom: 1px solid var(--cc-line); font-size: 11px; color: var(--cc-muted); background: color-mix(in srgb, var(--cc-ink) 2.5%, var(--cc-raised)); white-space: nowrap; overflow: hidden; }
+      .cc-mf-head strong { flex: none; font-size: 11.5px; font-weight: 650; }
+      .cc-mf-col[data-tone=ours] .cc-mf-head strong { color: var(--cc-ok); }
+      .cc-mf-col[data-tone=theirs] .cc-mf-head strong { color: var(--cc-accent); }
+      .cc-mf-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--cc-ok); flex: none; }
+      .cc-mf-col[data-tone=theirs] .cc-mf-dot { background: var(--cc-accent); }
+      .cc-mf-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--cc-faint); font-size: 10px; }
+      .cc-mf-meta-right { margin-left: auto; flex: none; }
+      .cc-mf-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 4px 0 10px; background: var(--cc-surface); }
+      .cc-mf-line { display: flex; min-width: max-content; font: 11.5px/1.55 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; }
+      .cc-mf-no { width: 38px; flex: none; padding-right: 9px; text-align: right; color: var(--cc-faint); font-size: 10px; user-select: none; line-height: 1.78; }
+      .cc-mf-text { white-space: pre; padding-right: 12px; color: var(--cc-ink); }
+      .cc-mf-col[data-tone=ours] .cc-mf-line.is-conflict { background: color-mix(in srgb, var(--cc-ok) 14%, transparent); }
+      .cc-mf-col[data-tone=theirs] .cc-mf-line.is-conflict { background: color-mix(in srgb, var(--cc-accent) 13%, transparent); }
+      .cc-mf-empty { padding: 14px 12px; color: var(--cc-muted); font-size: 11px; line-height: 1.6; }
+      .cc-mf-bar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 5px 8px; margin: 4px 0; background: color-mix(in srgb, var(--cc-warn) 10%, var(--cc-raised)); border-top: 1px solid color-mix(in srgb, var(--cc-warn) 30%, var(--cc-line)); border-bottom: 1px solid color-mix(in srgb, var(--cc-warn) 30%, var(--cc-line)); }
+      .cc-mf-bar-label { font-size: 10.5px; font-weight: 700; color: var(--cc-warn); white-space: nowrap; }
+      .cc-mf-bar-choice { min-width: 0; font-size: 10px; color: var(--cc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-mf-bar-choice.is-empty { color: var(--cc-warn); }
+      .cc-mf-btns { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; flex: none; }
+      .cc-mf-btn { border: 1px solid var(--cc-line); background: var(--cc-surface); color: var(--cc-muted); border-radius: 5px; height: 22px; padding: 0 7px; cursor: pointer; font-size: 10.5px; white-space: nowrap; }
+      .cc-mf-btn:hover { color: var(--cc-ink); background: color-mix(in srgb, var(--cc-ink) 5%, transparent); }
+      .cc-mf-btn.is-active { color: var(--cc-ink); border-color: var(--cc-line-strong); background: color-mix(in srgb, var(--cc-ink) 9%, transparent); font-weight: 650; }
+      .cc-mf-placeholder { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 2px 8px 6px; padding: 7px 9px; border: 1px dashed color-mix(in srgb, var(--cc-warn) 45%, var(--cc-line)); border-radius: 7px; background: var(--cc-warn-soft); color: var(--cc-warn); font-size: 10.5px; line-height: 1.5; }
+      .cc-mf-placeholder .cc-mf-btns { margin-left: auto; }
+      .cc-mf-removed { margin: 2px 8px 6px; padding: 5px 8px; border: 1px solid var(--cc-line); border-radius: 6px; background: color-mix(in srgb, var(--cc-ink) 3%, transparent); color: var(--cc-muted); font-size: 10.5px; }
+      .cc-mf-block-line { background: color-mix(in srgb, var(--cc-ok) 11%, transparent); }
+      .cc-mf-block-line.is-theirs { background: color-mix(in srgb, var(--cc-accent) 10%, transparent); }
+      .cc-mf-block-line.is-both { background: color-mix(in srgb, var(--cc-ok) 8%, transparent); }
+      .cc-mf-block-line.is-custom { background: color-mix(in srgb, var(--cc-ink) 5%, transparent); }
+      .cc-mf-editor-wrap { margin: 4px 8px 8px; border: 1px solid var(--cc-line); border-radius: 7px; overflow: hidden; background: var(--cc-surface); }
+      .cc-mf-editor { display: block; width: 100%; border: 0; outline: none; resize: vertical; padding: 6px 8px; font: 11.5px/1.55 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; tab-size: 4; white-space: pre; overflow: auto; background: var(--cc-surface); color: var(--cc-ink); }
+      .cc-mf-editor-actions { display: flex; justify-content: flex-end; gap: 6px; padding: 5px 7px; border-top: 1px solid var(--cc-line); background: var(--cc-sunken); }
       .cc-block-full-toggle { flex: none; border: 1px solid var(--cc-line); background: var(--cc-surface); color: var(--cc-muted); border-radius: 5px; height: 22px; padding: 0 7px; cursor: pointer; font-size: 10.5px; white-space: nowrap; }
       .cc-block-full-toggle:hover { color: var(--cc-ink); background: color-mix(in srgb, var(--cc-ink) 5%, transparent); }
       .cc-block-full-toggle.is-active { color: var(--cc-accent); border-color: color-mix(in srgb, var(--cc-accent) 40%, transparent); background: var(--cc-accent-soft); font-weight: 650; }
@@ -10386,6 +10649,8 @@ window.__ModuleLoader__.load({
         .cc-layout { grid-template-columns: 238px minmax(0, 1fr); }
         .cc-conflicts { grid-template-columns: 180px minmax(0, 1fr); }
         .cc-block-columns { grid-template-columns: minmax(0,1fr); }\n        .cc-merge { grid-template-columns: minmax(0, 1fr); }
+        .cc-mf { grid-template-columns: minmax(0, 1fr); height: auto; }
+        .cc-mf-scroll { max-height: 42vh; }
         .cc-header { flex-wrap: wrap; }
         .cc-view-tabs { order: 3; flex: 1 1 100%; justify-content: center; }
         .cc-search-hints { grid-template-columns: repeat(2, minmax(0, 1fr)); }

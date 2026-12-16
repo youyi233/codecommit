@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.54.0] - 2026-12-16
+
+### Added
+
+- **IDEA 风格整文件三栏合并视图**：冲突页不再只列冲突块，而是并排展示
+  左=当前分支完整文件、中=整份合并结果、右=传入分支完整文件，三栏各自滚动看全文，
+  冲突段落在三栏内高亮标出；中栏冲突位置直接带「采用当前 / 采用传入 / 两侧都保留 / 编辑这段」
+  按钮，点一下就把那一侧内容放进结果，也支持就地编辑该段（Tab 缩进）、未选择时显示占位提示，
+  全部选完可「仅应用 / 应用并标记已解决」。
+- **手动编辑整文件**预填当前已合并的结果（未选块保留冲突标记），且冲突块两侧完整文件读取失败时回退到原冲突块视图。
+
 ## [1.53.1] - 2026-12-16
 
 ### Fixed
