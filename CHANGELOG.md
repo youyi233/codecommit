@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.52.4] - 2026-12-16
+
+### Fixed
+
+- **AI 冲突结果弹窗底部操作栏固定**：`应用 AI 方案` / `取消` 移出滚动区域、固定在弹窗底部，
+  代码差异再长也不用往下翻找按钮。
+
 ## [1.52.3] - 2026-12-16
 
 ### Fixed

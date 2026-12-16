@@ -9177,12 +9177,12 @@ window.__ModuleLoader__.load({
                   maxHeight: Math.round((window.innerHeight || 900) * 0.44),
                   highlights,
                 }))
-              : h('pre', { className: 'cc-ai-preview' }, state.data.content),
-            h('div', { className: 'cc-ai-footer' },
-              h('span', { className: 'cc-muted' }, '请检查合并逻辑，尤其是删除、重命名和配置项。'),
-              h('div', { className: 'cc-inline-actions' },
-                h(Button, { onClick: onClose }, '取消'),
-                h(Button, { tone: 'ai', icon: 'check', onClick: onApply, disabled: busy }, busy ? '应用中…' : '应用 AI 方案')))) : null))
+              : h('pre', { className: 'cc-ai-preview' }, state.data.content)) : null,
+          state.data ? h('div', { className: 'cc-ai-footer' },
+            h('span', { className: 'cc-muted' }, '请检查合并逻辑，尤其是删除、重命名和配置项。'),
+            h('div', { className: 'cc-inline-actions' },
+              h(Button, { onClick: onClose }, '取消'),
+              h(Button, { tone: 'ai', icon: 'check', onClick: onApply, disabled: busy }, busy ? '应用中…' : '应用 AI 方案'))) : null))
     }
 
     // Only keep the changed rows plus a couple of neighbours; long stretches of
@@ -10270,7 +10270,7 @@ window.__ModuleLoader__.load({
       .cc-ai-stat b.is-add { color: var(--cc-ok); background: var(--cc-ok-soft); }
       .cc-ai-stat b.is-del { color: var(--cc-danger); background: var(--cc-danger-soft); }
       .cc-ai-diff { margin-top: 9px; border: 1px solid var(--cc-line); border-radius: 8px; overflow: hidden; background: var(--cc-raised); }
-      .cc-ai-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+      .cc-ai-footer { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 11px 15px; border-top: 1px solid var(--cc-line); background: var(--cc-raised); }
       .cc-confirm-card { width: min(420px, 94%); }
       .cc-confirm-body { margin: 0; padding: 15px; font-size: 12.5px; line-height: 1.6; color: var(--cc-faint); }
       .cc-confirm-actions { display: flex; justify-content: flex-end; gap: 7px; padding: 0 15px 15px; }
