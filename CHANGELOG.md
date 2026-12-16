@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.49.0] - 2026-12-16
+
+### Added
+
+- **批量优选先选提交**：新增「读取提交记录」阶段，逐仓库展开未优选提交列表（标题、短哈希、
+  作者、日期）勾选后再优选；默认不勾选，支持单仓库/全局全选；源分支变更只重置该行。
+  进度条覆盖分支读取、提交读取、优选执行三段。
+- **分支批量同步**：新增 `gitSyncBranches` 与 `POST /branch/sync`（工具 `branchsync`），
+  每仓库只 fetch 一次并快进所有落后分支。切换分支弹窗新增 **同步落后分支（N）** 按钮；
+  批量页头新增 **批量同步**，逐仓库执行并带进度条与结果汇总。
+
 ## [1.48.1] - 2026-12-16
 
 ### Fixed

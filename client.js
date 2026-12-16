@@ -1276,6 +1276,7 @@ window.__ModuleLoader__.load({
       const [mavenState, setMavenState] = useState(null)
       const [batchPick, setBatchPick] = useState(null)
       const [batchBranch, setBatchBranch] = useState(null)
+      const [batchSync, setBatchSync] = useState(null)
       const [batchMaven, setBatchMaven] = useState(null)
       const [updateState, setUpdateState] = useState(null)
       const [tasks, setTasks] = useState({ maven: [], batch: null })
@@ -1501,13 +1502,15 @@ window.__ModuleLoader__.load({
           else if (compareState) setCompareState(null)
           else if (mavenState) setMavenState(null)
           else if (batchPick) setBatchPick(null)
+          else if (batchSync) setBatchSync(null)
+          else if (batchBranch) setBatchBranch(null)
           else if (batchMaven) setBatchMaven(null)
           else if (updateState) setUpdateState(null)
           else if (diffState) setDiffState(null)
         }
         window.addEventListener('keydown', handler)
         return () => window.removeEventListener('keydown', handler)
-      }, [confirmState, precheckState, aiState, batchReport, branchState, compareState, mavenState, batchPick, batchMaven, batchBranch, updateState, diffState])
+      }, [confirmState, precheckState, aiState, batchReport, branchState, compareState, mavenState, batchPick, batchMaven, batchBranch, batchSync, updateState, diffState])
 
       // The task bar keeps polling while something is building, even after the
       // dialog is closed: Maven and the batch queue live in the host process,
@@ -2171,6 +2174,41 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /**
+       * Fetch once and fast-forward every behind local branch of this repo in
+       * one go; the right-click menu only updates one branch at a time.
+       */
+      async function syncBranchDialog() {
+        const repo = branchState?.repo
+        if (!repo) return
+        setBranchState(current => current ? { ...current, busy: 'sync', error: '' } : null)
+        try {
+          const result = await api('/branch/sync', { repo })
+          const updated = (result.branches || []).filter(item => item.status === 'updated')
+          const counts = result.counts || {}
+          const notes = []
+          if (updated.length > 0) {
+            const names = updated.slice(0, 5).map(item => `${item.branch} ↑${item.behind}`).join('、')
+            notes.push(`已同步 ${updated.length} 个分支：${names}${updated.length > 5 ? ' 等' : ''}`)
+          } else {
+            notes.push('没有落后的本地分支')
+          }
+          if (counts.diverged) notes.push(`${counts.diverged} 个分叉未动`)
+          if (counts.failed) notes.push(`${counts.failed} 个失败`)
+          if (counts.skipped) notes.push(`${counts.skipped} 个跳过`)
+          showToast(notes.join('；'), counts.failed ? 'error' : 'success')
+        } catch (syncError) {
+          showToast(`同步分支失败：${syncError.message}`, 'error')
+        } finally {
+          try {
+            const data = await api('/branches', { repo })
+            setBranchState(current => current ? { ...current, loading: false, data, busy: '' } : null)
+          } catch {
+            setBranchState(current => current ? { ...current, busy: '' } : null)
+          }
+        }
+      }
+
       function openMaven(repoPath) {
         setMavenState({ repo: repoPath })
         setTaskWatch(true)
@@ -2691,6 +2729,7 @@ window.__ModuleLoader__.load({
                     onBatchPick: () => setBatchPick({ repos: batchRepos }),
                     onBatchMaven: () => setBatchMaven({ repos: batchRepos }),
                     onBatchBranch: () => setBatchBranch({ repos: batchRepos }),
+                    onBatchSync: () => setBatchSync({ repos: batchRepos }),
                   })
                   : h('div', { className: 'cc-changes-view' },
               !scan && scanning ? h('div', { className: 'cc-center' }, h(Spinner, { label: '正在扫描工作区…' })) : null,
@@ -2871,6 +2910,7 @@ window.__ModuleLoader__.load({
             onClose: () => setBranchState(null),
             onCheckout: checkoutBranch,
             onUpdate: updateBranch,
+            onSync: syncBranchDialog,
             onCreate: createBranch,
           }) : null,
           compareState ? h(CompareDialog, {
@@ -2890,6 +2930,11 @@ window.__ModuleLoader__.load({
               setBatchBranch(null)
               void refreshAfterAction()
             },
+          }) : null,
+          batchSync ? h(BatchSyncDialog, {
+            repos: batchSync.repos,
+            onClose: () => setBatchSync(null),
+            onDone: () => { void refreshAfterAction() },
           }) : null,
           batchPick ? h(BatchPickDialog, {
             repos: batchPick.repos,
@@ -3377,7 +3422,7 @@ window.__ModuleLoader__.load({
             saving ? '保存中…' : '保存配置')))
     }
 
-    function BranchDialog({ state, onClose, onCheckout, onUpdate, onCreate }) {
+    function BranchDialog({ state, onClose, onCheckout, onUpdate, onSync, onCreate }) {
       const [query, setQuery] = useState('')
       const [stash, setStash] = useState(false)
       const [menu, setMenu] = useState(null)
@@ -3520,6 +3565,11 @@ window.__ModuleLoader__.load({
             h('em', null, state.busy === branch ? '切换中…' : '远程')))))
       }
 
+      const behindSyncCount = (data?.local || []).filter(branch => {
+        const info = tracking[branch] || {}
+        return (info.behind || 0) > 0 && !(info.ahead > 0) && !info.gone
+      }).length
+
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '切换分支' },
         h('div', { className: 'cc-overlay-card cc-branch-card' },
           h('div', { className: 'cc-overlay-head' },
@@ -3531,7 +3581,15 @@ window.__ModuleLoader__.load({
           h('div', { className: 'cc-branch-body' }, content),
           h('div', { className: 'cc-branch-footer' },
             h('span', { className: 'cc-muted' }, '右键本地分支：从这里新建分支，或拉取最新（先 fetch 再快进，不切换分支）；标记是上次 fetch 的结果。'),
-            h(Button, { onClick: onClose }, '关闭'))),
+            h('div', { className: 'cc-inline-actions' },
+              h(Button, {
+                onClick: () => onSync?.(),
+                disabled: Boolean(state.busy) || !(data?.local || []).length,
+                title: '先 fetch 一次，再把所有落后的本地分支一起快进到上游；领先或分叉的分支不会动',
+              }, state.busy === 'sync'
+                ? '同步中…'
+                : `同步落后分支${behindSyncCount ? `（${behindSyncCount}）` : ''}`),
+              h(Button, { onClick: onClose }, '关闭')))),
         creator ? h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '新建分支' },
           h('form', {
             className: 'cc-overlay-card cc-branch-card cc-branch-create',
@@ -3759,6 +3817,127 @@ window.__ModuleLoader__.load({
                 onClick: () => run('switch'),
                 disabled: Boolean(running) || gitRepos.length === 0,
               }, running === 'switch' ? '处理中…' : '统一切换到同名分支')))))
+    }
+
+    /**
+     * Fetch every selected repo once and fast-forward all behind local
+     * branches. One repo's fetch failure stays on that row; the rest continue.
+     */
+    function BatchSyncDialog({ repos, onClose, onDone }) {
+      const [rows, setRows] = useState(() => repos.map(repo => ({
+        path: repo.path,
+        name: repo.name,
+        kind: repo.kind,
+        status: repo.kind === 'git' ? 'idle' : 'skipped',
+        note: repo.kind === 'git' ? '等待同步' : 'SVN 工作副本，跳过',
+      })))
+      const [running, setRunning] = useState(false)
+      const [error, setError] = useState('')
+      const alive = useRef(true)
+      useEffect(() => () => { alive.current = false }, [])
+
+      const gitRepos = rows.filter(row => row.kind === 'git')
+      const settled = rows.filter(row => ['done', 'warn', 'same', 'failed', 'skipped'].includes(row.status)).length
+      const pct = Math.round((settled / (rows.length || 1)) * 100)
+      const activeRow = rows.find(row => row.status === 'running') || null
+
+      const patch = (path, next) => setRows(current => current.map(row => (
+        row.path === path ? { ...row, ...next } : row
+      )))
+
+      async function start() {
+        if (running) return
+        setRunning(true)
+        setError('')
+        for (const row of rows) {
+          if (!alive.current) return
+          if (row.kind !== 'git') {
+            patch(row.path, { status: 'skipped', note: 'SVN 工作副本，跳过' })
+            continue
+          }
+          patch(row.path, { status: 'running', note: '先 fetch，再把落后的本地分支快进…' })
+          try {
+            const result = await api('/branch/sync', { repo: row.path })
+            const counts = result.counts || {}
+            const updated = (result.branches || []).filter(item => item.status === 'updated')
+            const notes = []
+            if (updated.length > 0) {
+              const names = updated.slice(0, 4).map(item => `${item.branch} ↑${item.behind}`).join('、')
+              notes.push(`更新 ${updated.length} 个分支：${names}${updated.length > 4 ? ' 等' : ''}`)
+            }
+            if (counts.diverged) notes.push(`分叉 ${counts.diverged} 个未动`)
+            if (counts.failed) notes.push(`失败 ${counts.failed} 个`)
+            if (counts.skipped) notes.push(`跳过 ${counts.skipped} 个`)
+            if (updated.length === 0 && !counts.diverged && !counts.failed) {
+              notes.push(`已是最新（${counts.synced || 0} 个分支）`)
+            }
+            patch(row.path, {
+              status: updated.length > 0 ? 'done'
+                : counts.failed || counts.diverged ? 'warn' : 'same',
+              note: notes.join(' · '),
+            })
+          } catch (syncError) {
+            patch(row.path, { status: 'failed', note: syncError.message })
+          }
+        }
+        if (!alive.current) return
+        setRunning(false)
+        onDone?.()
+      }
+
+      const statusLabel = status => status === 'running' ? '同步中'
+        : status === 'done' ? '已同步'
+          : status === 'same' ? '已是最新'
+            : status === 'warn' ? '有未同步项'
+              : status === 'failed' ? '失败'
+                : status === 'skipped' ? '跳过' : '等待'
+
+      return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '批量同步分支' },
+        h('div', { className: 'cc-overlay-card cc-batch-branch-card' },
+          h('div', { className: 'cc-overlay-head' },
+            h('div', null,
+              h('strong', null, '批量同步分支'),
+              h('p', null, `${gitRepos.length} 个 Git 仓库：每个仓库 fetch 一次，再把所有落后的本地分支快进到上游`)),
+            h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭批量同步' },
+              h(Icon, { name: 'close', size: 17 }))),
+          h('div', { className: 'cc-branch-body' },
+            error ? h('div', { className: 'cc-banner cc-banner-error', role: 'alert' },
+              h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
+            running ? h('div', { className: 'cc-batch-progress', role: 'status', 'aria-live': 'polite' },
+              h('div', { className: 'cc-batch-progress-head' },
+                h('span', null, `正在同步 ${settled}/${rows.length}${activeRow ? ` · ${activeRow.name}` : ''}`),
+                h('span', { className: 'cc-batch-progress-pct' }, `${pct}%`)),
+              h('div', {
+                className: 'cc-batch-progress-track',
+                role: 'progressbar',
+                'aria-valuemin': 0,
+                'aria-valuemax': 100,
+                'aria-valuenow': pct,
+              }, h('i', { style: { width: `${Math.max(pct, activeRow ? 4 : 0)}%` } })),
+              activeRow ? h('small', { className: 'cc-batch-progress-note' }, activeRow.note) : null) : null,
+            h('div', { className: 'cc-batch-branch-list' },
+              rows.map(row => h('div', {
+                key: row.path,
+                className: 'cc-batch-branch-row is-' + (
+                  row.status === 'failed' || row.status === 'warn' ? 'failed'
+                    : row.status === 'done' ? 'ok' : 'skip'
+                ),
+              },
+              h('strong', { title: row.path }, row.name),
+              h('span', { className: 'cc-batch-branch-state' }, statusLabel(row.status)),
+              h('span', { className: 'cc-batch-branch-msg', title: row.note }, row.note)))))),
+          h('div', { className: 'cc-branch-footer' },
+            h('span', { className: 'cc-muted' }, running
+              ? `已处理 ${settled}/${rows.length}`
+              : '只快进落后且没有本地领先提交的分支；领先/分叉的分支不会被动。'),
+            h('div', { className: 'cc-inline-actions' },
+              h(Button, { onClick: onClose }, '关闭'),
+              h(Button, {
+                tone: 'primary',
+                icon: 'cloud',
+                onClick: start,
+                disabled: running || gitRepos.length === 0,
+              }, running ? '同步中…' : `开始同步 ${gitRepos.length} 个仓库`))))
     }
 
     function MavenDialog({ repo, onClose, onDone }) {
@@ -4951,7 +5130,9 @@ window.__ModuleLoader__.load({
 
     // Multi-repo cherry-pick. Each repo keeps its own source branch, but the
     // common branch names are picked up automatically so the usual "everyone
-    // follows sh-main" case needs no setup.
+    // follows sh-main" case needs no setup. Commits are never picked blindly:
+    // the dialog first reads each repo's unpicked commits, then only runs the
+    // ones the user ticked.
     function BatchPickDialog({ repos, onClose, onDone }) {
       const initialRow = repo => ({
         path: repo.path,
@@ -4962,10 +5143,16 @@ window.__ModuleLoader__.load({
         error: '',
         status: 'idle',
         note: '等待读取分支…',
+        commits: null,
+        selected: [],
+        expanded: false,
       })
       const [rows, setRows] = useState(() => repos.map(initialRow))
       const [loadedCount, setLoadedCount] = useState(0)
       const [loading, setLoading] = useState(true)
+      const [readTotal, setReadTotal] = useState(0)
+      const [readDone, setReadDone] = useState(0)
+      const [preparing, setPreparing] = useState(false)
       const [running, setRunning] = useState(false)
       const [error, setError] = useState('')
       const alive = useRef(true)
@@ -4988,24 +5175,15 @@ window.__ModuleLoader__.load({
                   .map(branch => branch.replace(/^origin\//, '')))]
                   .filter(branch => branch && branch !== data.current)
                 row = {
-                  path: repo.path,
-                  name: repo.name,
+                  ...initialRow(repo),
                   current: data.current || repo.branch || '',
                   options: names,
-                  source: '',
-                  error: '',
-                  status: 'idle',
                   note: names.length ? '等待' : '没有可选的源分支',
                 }
               } catch (branchError) {
                 row = {
-                  path: repo.path,
-                  name: repo.name,
-                  current: repo.branch || '',
-                  options: [],
-                  source: '',
+                  ...initialRow(repo),
                   error: branchError.message,
-                  status: 'idle',
                   note: '读取分支失败',
                 }
               }
@@ -5041,51 +5219,138 @@ window.__ModuleLoader__.load({
         return () => { active = false }
       }, [])
 
-      const ready = rows.filter(row => row.source && !row.error)
       const patch = (path, next) => setRows(current => current.map(row => (
         row.path === path ? { ...row, ...next } : row
       )))
 
+      const pendingRead = rows.filter(row => (
+        row.source && !row.error && row.commits === null && row.status !== 'empty'
+      ))
+      const selectedCount = rows.reduce((sum, row) => sum + (row.selected?.length || 0), 0)
+      const selectedRepoCount = rows.filter(row => (row.selected?.length || 0) > 0).length
+      const allSelectable = rows.filter(row => row.commits?.length > 0)
+      const everySelected = allSelectable.length > 0
+        && allSelectable.every(row => (row.selected?.length || 0) === row.commits.length)
+      const runTargets = rows.filter(row => (row.selected?.length || 0) > 0)
+      const settledRun = runTargets.filter(row => row.status === 'done' || row.status === 'failed').length
+      const doneRepoCount = rows.filter(row => row.status === 'done').length
+
+      // Phase 1b: read each repo's compare result and keep only the commits
+      // that still need picking. Nothing is ticked automatically.
+      async function readCommits() {
+        const targets = rows.filter(row => (
+          row.source && !row.error && row.commits === null && row.status !== 'empty'
+        ))
+        if (targets.length === 0) return
+        setPreparing(true)
+        setError('')
+        setReadTotal(targets.length)
+        setReadDone(0)
+        const queue = [...targets]
+        let finished = 0
+        const worker = async () => {
+          while (alive.current && queue.length > 0) {
+            const row = queue.shift()
+            patch(row.path, {
+              status: 'reading',
+              note: `读取 ${row.source} 的未优选提交…`,
+              expanded: false,
+            })
+            try {
+              const compare = await api('/branch/compare', { repo: row.path, branch: row.source })
+              if (!alive.current) return
+              const all = compare.commits || []
+              const candidates = all.filter(commit => (
+                !commit.picked && !commit.likelyPicked && !commit.skipped && !commit.isMerge
+              ))
+              const skipped = all.length - candidates.length
+              patch(row.path, {
+                commits: candidates,
+                selected: [],
+                status: candidates.length ? 'ready' : 'empty',
+                note: candidates.length
+                  ? `待优选 ${candidates.length} 个提交${skipped ? `（跳过 ${skipped} 个已优选/无需/合并）` : ''}`
+                  : '没有待优选的提交',
+                expanded: false,
+              })
+            } catch (readError) {
+              if (!alive.current) return
+              patch(row.path, {
+                commits: null,
+                selected: [],
+                status: 'failed',
+                note: `读取提交失败：${readError.message}`,
+              })
+            }
+            finished += 1
+            if (alive.current) setReadDone(finished)
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(3, targets.length) }, worker))
+        if (!alive.current) return
+        setPreparing(false)
+      }
+
+      function toggleCommit(path, hash) {
+        setRows(current => current.map(row => {
+          if (row.path !== path) return row
+          const has = row.selected.includes(hash)
+          return {
+            ...row,
+            selected: has ? row.selected.filter(item => item !== hash) : [...row.selected, hash],
+          }
+        }))
+      }
+
+      function toggleRowAll(path) {
+        setRows(current => current.map(row => {
+          if (row.path !== path || !row.commits?.length) return row
+          const every = (row.selected?.length || 0) === row.commits.length
+          return { ...row, selected: every ? [] : row.commits.map(commit => commit.hash) }
+        }))
+      }
+
+      function toggleAllRows() {
+        const all = rows.filter(row => row.commits?.length > 0)
+        if (all.length === 0) return
+        const every = all.every(row => (row.selected?.length || 0) === row.commits.length)
+        setRows(current => current.map(row => {
+          if (!row.commits?.length) return row
+          return { ...row, selected: every ? [] : row.commits.map(commit => commit.hash) }
+        }))
+      }
+
       async function start() {
+        const targets = rows.filter(row => (row.selected?.length || 0) > 0)
+        if (targets.length === 0) return
         setRunning(true)
         setError('')
-        for (const row of rows) {
+        for (const row of targets) {
           if (!alive.current) return
-          if (!row.source) {
-            patch(row.path, { status: 'failed', note: row.error || '没有可选的源分支' })
-            continue
-          }
-          patch(row.path, { status: 'running', note: `对比 ${row.source} 的未优选提交…` })
+          const hashes = row.commits
+            ? row.commits.filter(commit => row.selected.includes(commit.hash)).map(commit => commit.hash)
+            : [...row.selected]
+          patch(row.path, {
+            status: 'running',
+            note: `优选中 ${hashes.length} 个提交…`,
+            expanded: false,
+          })
           try {
-            const compare = await api('/branch/compare', { repo: row.path, branch: row.source })
-            const candidates = (compare.commits || []).filter(commit => (
-              !commit.picked && !commit.likelyPicked && !commit.skipped && !commit.isMerge
-            ))
-            if (candidates.length === 0) {
-              patch(row.path, { status: 'empty', note: '没有待优选的提交' })
-              continue
-            }
-            patch(row.path, {
-              status: 'running',
-              note: `优选中 ${candidates.length} 个提交…`,
-            })
-            const result = await api('/cherry-pick', {
-              repo: row.path,
-              commits: candidates.map(commit => commit.hash),
-            })
+            const result = await api('/cherry-pick', { repo: row.path, commits: hashes })
             if (result?.conflicted || result?.ok === false) {
               // A conflict leaves the repo mid-cherry-pick; running the next one
               // would only spread the damage, so stop and hand control back.
-              patch(row.path, { status: 'failed', note: '优选中途冲突，已停止后续仓库' })
+              patch(row.path, { status: 'failed', note: '优选中途冲突，已停止后续仓库', selected: [] })
               setError(`${row.name} 优选时发生冲突，请先在这个仓库解决冲突，再继续其它仓库。`)
               break
             }
             patch(row.path, {
               status: 'done',
-              note: `已优选 ${result?.picked?.length || candidates.length} 个提交`,
+              note: `已优选 ${result?.picked?.length || hashes.length} 个提交`,
+              selected: [],
             })
           } catch (pickError) {
-            patch(row.path, { status: 'failed', note: pickError.message })
+            patch(row.path, { status: 'failed', note: pickError.message, selected: [] })
             setError(`${row.name} 优选失败：${pickError.message}`)
             break
           }
@@ -5098,26 +5363,56 @@ window.__ModuleLoader__.load({
       const statusText = status => status === 'done' ? '已优选'
         : status === 'failed' ? '失败'
           : status === 'empty' ? '无需优选'
-            : status === 'running' ? '进行中' : '等待'
+            : status === 'ready' ? '待选'
+              : status === 'reading' ? '读取中…'
+                : status === 'running' ? '进行中' : '等待'
 
-      // One overview bar for both phases: branch discovery and the pick run.
-      // Per-repo work can take a while on big Maven modules, so the dialog
-      // must move instead of looking frozen or empty.
+      // One overview bar covers all three slow phases: branch discovery,
+      // reading commit records, and the cherry-pick run itself.
       const total = rows.length || 1
-      const settled = rows.filter(row => ['done', 'empty', 'failed'].includes(row.status)).length
-      const pickedRows = rows.filter(row => row.status === 'done').length
+      const readingRow = rows.find(row => row.status === 'reading') || null
       const runningRow = rows.find(row => row.status === 'running') || null
-      const activePhase = loading || running
-      const progressValue = loading ? loadedCount : settled
-      const progressPct = Math.max(0, Math.min(100, Math.round((progressValue / total) * 100)))
+      const activePhase = loading || preparing || running
+      const progressValue = loading ? loadedCount : preparing ? readDone : settledRun
+      const progressTotal = loading ? total : preparing ? (readTotal || 1) : (runTargets.length || 1)
+      const progressPct = Math.max(0, Math.min(100, Math.round((progressValue / progressTotal) * 100)))
       const progressText = loading
         ? `正在读取仓库分支 ${loadedCount}/${rows.length}`
-        : `正在优选 ${settled}/${rows.length}${runningRow ? ` · ${runningRow.name}` : ''}`
+        : preparing
+          ? `正在读取待优选提交 ${readDone}/${readTotal}${readingRow ? ` · ${readingRow.name}` : ''}`
+          : `正在优选 ${settledRun}/${runTargets.length}${runningRow ? ` · ${runningRow.name}` : ''}`
       const progressDetail = loading
         ? '分支读取完成后会自动填好各仓库的源分支'
-        : runningRow
-          ? runningRow.note
-          : ''
+        : preparing
+          ? (readingRow?.note || '读取完成后逐仓库勾选要优选的提交')
+          : (runningRow?.note || '')
+
+      const primaryDisabled = activePhase
+        || (pendingRead.length === 0 && selectedCount === 0)
+      const primaryLabel = loading
+        ? '读取分支中…'
+        : preparing
+          ? '读取提交中…'
+          : running
+            ? '优选中…'
+            : pendingRead.length > 0
+              ? `读取提交记录 ${pendingRead.length} 个仓库`
+              : selectedCount > 0
+                ? `开始优选 ${selectedCount} 个提交（${selectedRepoCount} 个仓库）`
+                : allSelectable.length === 0 && rows.length > 0 && rows.every(row => !row.source)
+                  ? '没有可优选的仓库'
+                  : '请先勾选要优选的提交'
+      const primaryIcon = !activePhase && pendingRead.length > 0 ? 'search' : 'sparkle'
+      const primaryAction = activePhase ? undefined : pendingRead.length > 0 ? readCommits : start
+      const footerLeft = loading
+        ? `正在读取分支 ${loadedCount}/${rows.length}`
+        : preparing
+          ? `已读取 ${readDone}/${readTotal} 个仓库`
+          : running
+            ? `已处理 ${settledRun}/${runTargets.length}${doneRepoCount ? ` · 已优选 ${doneRepoCount} 个仓库` : ''}`
+            : pendingRead.length > 0
+              ? `已勾选 ${selectedCount} 个提交 · 还有 ${pendingRead.length} 个仓库未读取提交`
+              : `已勾选 ${selectedCount} 个提交 · ${selectedRepoCount} 个仓库`
 
       return h('div', {
         className: 'cc-overlay',
@@ -5155,50 +5450,110 @@ window.__ModuleLoader__.load({
               style: { width: `${Math.max(progressPct, progressValue === 0 ? 8 : 2)}%` },
             })),
             progressDetail ? h('small', { className: 'cc-batch-progress-note' }, progressDetail) : null) : null,
+          !activePhase && allSelectable.length > 0
+            ? h('div', { className: 'cc-batch-toolbar' },
+              h('span', { className: 'cc-muted' },
+                `已勾选 ${selectedCount} 个提交 · ${selectedRepoCount} 个仓库（${allSelectable.length} 个仓库有待优选提交）`),
+              h('button', {
+                type: 'button',
+                className: 'cc-link-button',
+                onClick: toggleAllRows,
+              }, everySelected ? '清除全选' : '全选全部未优选'))
+            : null,
           rows.length === 0
             ? h('div', { className: 'cc-center' }, h('p', { className: 'cc-muted' }, '没有选择仓库。'))
-            : h('div', { className: 'cc-pick-list' },
-              rows.map(row => h('div', {
-                key: row.path,
-                className: 'cc-pick-row' + (row.status === 'running' ? ' is-running' : ''),
-              },
-              h('div', { className: 'cc-pick-name' },
-                h('b', null, row.name),
-                h('small', { title: row.path }, row.error || `当前分支 ${row.current || '未知'}`)),
-              h('select', {
-                className: 'cc-pick-source',
-                value: row.source,
-                disabled: running || loading || !row.options.length,
-                onChange: event => patch(row.path, { source: event.target.value }),
-                'aria-label': `${row.name} 的源分支`,
-              },
-              row.options.length
-                ? row.options.map(branch => h('option', { key: branch, value: branch }, branch))
-                : h('option', { value: '' }, loading ? '读取中…' : '无可用分支')),
-              row.status === 'running'
-                ? h('span', { className: 'cc-pick-spinner', 'aria-hidden': 'true' })
-                : null,
-              h('span', {
-                className: 'cc-pick-result',
-                'data-status': row.status,
-                title: row.note,
-              }, row.status === 'running' || (loading && row.status === 'idle')
-                ? row.note
-                : statusText(row.status))))),
+            : h('div', { className: 'cc-pick-list cc-batch-pick-list' },
+              rows.map(row => {
+                const selectedSet = new Set(row.selected || [])
+                const rowAll = row.commits?.length > 0
+                  && (row.selected?.length || 0) === row.commits.length
+                return h('div', {
+                  key: row.path,
+                  className: 'cc-pick-item' + (row.expanded ? ' is-expanded' : ''),
+                },
+                h('div', {
+                  className: 'cc-pick-row' + (row.status === 'running' ? ' is-running' : ''),
+                },
+                h('div', { className: 'cc-pick-name' },
+                  h('b', null, row.name),
+                  h('small', { title: row.path }, row.error || `当前分支 ${row.current || '未知'}`)),
+                h('select', {
+                  className: 'cc-pick-source',
+                  value: row.source,
+                  disabled: running || preparing || loading || !row.options.length,
+                  onChange: event => patch(row.path, {
+                    source: event.target.value,
+                    commits: null,
+                    selected: [],
+                    expanded: false,
+                    status: 'idle',
+                    note: '源分支已变更，需重新读取提交',
+                  }),
+                  'aria-label': `${row.name} 的源分支`,
+                },
+                row.options.length
+                  ? row.options.map(branch => h('option', { key: branch, value: branch }, branch))
+                  : h('option', { value: '' }, loading ? '读取中…' : '无可用分支')),
+                row.status === 'reading' || row.status === 'running'
+                  ? h('span', { className: 'cc-pick-spinner', 'aria-hidden': 'true' })
+                  : null,
+                h('span', {
+                  className: 'cc-pick-result',
+                  'data-status': row.status,
+                  title: row.note,
+                }, row.status === 'running' || row.status === 'reading'
+                  ? row.note
+                  : row.status === 'ready'
+                    ? `已选 ${row.selected?.length || 0}/${row.commits?.length || 0}`
+                    : statusText(row.status)),
+                row.commits?.length > 0
+                  ? h('button', {
+                    type: 'button',
+                    className: 'cc-link-button cc-pick-toggle',
+                    disabled: running || preparing || loading,
+                    onClick: () => patch(row.path, { expanded: !row.expanded }),
+                  }, row.expanded ? '收起' : '选择提交…')
+                  : null),
+                row.expanded && row.commits?.length > 0
+                  ? h('div', { className: 'cc-pick-commits' },
+                    h('div', { className: 'cc-pick-commits-head' },
+                      h('span', { className: 'cc-muted' },
+                        `${row.name} · 源分支 ${row.source} · 待优选 ${row.commits.length} 个提交`),
+                      h('button', {
+                        type: 'button',
+                        className: 'cc-link-button',
+                        disabled: running || preparing,
+                        onClick: () => toggleRowAll(row.path),
+                      }, rowAll ? '取消全选' : '全选未优选')),
+                    row.commits.map(commit => h('label', {
+                      key: commit.hash,
+                      className: 'cc-compare-commit' + (selectedSet.has(commit.hash) ? ' is-selected' : ''),
+                      title: `${commit.hash}\n${commit.subject}`,
+                    },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: selectedSet.has(commit.hash),
+                      disabled: running || preparing,
+                      onChange: () => toggleCommit(row.path, commit.hash),
+                    }),
+                    h('span', { className: 'cc-compare-commit-main' },
+                      h('strong', null, commit.subject),
+                      h('small', null,
+                        `${commit.shortHash} · ${commit.author} · ${String(commit.date || '').slice(0, 10)}`)))))
+                  : null)
+              })),
           h('p', { className: 'cc-muted cc-maven-note' },
-            '只挑「未优选」的提交，已优选、疑似已优选、标记无需优选的都会跳过。任一仓库冲突会立刻停下。')),
+            '先读取各仓库的未优选提交，逐仓库勾选后再开始优选；已优选、疑似已优选、标记无需优选、合并提交都会被跳过。任一仓库冲突会立刻停下。')),
         h('div', { className: 'cc-maven-footer' },
-          h('span', { className: 'cc-muted' }, running
-            ? `已处理 ${settled}/${rows.length}${pickedRows ? ` · 已优选 ${pickedRows} 个仓库` : ''}`
-            : `可执行 ${ready.length}/${rows.length} 个仓库`),
+          h('span', { className: 'cc-muted' }, footerLeft),
           h('div', { className: 'cc-inline-actions' },
             h(Button, { onClick: onClose }, '关闭'),
             h(Button, {
               tone: 'primary',
-              icon: 'sparkle',
-              onClick: start,
-              disabled: running || loading || ready.length === 0,
-            }, running ? '优选中…' : `开始优选 ${ready.length} 个仓库`)))))
+              icon: primaryIcon,
+              onClick: primaryAction,
+              disabled: primaryDisabled,
+            }, primaryLabel)))))
     }
 
     // Sequential install across the selected repos, then one .rar update package
@@ -5949,7 +6304,7 @@ window.__ModuleLoader__.load({
       repos, selection, message, setMessage, busy,
       onOpenRepo, onToggleRepo, onToggleAll, onToggleFile, onResolveConflict,
       onDiff, onIgnore, onCommit, onCommitPush, onPush, onClear,
-      onBatchPick, onBatchMaven, onBatchBranch,
+      onBatchPick, onBatchMaven, onBatchBranch, onBatchSync,
     }) {
       const selectedCount = repos.reduce((sum, repo) => sum + (selection[repo.path]?.size || 0), 0)
       const conflictCount = repos.reduce((sum, repo) => sum + (repo.counts?.conflicted || 0), 0)
@@ -5988,6 +6343,13 @@ window.__ModuleLoader__.load({
               disabled: Boolean(busy),
               title: '把选中的仓库统一切到同名分支，缺少的从各自当前分支新建',
             }, '批量分支'),
+            h(Button, {
+              size: 'sm',
+              icon: 'cloud',
+              onClick: onBatchSync,
+              disabled: Boolean(busy),
+              title: '每个仓库 fetch 一次，把所有落后的本地分支快进到上游',
+            }, '批量同步'),
             h(Button, { size: 'sm', onClick: onClear }, '清除多选'))),
         conflictCount > 0 ? h('div', { className: 'cc-banner cc-banner-warn' },
           h(Icon, { name: 'alert', size: 16 }),
@@ -9137,6 +9499,15 @@ window.__ModuleLoader__.load({
       .cc-batch-progress-track i.is-waiting { animation: cc-batch-pulse 1.1s ease-in-out infinite; }
       @keyframes cc-batch-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
       .cc-batch-progress-note { color: var(--cc-muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-batch-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 0 2px; font-size: 11px; }
+      .cc-batch-toolbar > span { min-width: 0; }
+      .cc-pick-item { display: flex; flex-direction: column; }
+      .cc-pick-item.is-expanded > .cc-pick-row { border-radius: 8px 8px 0 0; }
+      .cc-pick-toggle { flex: none; white-space: nowrap; }
+      .cc-pick-commits { border: 1px solid var(--cc-line); border-top: 0; border-radius: 0 0 8px 8px; background: var(--cc-surface); max-height: 190px; overflow: auto; }
+      .cc-pick-commits-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; background: var(--cc-sunken); font-size: 11px; position: sticky; top: 0; z-index: 1; }
+      .cc-pick-commits .cc-compare-commit { padding: 6px 9px; }
+      .cc-pick-list.cc-batch-pick-list { max-height: none; flex: 1 1 auto; min-height: 0; }
       .cc-pack-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
       .cc-pack-options label { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
       .cc-pack-options span { color: var(--cc-muted); font-size: 10.5px; }
