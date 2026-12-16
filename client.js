@@ -8,6 +8,43 @@ window.__ModuleLoader__.load({
     const PREFS_KEY = 'dsh-codecommit-workspace-v1'
     const UP_DEPTH_KEY = 'dsh-codecommit-up-depth-v1'
     const MAX_UP_DEPTH = 5
+    // Batch cherry-pick stops on the first conflict; the repos that were still
+    // queued are parked here so closing the dialog (or the whole window) does
+    // not lose them. Resolved by reopening the dialog from the resume banner.
+    // #region batch-pick-pending
+    const BATCH_PICK_PENDING_KEY = 'dsh-codecommit-batch-pick-pending-v1'
+    function readBatchPickPending() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(BATCH_PICK_PENDING_KEY) || 'null')
+        if (!raw || !Array.isArray(raw.remaining)) return null
+        const remaining = raw.remaining
+          .filter(item => item && typeof item.path === 'string' && item.path)
+          .map(item => ({
+            path: item.path,
+            name: String(item.name || item.path),
+            source: String(item.source || ''),
+            hashes: Array.isArray(item.hashes)
+              ? item.hashes.filter(hash => typeof hash === 'string' && hash)
+              : [],
+          }))
+          .filter(item => item.hashes.length > 0)
+        if (remaining.length === 0) return null
+        return {
+          workspace: String(raw.workspace || ''),
+          savedAt: Number(raw.savedAt) || 0,
+          remaining,
+        }
+      } catch {
+        return null
+      }
+    }
+    function writeBatchPickPending(plan) {
+      try {
+        if (plan) localStorage.setItem(BATCH_PICK_PENDING_KEY, JSON.stringify(plan))
+        else localStorage.removeItem(BATCH_PICK_PENDING_KEY)
+      } catch {}
+    }
+    // #endregion batch-pick-pending
     // How far above the workspace a scan may start. 0 keeps the old behaviour
     // (workspace only), which is why it is the default.
     const UP_DEPTH_OPTIONS = Array.from({ length: MAX_UP_DEPTH + 1 }, (_, depth) => ({
@@ -1275,6 +1312,7 @@ window.__ModuleLoader__.load({
       const [compareState, setCompareState] = useState(null)
       const [mavenState, setMavenState] = useState(null)
       const [batchPick, setBatchPick] = useState(null)
+      const [batchPickPending, setBatchPickPending] = useState(() => readBatchPickPending())
       const [batchBranch, setBatchBranch] = useState(null)
       const [batchSync, setBatchSync] = useState(null)
       const [batchMaven, setBatchMaven] = useState(null)
@@ -2241,6 +2279,34 @@ window.__ModuleLoader__.load({
         setCompareState({ repo: repoPath })
       }
 
+      function clearBatchPickPending() {
+        writeBatchPickPending(null)
+        setBatchPickPending(null)
+      }
+
+      function saveBatchPickPending(remaining) {
+        if (!Array.isArray(remaining) || remaining.length === 0) {
+          clearBatchPickPending()
+          return
+        }
+        const plan = { workspace, savedAt: Date.now(), remaining }
+        writeBatchPickPending(plan)
+        setBatchPickPending(plan)
+      }
+
+      function resumeBatchPick() {
+        const pending = batchPickPending
+        if (!pending?.remaining?.length) return
+        setBatchPick({
+          repos: pending.remaining.map(item => ({
+            path: item.path,
+            name: item.name,
+            branch: '',
+          })),
+          resume: pending,
+        })
+      }
+
       async function finishCompare(result, repoPath) {
         setCompareState(null)
         if (result?.conflicted) {
@@ -2511,6 +2577,17 @@ window.__ModuleLoader__.load({
       const menuPushable = Boolean(menuRepo && menuRepo.kind === 'git'
         && ((menuRepo.ahead || 0) > 0 || (!menuRepo.upstream && menuRepo.hasCommits)))
       const scanWarnings = (scan?.warnings || []).filter(warning => !String(warning).includes('最大扫描深度'))
+      const pendingBatchPick = batchPickPending
+        && batchPickPending.remaining?.length > 0
+        && (!batchPickPending.workspace || !workspace || batchPickPending.workspace === workspace)
+        ? batchPickPending
+        : null
+      const pendingBatchCommits = pendingBatchPick
+        ? pendingBatchPick.remaining.reduce((sum, item) => sum + (item.hashes?.length || 0), 0)
+        : 0
+      const pendingBatchBlocked = pendingBatchPick
+        ? repos.some(item => (item.counts?.conflicted || 0) > 0 || Boolean(item.sequence))
+        : false
 
       return h('div', { className: 'cc-root' },
         h('div', { className: 'cc-app' },
@@ -2595,6 +2672,20 @@ window.__ModuleLoader__.load({
                 ? '处理中…'
                 : repo.sequence === 'cherry-pick' ? '继续优选并推送' : `继续${SEQUENCE_LABELS[repo.sequence]}`))
             : null,
+
+          pendingBatchPick ? h('div', {
+            className: 'cc-banner cc-banner-warn cc-batch-resume-banner',
+            role: 'status',
+          },
+          h(Icon, { name: 'sparkle', size: 16 }),
+          h('span', null,
+            `批量优选中断：还有 ${pendingBatchPick.remaining.length} 个仓库（${pendingBatchCommits} 个提交）待继续。`
+            + (pendingBatchBlocked
+              ? '先解决当前冲突并点「继续优选并推送」完成该仓库，再继续剩下的仓库。'
+              : '冲突已处理完，可以继续剩下的仓库。')),
+          h('div', { className: 'cc-batch-resume-actions' },
+            h(Button, { size: 'sm', tone: 'primary', onClick: resumeBatchPick }, '继续批量优选'),
+            h(Button, { size: 'sm', onClick: clearBatchPickPending }, '放弃'))) : null,
 
           h('div', { className: 'cc-layout' + (view !== 'changes' ? ' cc-layout--search' : '') },
             view !== 'changes' ? null : h('aside', { className: 'cc-repos', 'aria-label': '仓库列表' },
@@ -2938,8 +3029,17 @@ window.__ModuleLoader__.load({
           }) : null,
           batchPick ? h(BatchPickDialog, {
             repos: batchPick.repos,
+            resume: batchPick.resume || null,
             onClose: () => setBatchPick(null),
             onDone: refreshAfterAction,
+            onResolveConflict: repoPath => {
+              setBatchPick(null)
+              selectRepo(repoPath)
+              setTab('conflicts')
+              void refreshAfterAction()
+            },
+            onPendingSave: saveBatchPickPending,
+            onPendingClear: clearBatchPickPending,
           }) : null,
           batchMaven ? h(BatchMavenDialog, {
             repos: batchMaven.repos,
@@ -5133,7 +5233,9 @@ window.__ModuleLoader__.load({
     // follows sh-main" case needs no setup. Commits are never picked blindly:
     // the dialog first reads each repo's unpicked commits, then only runs the
     // ones the user ticked.
-    function BatchPickDialog({ repos, onClose, onDone }) {
+    function BatchPickDialog({
+      repos, resume, onClose, onDone, onResolveConflict, onPendingSave, onPendingClear,
+    }) {
       const initialRow = repo => ({
         path: repo.path,
         name: repo.name,
@@ -5146,6 +5248,13 @@ window.__ModuleLoader__.load({
         commits: null,
         selected: [],
       })
+      const resumeMap = useMemo(() => {
+        const map = new Map()
+        for (const item of resume?.remaining || []) {
+          if (item?.path) map.set(item.path, item)
+        }
+        return map
+      }, [resume])
       const [rows, setRows] = useState(() => repos.map(initialRow))
       const [loadedCount, setLoadedCount] = useState(0)
       const [loading, setLoading] = useState(true)
@@ -5154,6 +5263,7 @@ window.__ModuleLoader__.load({
       const [preparing, setPreparing] = useState(false)
       const [running, setRunning] = useState(false)
       const [error, setError] = useState('')
+      const [conflictRepo, setConflictRepo] = useState('')
       const [query, setQuery] = useState('')
       const [timePreset, setTimePreset] = useState('all')
       const [dateFrom, setDateFrom] = useState('')
@@ -5213,10 +5323,15 @@ window.__ModuleLoader__.load({
             : []
           const preferred = ['sh-main', 'master', 'main', 'develop', 'dev']
             .find(branch => common.includes(branch)) || common[0] || ''
-          setRows(all.map(row => ({
-            ...row,
-            source: row.options.includes(preferred) ? preferred : (row.options[0] || ''),
-          })))
+          setRows(all.map(row => {
+            const saved = resumeMap.get(row.path)
+            const savedSource = saved?.source && row.options.includes(saved.source) ? saved.source : ''
+            return {
+              ...row,
+              source: savedSource || (row.options.includes(preferred) ? preferred : (row.options[0] || '')),
+              fromResume: Boolean(saved),
+            }
+          }))
           setLoading(false)
         }
         void load()
@@ -5274,12 +5389,21 @@ window.__ModuleLoader__.load({
                 !commit.picked && !commit.likelyPicked && !commit.skipped && !commit.isMerge
               ))
               const skipped = all.length - candidates.length
+              // A resumed batch comes back with its previous ticks intact, but
+              // only for hashes that still need picking (already-applied ones
+              // were filtered out above).
+              const saved = row.fromResume ? resumeMap.get(row.path) : null
+              const restored = saved?.hashes?.length
+                ? candidates
+                  .filter(commit => saved.hashes.includes(commit.hash))
+                  .map(commit => commit.hash)
+                : []
               patch(row.path, {
                 commits: candidates,
-                selected: [],
+                selected: restored,
                 status: candidates.length ? 'ready' : 'empty',
                 note: candidates.length
-                  ? `待优选 ${candidates.length} 个提交${skipped ? `（跳过 ${skipped} 个已优选/无需/合并）` : ''}`
+                  ? `待优选 ${candidates.length} 个提交${skipped ? `（跳过 ${skipped} 个已优选/无需/合并）` : ''}${restored.length ? `（已恢复勾选 ${restored.length} 个）` : ''}`
                   : '没有待优选的提交',
               })
             } catch (readError) {
@@ -5409,16 +5533,29 @@ window.__ModuleLoader__.load({
         }))
       }
 
+      function pendingEntryOf(row, hashes) {
+        return {
+          path: row.path,
+          name: row.name,
+          source: row.source || '',
+          hashes,
+        }
+      }
+
       async function start() {
         const targets = rows.filter(row => (row.selected?.length || 0) > 0)
         if (targets.length === 0) return
+        const hashesOf = row => (row.commits
+          ? row.commits.filter(commit => row.selected.includes(commit.hash)).map(commit => commit.hash)
+          : [...row.selected])
         setRunning(true)
         setError('')
-        for (const row of targets) {
+        setConflictRepo('')
+        let stopped = false
+        for (let index = 0; index < targets.length; index += 1) {
+          const row = targets[index]
           if (!alive.current) return
-          const hashes = row.commits
-            ? row.commits.filter(commit => row.selected.includes(commit.hash)).map(commit => commit.hash)
-            : [...row.selected]
+          const hashes = hashesOf(row)
           patch(row.path, {
             status: 'running',
             note: `优选中 ${hashes.length} 个提交…`,
@@ -5428,8 +5565,18 @@ window.__ModuleLoader__.load({
             if (result?.conflicted || result?.ok === false) {
               // A conflict leaves the repo mid-cherry-pick; running the next one
               // would only spread the damage, so stop and hand control back.
-              patch(row.path, { status: 'failed', note: '优选中途冲突，已停止后续仓库', selected: [] })
+              patch(row.path, { status: 'failed', note: '优选中途冲突，需要先解决', selected: [] })
+              setConflictRepo(row.path)
               setError(`${row.name} 优选时发生冲突，请先在这个仓库解决冲突，再继续其它仓库。`)
+              // The conflicted repo finishes through the normal "继续优选"
+              // banner once its files are resolved; only the repos behind it
+              // go into the parked queue.
+              const rest = targets.slice(index + 1)
+                .map(next => pendingEntryOf(next, hashesOf(next)))
+                .filter(entry => entry.hashes.length > 0)
+              if (rest.length) onPendingSave?.(rest)
+              else onPendingClear?.()
+              stopped = true
               break
             }
             patch(row.path, {
@@ -5439,11 +5586,21 @@ window.__ModuleLoader__.load({
             })
           } catch (pickError) {
             patch(row.path, { status: 'failed', note: pickError.message, selected: [] })
+            setConflictRepo('')
             setError(`${row.name} 优选失败：${pickError.message}`)
+            // A plain failure can simply be retried, so the failed repo stays
+            // first in the parked queue along with everything behind it.
+            const rest = targets.slice(index)
+              .map(next => pendingEntryOf(next, hashesOf(next)))
+              .filter(entry => entry.hashes.length > 0)
+            if (rest.length) onPendingSave?.(rest)
+            else onPendingClear?.()
+            stopped = true
             break
           }
         }
         if (!alive.current) return
+        if (!stopped) onPendingClear?.()
         setRunning(false)
         onDone?.()
       }
@@ -5518,7 +5675,9 @@ window.__ModuleLoader__.load({
         h('div', { className: 'cc-overlay-head' },
           h('div', null,
             h('strong', null, '批量优选'),
-            h('p', null, `${rows.length} 个仓库，把各自源分支上未优选的提交 cherry-pick 到当前分支`)),
+            h('p', null, resume
+              ? `${rows.length} 个仓库，继续上次未完成的批量优选（按上次勾选恢复）`
+              : `${rows.length} 个仓库，把各自源分支上未优选的提交 cherry-pick 到当前分支`)),
           h('button', {
             type: 'button',
             className: 'cc-icon-btn',
@@ -5527,7 +5686,14 @@ window.__ModuleLoader__.load({
           }, h(Icon, { name: 'close', size: 17 }))),
         h('div', { className: 'cc-maven-body' },
           error ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
-            h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
+            h(Icon, { name: 'alert', size: 16 }),
+            h('span', null, error),
+            conflictRepo ? h('div', { className: 'cc-banner-actions' },
+              h(Button, {
+                size: 'sm',
+                tone: 'primary',
+                onClick: () => onResolveConflict?.(conflictRepo),
+              }, '去解决冲突')) : null) : null,
           activePhase ? h('div', { className: 'cc-batch-progress', role: 'status', 'aria-live': 'polite' },
             h('div', { className: 'cc-batch-progress-head' },
               h('span', null, progressText),
@@ -5629,6 +5795,7 @@ window.__ModuleLoader__.load({
                         commits: null,
                         selected: [],
                         status: 'idle',
+                        fromResume: false,
                         note: '源分支已变更，需重新读取提交',
                       }),
                       'aria-label': `${row.name} 的源分支`,
@@ -9093,6 +9260,10 @@ window.__ModuleLoader__.load({
       .cc-sequence-banner > span { flex: 1; min-width: 0; }
       .cc-banner > span { flex: 1; min-width: 0; }
       .cc-banner > button { border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer; }
+      .cc-banner-actions { flex: none; display: flex; align-items: center; gap: 6px; }
+      .cc-batch-resume-banner { align-items: center; flex-wrap: wrap; }
+      .cc-batch-resume-banner > span { flex: 1 1 260px; }
+      .cc-batch-resume-actions { flex: none; display: flex; align-items: center; gap: 6px; }
       .cc-layout { display: grid; grid-template-columns: 286px minmax(0, 1fr); flex: 1 1 auto; min-height: 0; overflow: hidden; }
       .cc-layout--search { grid-template-columns: minmax(0, 1fr); }
       .cc-changes-view { display: flex; flex-direction: column; min-height: 100%; }

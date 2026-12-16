@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.52.0] - 2026-12-16
+
+### Added
+
+- **批量优选冲突可继续**：冲突错误条新增「去解决冲突」按钮（跳转该仓库「解决冲突」标签页）；
+  未执行的仓库与勾选哈希存入 `localStorage`，关掉弹窗/页面不丢。主界面顶部新增恢复提示条
+  （「还有 N 个仓库待继续」+ 继续/放弃），继续时自动恢复源分支与勾选，仅保留仍待优选的提交。
+
 ## [1.51.0] - 2026-12-16
 
 ### Added
