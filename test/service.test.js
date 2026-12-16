@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createCodeCommitService } from '../lib/service.js'
@@ -1084,6 +1084,57 @@ test('service drafts a commit message from the selected diff and checks risks', 
     assert.equal(blame.lines.length, 2)
     assert.equal(blame.lines[0].summary, 'initial')
     assert.equal(blame.lines[1].uncommitted, true)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('repo status reports lastModifiedAt from old commits and fresh edits', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-activity-'))
+  const oldRepo = join(workspace, 'old')
+  const emptyRepo = join(workspace, 'empty')
+  try {
+    await mkdir(oldRepo, { recursive: true })
+    git(oldRepo, 'init', '-b', 'main')
+    git(oldRepo, 'config', 'user.name', 'Code Commit Test')
+    git(oldRepo, 'config', 'user.email', 'codecommit@example.invalid')
+    await writeFile(join(oldRepo, 'app.txt'), 'hello\n', 'utf8')
+    git(oldRepo, 'add', '--', 'app.txt')
+    const oldSeconds = Math.floor((Date.now() - 3 * 24 * 60 * 60 * 1000) / 1000)
+    const committed = spawnSync('git', ['commit', '-m', 'old commit'], {
+      cwd: oldRepo,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_DATE: `@${oldSeconds} +0000`,
+        GIT_COMMITTER_DATE: `@${oldSeconds} +0000`,
+      },
+    })
+    assert.equal(committed.status, 0, committed.stderr || committed.stdout)
+    // Checkout just stamped the file with "now"; make the working copy look
+    // like it was really untouched for three days.
+    const oldDate = new Date(oldSeconds * 1000)
+    await utimes(join(oldRepo, 'app.txt'), oldDate, oldDate)
+
+    await mkdir(emptyRepo, { recursive: true })
+    git(emptyRepo, 'init', '-b', 'main')
+
+    const service = createCodeCommitService({ ctx: fakeContext(workspace) })
+    const stale = await service.status({ repo: oldRepo })
+    assert.ok(stale.lastModifiedAt <= Date.now() - 2 * 24 * 60 * 60 * 1000, `expected an old timestamp, got ${stale.lastModifiedAt}`)
+    assert.ok(stale.lastModifiedAt >= oldSeconds * 1000 - 2000)
+
+    const empty = await service.status({ repo: emptyRepo })
+    assert.equal(empty.lastModifiedAt, 0)
+
+    // A brand-new uncommitted edit must surface immediately.
+    await writeFile(join(oldRepo, 'app.txt'), 'hello\nchanged\n', 'utf8')
+    const fresh = await service.status({ repo: oldRepo })
+    assert.ok(fresh.lastModifiedAt >= Date.now() - 60 * 1000, `expected a fresh timestamp, got ${fresh.lastModifiedAt}`)
+
+    const scan = await service.scan({ workspace, refresh: true })
+    const scanned = scan.repos.find(item => item.path === oldRepo)
+    assert.ok(scanned.lastModifiedAt >= Date.now() - 60 * 1000)
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }

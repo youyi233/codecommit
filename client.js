@@ -301,6 +301,27 @@ window.__ModuleLoader__.load({
     ]
     const FRESH_OLD = { key: 'old', label: '一日外', limit: Infinity }
 
+    // Repo list recency badge: how recently the repo was touched (commit or
+    // uncommitted edit). Five steps up to one day, nothing older is shown.
+    const REPO_ACTIVITY_BUCKETS = [
+      { key: 'half', label: '半小时内', limit: 30 * 60 * 1000 },
+      { key: 'hour', label: '1 小时内', limit: 60 * 60 * 1000 },
+      { key: 'four', label: '4 小时内', limit: 4 * 60 * 60 * 1000 },
+      { key: 'twelve', label: '12 小时内', limit: 12 * 60 * 60 * 1000 },
+      { key: 'day', label: '一天内', limit: 24 * 60 * 60 * 1000 },
+    ]
+
+    function repoActivityOf(mtime) {
+      const time = Number(mtime) || 0
+      if (!time) return null
+      const age = Date.now() - time
+      if (age <= 0) return REPO_ACTIVITY_BUCKETS[0]
+      for (const bucket of REPO_ACTIVITY_BUCKETS) {
+        if (age <= bucket.limit) return bucket
+      }
+      return null
+    }
+
     function freshnessOf(mtime) {
       const time = Number(mtime) || 0
       if (!time) return FRESH_OLD
@@ -2604,6 +2625,15 @@ window.__ModuleLoader__.load({
                   h('span', { className: 'cc-repo-meta' },
                     h(Icon, { name: item.kind === 'git' ? 'branch' : 'svn', size: 12 }),
                     h('span', { className: 'cc-ellipsis' }, item.branch || (item.ok ? '未识别分支' : '不可用')),
+                    (() => {
+                      const fresh = repoActivityOf(item.lastModifiedAt)
+                      return fresh
+                        ? h('span', {
+                          className: `cc-repo-fresh is-${fresh.key}`,
+                          title: `${fresh.label}有代码改动${ageLabel(item.lastModifiedAt) === '修改时间未知' ? '' : ` · 最近 ${ageLabel(item.lastModifiedAt)}`}`,
+                        }, fresh.label)
+                        : null
+                    })(),
                     item.kind === 'git' && ((item.ahead || 0) > 0 || (!item.upstream && item.hasCommits))
                       ? h('span', { className: 'cc-repo-push', title: '还有提交没有推送到远程' }, item.ahead > 0 ? `↑${item.ahead}` : '未推送')
                       : null,
@@ -8534,6 +8564,12 @@ window.__ModuleLoader__.load({
       .cc-repo-meta > span.cc-ellipsis { flex: 1; }
       .cc-repo-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; background: var(--cc-warn-soft); color: var(--cc-warn); font-size: 10.5px; font-weight: 700; }
       .cc-repo-push { flex: none; color: var(--cc-info); font-size: 10px; font-weight: 650; background: var(--cc-info-soft); border-radius: 4px; padding: 1px 5px; }
+      .cc-repo-fresh { flex: none; border-radius: 4px; padding: 1px 5px; font-size: 10px; font-weight: 650; line-height: 1.35; white-space: nowrap; }
+      .cc-repo-fresh.is-half { color: #d1383d; background: color-mix(in srgb, #e5484d 15%, transparent); }
+      .cc-repo-fresh.is-hour { color: #cf6212; background: color-mix(in srgb, #ef7226 16%, transparent); }
+      .cc-repo-fresh.is-four { color: #9a7600; background: color-mix(in srgb, #d5a500 20%, transparent); }
+      .cc-repo-fresh.is-twelve { color: #2f6fb5; background: color-mix(in srgb, #4a90e2 14%, transparent); }
+      .cc-repo-fresh.is-day { color: #4f6b95; background: color-mix(in srgb, #6f8fbf 16%, transparent); }
       .cc-repo-error { color: var(--cc-danger); font-size: 10.5px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
       .cc-repo-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
       .cc-batch-bar { flex: none; margin: 7px; padding: 7px 8px; border: 1px solid color-mix(in srgb, var(--cc-accent) 30%, var(--cc-line)); border-radius: 8px; background: var(--cc-accent-soft); color: var(--cc-accent); display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; font-weight: 600; }

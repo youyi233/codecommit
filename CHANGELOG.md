@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.48.0] - 2026-12-16
+
+### Added
+
+- **仓库列表最近改动时效标签**：分支名后面按最近改动时间显示「半小时内 / 1 小时内 /
+  4 小时内 / 12 小时内 / 一天内」，超过一天不显示。时间取「最近一次提交时间」与
+  「未提交改动文件的最新修改时间」中较新的一个（Git 查 `git log -1` + 状态文件 mtime，
+  SVN 查 `svn info` 日期 + 状态文件 mtime），服务端 `scan` / `status` 返回新增字段
+  `lastModifiedAt`。
+
 ## [1.47.0] - 2026-12-16
 
 ### Added
