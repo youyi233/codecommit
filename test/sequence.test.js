@@ -149,3 +149,24 @@ test('resolving to the current side yields an empty cherry-pick, not a conflict'
     await rm(work, { recursive: true, force: true })
   }
 })
+
+test('status exposes the remaining picks of a multi-commit cherry-pick', async () => {
+  const { work } = await makeConflict()
+  try {
+    const { mkdir } = await import('node:fs/promises')
+    const { writeFile: wf } = await import('node:fs/promises')
+    await mkdir(join(work, '.git', 'sequencer'), { recursive: true })
+    await wf(join(work, '.git', 'sequencer', 'todo'), [
+      'pick c71d3046b09b5a89cab9cdbaad063ab207fd1bbd 电子商城兼容福利商城双重配置2',
+      'pick c9ff34d000000000000000000000000000000000 电子商城兼容福利商城双重配置',
+      '',
+    ].join('\n'), 'utf8')
+    const status = await gitStatus(work)
+    assert.equal(status.sequence, 'cherry-pick')
+    assert.equal(status.sequenceQueue.length, 2)
+    assert.equal(status.sequenceQueue[0].hash.slice(0, 7), 'c71d304')
+    assert.match(status.sequenceQueue[1].subject, /电子商城兼容福利商城双重配置/)
+  } finally {
+    await rm(work, { recursive: true, force: true })
+  }
+})

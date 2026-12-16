@@ -2705,7 +2705,7 @@ window.__ModuleLoader__.load({
           repo?.sequence && (repo.counts?.conflicted || 0) === 0
             ? h('div', { className: 'cc-banner cc-banner-warn cc-sequence-banner' },
               h(Icon, { name: 'alert', size: 16 }),
-              h('span', null, `${SEQUENCE_LABELS[repo.sequence]}还没做完：冲突都解决了，把这次${SEQUENCE_LABELS[repo.sequence]}做完后提交才会真正生成。`),
+              h('span', null, `${SEQUENCE_LABELS[repo.sequence]}还没做完：冲突都解决了，把这次${SEQUENCE_LABELS[repo.sequence]}做完后提交才会真正生成。${(repo.sequenceQueue?.length || 0) > 1 ? `队列里还有 ${repo.sequenceQueue.length} 个提交（${repo.sequenceQueue.slice(0, 3).map(item => item.hash.slice(0, 7)).join(' → ')}${repo.sequenceQueue.length > 3 ? ' …' : ''}）。` : ''}`),
               h(Button, {
                 size: 'sm',
                 tone: 'primary',
@@ -8386,12 +8386,17 @@ window.__ModuleLoader__.load({
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
       }, [focus])
+      const queue = repo.sequenceQueue || []
       const rebaseBanner = sequenceHint
         ? h('div', { className: 'cc-rebase-banner' },
           h(Icon, { name: 'alert', size: 15 }),
           h('div', { className: 'cc-rebase-copy' },
             h('b', null, sequenceHint.title),
-            h('span', null, sequenceHint.body)),
+            h('span', null, sequenceHint.body),
+            queue.length > 1
+              ? h('span', { className: 'cc-rebase-queue' },
+                `队列里还有 ${queue.length} 个提交：${queue.slice(0, 3).map(item => `${item.hash.slice(0, 7)} ${item.subject}`).join(' → ')}${queue.length > 3 ? ' …' : ''}。解决完当前这个会接着套下一个，同一个文件可能再次冲突。`)
+              : null),
           h('div', { className: 'cc-inline-actions' },
             h(Button, { size: 'sm', disabled: rebaseBusy, onClick: () => onRebase?.('abort') }, `中止${SEQUENCE_LABELS[sequence]}`),
             sequence === 'merge' ? null : h(Button, {
@@ -8557,59 +8562,93 @@ window.__ModuleLoader__.load({
         manualOverlay)
     }
 
+    // IDEA 风格三栏合并：左 = 当前分支，中 = 合并结果（可直接编辑），右 = 传入分支。
+    // 点左右两侧的「采用」会把那一侧整块放进中间结果；直接在中间改则记为自定义。
     function ConflictBlock({ block, choice, onChoice, onCustom }) {
       const selected = choice?.choice || ''
-      return h('section', { className: 'cc-block' + (selected ? ' is-chosen' : ''), 'aria-label': `第 ${block.index + 1} 处冲突` },
-        h('div', { className: 'cc-block-head' },
-          h('span', { className: 'cc-block-index' }, `冲突 ${block.index + 1}`),
-          h('span', { className: 'cc-muted' }, `文件第 ${block.startLine}-${block.endLine} 行`),
-          selected ? h('span', { className: 'cc-block-choice' }, selected === 'ours' ? '保留当前' : selected === 'theirs' ? '保留传入' : selected === 'both' ? '两者都保留' : '自定义') : h('span', { className: 'cc-block-choice cc-block-choice-empty' }, '未选择')),
-        h('div', { className: 'cc-block-actions' },
-          h('button', {
-            type: 'button',
-            className: 'cc-side-btn cc-side-btn-ours' + (selected === 'ours' ? ' is-active' : ''),
-            onClick: () => onChoice('ours'),
-          }, h(Icon, { name: 'check', size: 13 }), '采用当前'),
-          h('button', {
-            type: 'button',
-            className: 'cc-side-btn cc-side-btn-theirs' + (selected === 'theirs' ? ' is-active' : ''),
-            onClick: () => onChoice('theirs'),
-          }, h(Icon, { name: 'check', size: 13 }), '采用传入'),
-          h('button', {
-            type: 'button',
-            className: 'cc-side-btn' + (selected === 'both' ? ' is-active' : ''),
-            onClick: () => onChoice('both'),
-          }, '两者都保留'),
-          h('button', {
-            type: 'button',
-            className: 'cc-side-btn' + (selected === 'custom' ? ' is-active' : ''),
-            onClick: () => onChoice('custom'),
-          }, '自定义'),
-        ),
-        h('div', { className: 'cc-block-columns' },
-          h(SideCode, {
-            tone: 'ours',
-            label: `当前分支${block.labels?.ours ? ` · ${block.labels.ours}` : ''}`,
-            lines: block.ours,
-            startLine: block.oursStartLine,
-          }),
-          h(SideCode, {
-            tone: 'theirs',
-            label: `传入分支${block.labels?.theirs ? ` · ${block.labels.theirs}` : ''}`,
-            lines: block.theirs,
-            startLine: block.theirsStartLine,
+      const ours = block.ours || []
+      const theirs = block.theirs || []
+      const both = [...ours, ...theirs]
+      const resultText = selected === 'ours' ? ours.join('\n')
+        : selected === 'theirs' ? theirs.join('\n')
+          : selected === 'both' ? both.join('\n')
+            : selected === 'custom' ? (choice?.text ?? '')
+              : ''
+      const resultLines = Math.max(3, Math.min(16, (resultText || '').split('\n').length))
+      const choiceLabel = selected === 'ours' ? '采用当前'
+        : selected === 'theirs' ? '采用传入'
+          : selected === 'both' ? '两侧都保留'
+            : selected === 'custom' ? '手动合并' : ''
+      const sideLines = (lines, startLine) => (lines.length ? lines : ['（这一侧没有内容）'])
+        .map((line, index) => h('div', { className: 'cc-code-line', key: index },
+          h('span', { className: 'cc-line-no' }, startLine + index),
+          h('span', { className: 'cc-line-text' }, line || ' ')))
+      return h('section', {
+        className: 'cc-block' + (selected ? ' is-chosen' : ''),
+        'aria-label': `第 ${block.index + 1} 处冲突`,
+      },
+      h('div', { className: 'cc-block-head' },
+        h('span', { className: 'cc-block-index' }, `冲突 ${block.index + 1}`),
+        h('span', { className: 'cc-muted' }, `文件第 ${block.startLine}-${block.endLine} 行`),
+        selected
+          ? h('span', { className: 'cc-block-choice' }, choiceLabel)
+          : h('span', { className: 'cc-block-choice cc-block-choice-empty' }, '未选择，点左侧采用或直接编辑中间结果')),
+      h('div', { className: 'cc-merge' },
+        h('div', { className: 'cc-merge-pane', 'data-tone': 'ours' },
+          h('div', { className: 'cc-merge-label' },
+            h('span', { className: 'cc-side-dot', 'aria-hidden': true }),
+            h('span', { className: 'cc-merge-name' }, `当前分支${block.labels?.ours ? ` · ${block.labels.ours}` : ''}`),
+            h('button', {
+              type: 'button',
+              className: 'cc-merge-apply' + (selected === 'ours' ? ' is-active' : ''),
+              onClick: () => onChoice('ours'),
+              title: '把当前分支这一侧的内容放进中间结果',
+            }, '采用 →')),
+          h('pre', { className: 'cc-merge-code' }, sideLines(ours, block.oursStartLine))),
+        h('div', { className: 'cc-merge-pane', 'data-tone': 'result' },
+          h('div', { className: 'cc-merge-label' },
+            h('span', { className: 'cc-merge-name' }, '合并结果'),
+            h('span', { className: 'cc-merge-tip' }, '可直接编辑'),
+            h('button', {
+              type: 'button',
+              className: 'cc-merge-apply' + (selected === 'both' ? ' is-active' : ''),
+              onClick: () => onChoice('both'),
+              title: '当前和传入两侧的内容都保留',
+            }, '两侧都保留')),
+          h('textarea', {
+            className: 'cc-merge-editor',
+            value: resultText,
+            rows: resultLines,
+            onChange: event => onCustom(event.target.value),
+            onKeyDown: event => {
+              if (event.key !== 'Tab') return
+              event.preventDefault()
+              const input = event.target
+              const at = input.selectionStart
+              const next = resultText.slice(0, at) + '    ' + resultText.slice(input.selectionEnd)
+              onCustom(next)
+              requestAnimationFrame(() => {
+                input.selectionStart = at + 4
+                input.selectionEnd = at + 4
+              })
+            },
+            placeholder: '点左侧「采用」或右侧「采用」，也可以直接在这里写合并结果…',
+            spellCheck: false,
+            'aria-label': `第 ${block.index + 1} 处冲突的合并结果`,
           })),
-        block.base?.length ? h('details', { className: 'cc-base' },
-          h('summary', null, `共同祖先（${block.base.length} 行）`),
-          h(SideCode, { tone: 'base', label: 'BASE', lines: block.base, startLine: block.baseStartLine || 1 })) : null,
-        selected === 'custom' ? h('textarea', {
-          className: 'cc-custom',
-          value: choice.text || '',
-          onChange: event => onCustom(event.target.value),
-          rows: Math.min(16, Math.max(5, (choice.text || '').split('\n').length + 1)),
-          placeholder: '写下手动合并后的内容',
-          'aria-label': `第 ${block.index + 1} 处冲突的自定义内容`,
-        }) : null)
+        h('div', { className: 'cc-merge-pane', 'data-tone': 'theirs' },
+          h('div', { className: 'cc-merge-label' },
+            h('span', { className: 'cc-merge-name' }, `传入分支${block.labels?.theirs ? ` · ${block.labels.theirs}` : ''}`),
+            h('button', {
+              type: 'button',
+              className: 'cc-merge-apply' + (selected === 'theirs' ? ' is-active' : ''),
+              onClick: () => onChoice('theirs'),
+              title: '把传入分支这一侧的内容放进中间结果',
+            }, '← 采用')),
+          h('pre', { className: 'cc-merge-code' }, sideLines(theirs, block.theirsStartLine)))),
+      block.base?.length ? h('details', { className: 'cc-base' },
+        h('summary', null, `共同祖先（${block.base.length} 行）`),
+        h(SideCode, { tone: 'base', label: 'BASE', lines: block.base, startLine: block.baseStartLine || 1 })) : null)
     }
 
     function SideCode({ tone, label, lines, startLine }) {
@@ -10008,7 +10047,7 @@ window.__ModuleLoader__.load({
       .cc-conflict-wrap { display: flex; flex-direction: column; min-height: 0; flex: 1; }
       .cc-conflict-focus { position: fixed; inset: 0; z-index: 70; background: var(--cc-surface); }
       .cc-conflict-focus .cc-conflicts { grid-template-columns: minmax(0, 1fr); }
-      .cc-conflict-focus .cc-block-columns { grid-template-columns: minmax(0, 1fr); }
+      .cc-conflict-focus .cc-block-columns { grid-template-columns: minmax(0, 1fr); }\n      .cc-conflict-focus .cc-merge-code, .cc-conflict-focus .cc-merge-editor { max-height: 50vh; }
       .cc-conflict-focus .cc-side-code { max-height: 48vh; }
       .cc-conflict-focus .cc-conflict-body { padding: 0; }
       .cc-conflict-focus .cc-conflict-inner { padding: 18px 26px 30px; max-width: none; }
@@ -10027,6 +10066,7 @@ window.__ModuleLoader__.load({
       .cc-rebase-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
       .cc-rebase-copy b { font-size: 12px; color: var(--cc-ink); }
       .cc-rebase-copy span { font-size: 10.8px; color: var(--cc-muted); line-height: 1.5; }
+      .cc-rebase-queue { color: var(--cc-faint); }
       .cc-conflicts { display: grid; grid-template-columns: 258px minmax(0, 1fr); min-height: 0; flex: 1; }
       .cc-conflict-list { border-right: 1px solid var(--cc-line); background: var(--cc-sunken); min-height: 0; overflow: auto; padding: 8px; }
       .cc-conflict-list-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 4px 8px; color: var(--cc-faint); font-size: 11.5px; }
@@ -10062,6 +10102,22 @@ window.__ModuleLoader__.load({
       .cc-side-btn-ours.is-active { color: var(--cc-ok); border-color: color-mix(in srgb, var(--cc-ok) 40%, transparent); background: var(--cc-ok-soft); }
       .cc-side-btn-theirs.is-active { color: var(--cc-accent); border-color: color-mix(in srgb, var(--cc-accent) 40%, transparent); background: var(--cc-accent-soft); }
       .cc-block-columns { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 1px; background: var(--cc-line); border-top: 1px solid var(--cc-line); }
+      .cc-merge { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.1fr) minmax(0,1fr); gap: 1px; background: var(--cc-line); border-top: 1px solid var(--cc-line); }
+      .cc-merge-pane { min-width: 0; display: flex; flex-direction: column; background: var(--cc-surface); }
+      .cc-merge-label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 5px 8px; min-height: 34px; font-size: 10.5px; font-weight: 650; line-height: 1.45; color: var(--cc-muted); border-bottom: 1px solid var(--cc-line); }
+      .cc-merge-pane[data-tone=ours] .cc-merge-label { color: var(--cc-ok); background: var(--cc-ok-soft); }
+      .cc-merge-pane[data-tone=theirs] .cc-merge-label { color: var(--cc-accent); background: var(--cc-accent-soft); }
+      .cc-merge-pane[data-tone=result] .cc-merge-label { color: var(--cc-ink); background: color-mix(in srgb, var(--cc-ink) 4%, var(--cc-raised)); }
+      .cc-merge-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+      .cc-merge-tip { flex: none; font-weight: 500; color: var(--cc-muted); font-size: 10px; }
+      .cc-merge-apply { flex: none; border: 1px solid var(--cc-line); background: var(--cc-surface); color: var(--cc-faint); border-radius: 5px; height: 22px; padding: 0 6px; cursor: pointer; font-size: 10.5px; display: inline-flex; align-items: center; }
+      .cc-merge-apply:hover { color: var(--cc-ink); background: color-mix(in srgb, var(--cc-ink) 5%, transparent); }
+      .cc-merge-pane[data-tone=ours] .cc-merge-apply.is-active { color: var(--cc-ok); border-color: color-mix(in srgb, var(--cc-ok) 40%, transparent); background: var(--cc-ok-soft); font-weight: 650; }
+      .cc-merge-pane[data-tone=theirs] .cc-merge-apply.is-active { color: var(--cc-accent); border-color: color-mix(in srgb, var(--cc-accent) 40%, transparent); background: var(--cc-accent-soft); font-weight: 650; }
+      .cc-merge-pane[data-tone=result] .cc-merge-apply.is-active { color: var(--cc-ink); border-color: var(--cc-line-strong); background: color-mix(in srgb, var(--cc-ink) 8%, transparent); font-weight: 650; }
+      .cc-merge-code { margin: 0; padding: 5px 0; max-height: 280px; overflow: auto; flex: 1 1 auto; font: 11.5px/1.6 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; background: var(--cc-surface); }
+      .cc-merge-editor { display: block; width: 100%; border: 0; outline: none; resize: vertical; flex: 1 1 auto; padding: 5px 8px; min-height: 72px; max-height: 46vh; font: 11.5px/1.6 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; tab-size: 4; white-space: pre; overflow: auto; background: var(--cc-surface); color: var(--cc-ink); }
+      .cc-merge-editor:focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cc-accent) 55%, transparent); }
       .cc-side { min-width: 0; background: var(--cc-surface); }
       .cc-side-label { display: flex; align-items: flex-start; gap: 6px; padding: 6px 9px; font-size: 10.5px; font-weight: 650; line-height: 1.45; color: var(--cc-muted); border-bottom: 1px solid var(--cc-line); overflow-wrap: anywhere; word-break: break-word; }
       .cc-side[data-tone=ours] .cc-side-label { color: var(--cc-ok); background: var(--cc-ok-soft); }
@@ -10317,7 +10373,7 @@ window.__ModuleLoader__.load({
       @media (max-width: 980px) {
         .cc-layout { grid-template-columns: 238px minmax(0, 1fr); }
         .cc-conflicts { grid-template-columns: 180px minmax(0, 1fr); }
-        .cc-block-columns { grid-template-columns: minmax(0,1fr); }
+        .cc-block-columns { grid-template-columns: minmax(0,1fr); }\n        .cc-merge { grid-template-columns: minmax(0, 1fr); }
         .cc-header { flex-wrap: wrap; }
         .cc-view-tabs { order: 3; flex: 1 1 100%; justify-content: center; }
         .cc-search-hints { grid-template-columns: repeat(2, minmax(0, 1fr)); }
