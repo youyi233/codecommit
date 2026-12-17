@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.57.1] - 2026-12-17
+
+### Fixed
+
+- **Ctrl+点击方法找不到 jar 里的定义**：`NcMallProductDetailFetcher` 里 `api.getToken(...)` 明明在
+  `ztb-mall-service` 依赖 jar 中（`StandardApi.getToken`），却提示「工作区源码和本地 Maven 依赖 jar 里都没有」。
+  - 根因一：工作区未单独配置时只用了全局 `~/.m2/repository`，而项目实际本地仓库是
+    `settings.xml` 里的仓库（如 `D://.szcgm2//repository` / `D://.szcgm2_hs//repository`）。
+    现在会收集当前仓库向上各级的 `settings.xml`（含 `mall-git-tool/settings.xml`、`.mvn/settings.xml`）、
+    当前有效配置、其他工作区配置的 `localRepository`，前一个仓库没命中才尝试下一个。
+  - 根因二：逐个 jar 串行读中央目录，数千个 jar 一次查找要 1 分钟以上。现在 32 路并发读取 +
+    30 秒内索引复用，冷查找约 2~3 秒、热查找毫秒级。
+  - 同一类在多个版本 jar（如 `-SNAPSHOT` 与 release）中重复命中时按 FQCN 去重，优先 release，
+    只返回一个结果，Ctrl+点击可直接跳转到方法声明行。
+  - jar 反编译源码内继续 Ctrl+点击 `this.foo()` / `foo()` 时按当前类（`jarEntry` 或源码的
+    class/interface 声明）定位同类方法；`/definition` 新增 `jar` / `jarEntry` 透传，服务端回读当前反编译源码做接收者推断。
+- **跳转后可以回来**：文件查看器维护导航栈，标题栏新增「← 返回」按钮，可按 `Alt+←` 回到上一处
+  （主面板、Maven 文件预览、搜索页三个查看器入口统一生效）；关闭查看器清空导航栈。
+
 ## [1.57.0] - 2026-12-17
 
 ### Added

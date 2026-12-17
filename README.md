@@ -263,8 +263,10 @@ SVN 仓库使用本地文本扫描，并跳过常见的 `node_modules`、`target
 1. 当前仓库；
 2. 工作区其他仓库；
 3. 如果找不到声明，尝试按文件名查找，例如 `Config` → `Config.java`；
-4. 仍然找不到时，到本地 Maven 仓库（`localRepository` 配置 / `~/.m2/settings.xml` /
-   `~/.m2/repository`）的依赖 jar 里找类，并反编译成 Java 源码在查看器中打开。
+4. 仍然找不到时，到本地 Maven 仓库的依赖 jar 里找类，并反编译成 Java 源码在查看器中打开。
+   依次尝试：`localRepository` 配置、项目附近的 `settings.xml`（含 `mall-git-tool/settings.xml`、
+   `.mvn/settings.xml`）、工作区配置里的本地仓库、`~/.m2/settings.xml`、`~/.m2/repository`；
+   前一个仓库没有这个类时才继续下一个，避免扫描无关仓库。
 
 如果只找到一个明确的类、方法或字段定义，会直接跳转；如果存在多个候选，
 查看器会显示候选列表，包含仓库（或 jar 名）、文件、行号、类型和源码预览。
@@ -275,11 +277,14 @@ SVN 仓库使用本地文本扫描，并跳过常见的 `node_modules`、`target
 接口方法、包级私有方法（没有 `public` 修饰符）同样能被识别为方法定义。
 
 **三方 jar 反编译**：打开 jar 里的类时显示完整反编译源码（只读），标题栏标明
-「三方 jar · 反编译预览」，仍可继续 Ctrl+点击跳转其他定义。优先使用 IDEA 自带的
-Fernflower（`plugins/java-decompiler/lib/java-decompiler.jar`，自动探测常见安装目录），
+「三方 jar · 反编译预览」，仍可继续 Ctrl+点击跳转（含 `this.foo()` / `foo()` 同类内调用）。
+优先使用 IDEA 自带的 Fernflower（`plugins/java-decompiler/lib/java-decompiler.jar`，自动探测常见安装目录），
 也可用环境变量 `DSH_CODECOMMIT_DECOMPILER_JAR` 指定；同一目录有 `-sources.jar` 时优先读
 原始源码；没有反编译器时退回 `javap -p -c` 字节码反汇编。反编译结果缓存在
 `~/.dsh-codecommit/decompile-cache/`。
+
+**返回上一处**：每次 Ctrl+点击跳转都会记录当前位置，查看器标题栏出现「← 返回」按钮（快捷键 `Alt+←`），
+可逐级回到跳转前的文件 / 源码位置；关闭查看器后清空本次导航记录。
 
 **限制**：符号既不在工作区源码、也不在本地 Maven 仓库的 jar 里时，面板会提示没有找到；
 `tools.jar` 或 JDK 内置类（`String` 等）不在依赖 jar 中，同样不会跳转。

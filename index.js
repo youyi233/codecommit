@@ -621,6 +621,8 @@ export function apply(ctx, config = {}) {
       repo: body.repo,
       path: body.path,
       virtualPath: body.virtualPath,
+      jar: body.jar,
+      jarEntry: body.jarEntry,
       line: body.line,
       word: body.word,
       lineText: body.lineText,

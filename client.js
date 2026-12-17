@@ -1333,8 +1333,8 @@ window.__ModuleLoader__.load({
       const [conflictState, setConflictState] = useState(null)
       const [choices, setChoices] = useState({})
       const [aiState, setAiState] = useState(null)
-      const [mavenFile, setMavenFile] = useState(null)
-      const [browseFile, setBrowseFile] = useState(null)
+      const mavenFile = useViewerHistory()
+      const browseFile = useViewerHistory()
       const [ignoreState, setIgnoreState] = useState(null)
       const [confirmState, setConfirmState] = useState(null)
       const [amendMode, setAmendMode] = useState(false)
@@ -3004,7 +3004,7 @@ window.__ModuleLoader__.load({
                 }) : tab === 'history' ? h(HistoryPane, { repo })
                   : h(FilesPane, {
                     repo,
-                    onOpenFile: (path, name) => setBrowseFile({
+                    onOpenFile: (path, name) => browseFile.open({
                       repo: repo.path,
                       path,
                       name,
@@ -3014,11 +3014,13 @@ window.__ModuleLoader__.load({
                   })) : null))),
 
           diffState ? h(DiffOverlay, { state: diffState, onClose: () => setDiffState(null) }) : null,
-          browseFile ? h(FileViewer, {
-            state: browseFile,
+          browseFile.state ? h(FileViewer, {
+            state: browseFile.state,
             onSaved: () => { void refreshAfterAction() },
-            onClose: () => setBrowseFile(null),
-            onJump: target => setBrowseFile({
+            onClose: browseFile.close,
+            onBack: browseFile.back,
+            canBack: browseFile.canBack,
+            onJump: target => browseFile.jump({
               repo: target.repo,
               path: target.path,
               name: target.name,
@@ -3100,7 +3102,7 @@ window.__ModuleLoader__.load({
             batchId: batchMaven.batchId || '',
             onClose: () => setBatchMaven(null),
             onDone: refreshAfterAction,
-            onOpenFile: target => setMavenFile(target),
+            onOpenFile: target => mavenFile.open(target),
             onHandoff: async data => {
               const copyInstead = async why => {
                 try {
@@ -3177,11 +3179,13 @@ window.__ModuleLoader__.load({
               setBatchMaven(current => (current ? { ...current, batchId: id } : current))
             },
           }) : null,
-          mavenFile ? h(FileViewer, {
-            state: mavenFile,
+          mavenFile.state ? h(FileViewer, {
+            state: mavenFile.state,
             onSaved: () => { void refreshAfterAction() },
-            onClose: () => setMavenFile(null),
-            onJump: target => setMavenFile({
+            onClose: mavenFile.close,
+            onBack: mavenFile.back,
+            canBack: mavenFile.canBack,
+            onJump: target => mavenFile.jump({
               repo: target.repo,
               path: target.path,
               name: target.name,
@@ -6877,7 +6881,7 @@ window.__ModuleLoader__.load({
       const [data, setData] = useState(null)
       const [loading, setLoading] = useState(false)
       const [error, setError] = useState('')
-      const [viewer, setViewer] = useState(null)
+      const viewerHistory = useViewerHistory()
       // Right-clicking a hit is how people ask for "把我在资源管理器里带到这个文件".
       const [menu, setMenu] = useState(null)
       const [note, setNote] = useState(null)
@@ -6889,7 +6893,7 @@ window.__ModuleLoader__.load({
         setRepoFilter('')
         setData(null)
         setError('')
-        setViewer(null)
+        viewerHistory.close()
         setMenu(null)
         setNote(null)
       }, [workspace])
@@ -6966,7 +6970,7 @@ window.__ModuleLoader__.load({
         : data?.query || query.trim()
 
       function openResult(item) {
-        setViewer({
+        viewerHistory.open({
           repo: item.repo,
           path: item.path,
           name: item.name,
@@ -7174,10 +7178,12 @@ window.__ModuleLoader__.load({
           onClick: () => { setMenu(null); openResult(menu.item) },
         }, '在此预览'),
         h('span', { className: 'cc-context-hint cc-context-path' }, joinRepoPath(menu.item.repo, menu.item.path))) : null,
-        viewer ? h(FileViewer, {
-          state: viewer,
-          onClose: () => setViewer(null),
-          onJump: target => setViewer({
+        viewerHistory.state ? h(FileViewer, {
+          state: viewerHistory.state,
+          onClose: viewerHistory.close,
+          onBack: viewerHistory.back,
+          canBack: viewerHistory.canBack,
+          onJump: target => viewerHistory.jump({
             repo: target.repo,
             path: target.path,
             name: target.name,
@@ -7194,7 +7200,48 @@ window.__ModuleLoader__.load({
         }) : null)
     }
 
-    function FileViewer({ state, onClose, onJump, onSaved }) {
+    /**
+     * Viewer navigation stack shared by the panes that mount FileViewer: a
+     * definition jump replaces the current state and keeps the previous one
+     * reachable through the viewer's 返回 button.
+     */
+    function useViewerHistory() {
+      const [state, setState] = useState(null)
+      const [stack, setStack] = useState([])
+      const stateRef = useRef(null)
+      stateRef.current = state
+
+      function open(next) {
+        stateRef.current = next
+        setStack([])
+        setState(next)
+      }
+
+      function jump(next) {
+        const previous = stateRef.current
+        if (previous) setStack(items => [...items, previous])
+        stateRef.current = next
+        setState(next)
+      }
+
+      function back() {
+        if (!stack.length) return
+        const previous = stack[stack.length - 1]
+        stateRef.current = previous
+        setStack(stack.slice(0, -1))
+        setState(previous)
+      }
+
+      function close() {
+        stateRef.current = null
+        setStack([])
+        setState(null)
+      }
+
+      return { state, open, jump, back, close, canBack: stack.length > 0 }
+    }
+
+    function FileViewer({ state, onClose, onJump, onSaved, onBack, canBack }) {
       const jarMode = Boolean(state.jar)
       const [data, setData] = useState(null)
       const [loading, setLoading] = useState(true)
@@ -7358,6 +7405,17 @@ window.__ModuleLoader__.load({
       }, [editing])
 
       useEffect(() => {
+        if (!canBack || typeof onBack !== 'function') return undefined
+        const onKey = event => {
+          if (!event.altKey || event.key !== 'ArrowLeft') return
+          event.preventDefault()
+          onBack()
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [canBack, onBack])
+
+      useEffect(() => {
         let active = true
         setLoading(true)
         setError('')
@@ -7443,6 +7501,8 @@ window.__ModuleLoader__.load({
             repo: state.repo,
             path: jarMode ? state.virtualPath : state.path,
             virtualPath: jarMode ? state.virtualPath : undefined,
+            jar: jarMode ? state.jar : undefined,
+            jarEntry: jarMode ? state.jarEntry : undefined,
             line: lineNumber,
             word,
             lineText: lineText || '',
@@ -7548,6 +7608,11 @@ window.__ModuleLoader__.load({
                   : `${shortPath(state.repo)} · ${state.path} · Ctrl+点击标识符跳转定义`)),
             h('div', { className: 'cc-viewer-actions' },
               saved ? h('span', { className: 'cc-viewer-saved' }, '已保存') : null,
+              canBack ? h(Button, {
+                size: 'sm',
+                onClick: onBack,
+                title: '回到跳转前的位置（Alt+←）',
+              }, '← 返回') : null,
               editing ? null : h('button', {
                 type: 'button',
                 className: 'cc-icon-btn' + (find.open ? ' is-active' : ''),

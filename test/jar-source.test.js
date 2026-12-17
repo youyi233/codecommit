@@ -103,6 +103,46 @@ test('resolves the receiver class for a method from the call line, imports and l
   assert.deepEqual(jarInternals.classCandidates('lowercaseword', { line: 1, fileText }), [])
 })
 
+test('resolves this calls and bare calls to the current class', () => {
+  const fileText = [
+    'package demo;',
+    'public class Api {',
+    '  void a() {',
+    '    this.refresh();',
+    '    refresh();',
+    '  }',
+    '  public void refresh() {}',
+    '}',
+  ].join('\n')
+  assert.deepEqual(
+    jarInternals.classCandidates('refresh', { line: 4, lineText: '    this.refresh();', fileText }),
+    [{ simple: 'Api', fqcn: '' }],
+  )
+  assert.deepEqual(
+    jarInternals.classCandidates('refresh', { line: 5, lineText: '    refresh();', fileText }),
+    [{ simple: 'Api', fqcn: '' }],
+  )
+  // Inside a decompiled class there is no workspace source file; the jar
+  // entry itself names the current class.
+  assert.deepEqual(
+    jarInternals.classCandidates('refresh', {
+      jarEntry: 'demo/Api.class',
+      lineText: '    refresh();',
+    }),
+    [{ simple: 'Api', fqcn: '' }],
+  )
+  // A receiver call on another object must not fall back to the current class.
+  assert.deepEqual(
+    jarInternals.classCandidates('getToken', {
+      line: 1,
+      lineText: '    api.getToken(repo);',
+      fileText,
+      jarEntry: 'demo/Api.class',
+    }),
+    [],
+  )
+})
+
 test('finds method and class declaration lines in decompiled source', () => {
   const source = [
     'package demo;',
