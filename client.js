@@ -4811,7 +4811,10 @@ window.__ModuleLoader__.load({
       const [collapsed, setCollapsed] = useRemembered('files.collapsed', () => new Set())
       const [visible, setVisible] = useRemembered('files.visible', 300)
       const [menu, setMenu] = useState(null)
-      const [note, setNote] = useState(null)
+      const [selectedFiles, setSelectedFiles] = useRemembered('files.selected', () => new Set())
+      const [packGroup, setPackGroup] = useRemembered('files.packGroup', true)
+      const [packing, setPacking] = useRemembered('files.packing', false)
+      const [note, setNote] = useRemembered('files.note', null)
 
       useEffect(() => {
         // Coming back to the same repository keeps the loaded tree, the
@@ -4824,6 +4827,8 @@ window.__ModuleLoader__.load({
         setData(null)
         setQuery('')
         setCollapsed(new Set())
+        setSelectedFiles(new Set())
+        setPacking(false)
         api('/files', { repo: repo.path })
           .then(result => {
             if (!active) return
@@ -4876,6 +4881,87 @@ window.__ModuleLoader__.load({
       }, [treeRoot, files, needle, collapsed])
       const visibleRows = listState.rows.slice(0, visible)
       const allCollapsed = collapsed.size > 0
+
+      const filteredFiles = useMemo(
+        () => needle ? files.filter(file => file.path.toLowerCase().includes(needle)) : files,
+        [files, needle],
+      )
+      const selectedCounts = useMemo(() => {
+        const counts = new Map()
+        for (const path of selectedFiles) {
+          let index = path.lastIndexOf('/')
+          while (index > 0) {
+            const dir = path.slice(0, index)
+            counts.set(dir, (counts.get(dir) || 0) + 1)
+            index = path.lastIndexOf('/', index - 1)
+          }
+        }
+        return counts
+      }, [selectedFiles, files])
+      const allFilteredSelected = filteredFiles.length > 0
+        && filteredFiles.every(file => selectedFiles.has(file.path))
+      const someFilteredSelected = filteredFiles.some(file => selectedFiles.has(file.path))
+
+      function setFileChecked(path, checked) {
+        setSelectedFiles(current => {
+          if (checked === current.has(path)) return current
+          const next = new Set(current)
+          if (checked) next.add(path)
+          else next.delete(path)
+          return next
+        })
+      }
+
+      function setDirChecked(dirPath, checked) {
+        const prefix = `${dirPath}/`
+        setSelectedFiles(current => {
+          const next = new Set(current)
+          for (const file of files) {
+            if (!file.path.startsWith(prefix)) continue
+            if (checked) next.add(file.path)
+            else next.delete(file.path)
+          }
+          return next
+        })
+      }
+
+      function toggleFilteredChecked(checked) {
+        setSelectedFiles(current => {
+          const next = new Set(current)
+          for (const file of filteredFiles) {
+            if (checked) next.add(file.path)
+            else next.delete(file.path)
+          }
+          return next
+        })
+      }
+
+      function clearFileSelection() {
+        setSelectedFiles(new Set())
+      }
+
+      async function packSelected() {
+        if (selectedFiles.size === 0 || packing) return
+        setPacking(true)
+        setNote({ tone: 'ok', text: `正在打包 ${formatCount(selectedFiles.size)} 个文件…` })
+        try {
+          const result = await api('/files/pack', {
+            repo: repo.path,
+            paths: [...selectedFiles],
+            groupMtime: packGroup,
+          })
+          setNote({
+            tone: 'ok',
+            text: `已打包 ${formatCount(result.count)} 个文件到 ${result.directory}`
+              + (result.missingCount ? `（${result.missingCount} 个文件不存在，已跳过）` : ''),
+            path: result.directory,
+          })
+        } catch (packError) {
+          setNote({ tone: 'error', text: `打包失败：${packError.message}` })
+        } finally {
+          setPacking(false)
+        }
+      }
 
       const toggleDir = key => setCollapsed(current => {
         const next = new Set(current)
@@ -4957,6 +5043,52 @@ window.__ModuleLoader__.load({
                 placeholder: '按路径筛选',
                 'aria-label': '按路径筛选文件',
               })))),
+        h('div', { className: 'cc-files-pickbar' },
+          h('label', {
+            className: 'cc-files-pickall',
+            title: needle
+              ? '全选当前筛选出的文件'
+              : '全选文件列表里的全部文件（忽略折叠状态）',
+          },
+          h('input', {
+            type: 'checkbox',
+            checked: allFilteredSelected,
+            ref: element => { if (element) element.indeterminate = !allFilteredSelected && someFilteredSelected },
+            onChange: event => toggleFilteredChecked(event.target.checked),
+            disabled: loading || Boolean(error) || filteredFiles.length === 0,
+            'aria-label': needle ? '全选筛选结果' : '全选全部文件',
+          }),
+          h('span', null, needle ? `全选筛选结果（${formatCount(filteredFiles.length)}）` : `全选（${formatCount(files.length)}）`)),
+          h('span', { className: 'cc-files-picked' },
+            selectedFiles.size > 0
+              ? `已选 ${formatCount(selectedFiles.size)} 个文件`
+              : '勾选文件后打包到桌面「前端_时间」文件夹'),
+          h('div', { className: 'cc-files-pickactions' },
+            h('label', {
+              className: 'cc-files-group',
+              title: '选中后按修改时间（半小时内 / 4小时内 / 12小时内 / 一日内 / 一日外）分子文件夹，文件保留仓库相对路径',
+            },
+            h('input', {
+              type: 'checkbox',
+              checked: packGroup,
+              onChange: event => setPackGroup(event.target.checked),
+            }),
+            h('span', null, '按修改时间分组')),
+            selectedFiles.size > 0
+              ? h('button', {
+                type: 'button',
+                className: 'cc-path-toggle',
+                onClick: clearFileSelection,
+                disabled: packing,
+              }, '清空勾选')
+              : null,
+            h(Button, {
+              size: 'sm',
+              tone: 'primary',
+              onClick: () => { void packSelected() },
+              disabled: selectedFiles.size === 0 || packing,
+              title: '把勾选的文件复制到桌面「前端_时间」文件夹，保留修改时间和相对路径',
+            }, packing ? '打包中…' : '打包到桌面'))),
         h('div', { className: 'cc-fresh-legend', 'aria-label': '按修改时间着色' },
           h('span', { className: 'cc-fresh-legend-title' }, '修改时间'),
           FRESH_BUCKETS.concat([FRESH_OLD]).map(bucket => h('span', {
@@ -4969,7 +5101,13 @@ window.__ModuleLoader__.load({
           ? h('div', {
             className: 'cc-search-note cc-files-note' + (note.tone === 'error' ? ' is-error' : ''),
             role: 'status',
-          }, h(Icon, { name: note.tone === 'error' ? 'alert' : 'check', size: 14 }), h('span', null, note.text))
+          }, h(Icon, { name: note.tone === 'error' ? 'alert' : 'check', size: 14 }),
+          h('span', null, note.text),
+          note.path ? h('button', {
+            type: 'button',
+            className: 'cc-path-toggle',
+            onClick: () => { void api('/reveal', { path: note.path }).then(result => { if (!result?.opened) setNote({ tone: 'error', text: result?.reason || '打开文件夹失败' }) }).catch(error => setNote({ tone: 'error', text: error.message })) },
+          }, '打开文件夹') : null)
           : null,
         loading
           ? h('div', { className: 'cc-center cc-search-loading' }, h(Spinner, { label: '正在读取文件列表…' }))
@@ -4987,13 +5125,30 @@ window.__ModuleLoader__.load({
                       const stats = listState.counts.get(row.path)
                       const count = stats?.count || 0
                       const fresh = freshnessOf(stats?.newest)
+                      const picked = selectedCounts.get(row.path) || 0
+                      const dirChecked = count > 0 && picked >= count
+                      const dirPartial = picked > 0 && picked < count
                       return h('div', {
                         key: `dir:${row.key}`,
-                        className: 'cc-dir-row',
+                        className: 'cc-dir-row' + (dirChecked ? ' is-selected' : dirPartial ? ' is-partial' : ''),
                         role: 'treeitem',
                         'aria-expanded': String(open),
                         style: { paddingLeft: `${10 + row.depth * 14}px` },
                       },
+                      h('input', {
+                        type: 'checkbox',
+                        className: 'cc-file-check',
+                        checked: dirChecked,
+                        ref: element => { if (element) element.indeterminate = dirPartial },
+                        onChange: event => setDirChecked(row.path, event.target.checked),
+                        onClick: event => event.stopPropagation(),
+                        onKeyDown: event => event.stopPropagation(),
+                        disabled: count === 0,
+                        'aria-label': `勾选 ${row.path} 下的全部 ${count} 个文件`,
+                        title: picked > 0 && !dirChecked
+                          ? `已选 ${picked} / ${count} 个 · 点击勾选该目录全部文件`
+                          : `勾选 ${row.path} 下的全部 ${count} 个文件`,
+                      }),
                       h('button', {
                         type: 'button',
                         className: 'cc-dir-toggle' + (open ? ' is-open' : ''),
@@ -5023,9 +5178,10 @@ window.__ModuleLoader__.load({
                     }
                     const file = row.file
                     const fresh = freshnessOf(file.mtime)
+                    const checked = selectedFiles.has(file.path)
                     return h('div', {
                       key: `file:${file.path}`,
-                      className: 'cc-file-row',
+                      className: 'cc-file-row' + (checked ? ' is-checked' : ''),
                       role: 'treeitem',
                       style: { paddingLeft: `${10 + row.depth * 14}px` },
                       onContextMenu: event => {
@@ -5034,6 +5190,16 @@ window.__ModuleLoader__.load({
                         setMenu({ file, x: event.clientX, y: event.clientY })
                       },
                     },
+                    h('input', {
+                      type: 'checkbox',
+                      className: 'cc-file-check',
+                      checked,
+                      onChange: event => setFileChecked(file.path, event.target.checked),
+                      onClick: event => event.stopPropagation(),
+                      onKeyDown: event => event.stopPropagation(),
+                      'aria-label': `勾选 ${file.path}`,
+                      title: '勾选后用于打包到桌面',
+                    }),
                     h('span', { className: 'cc-result-icon' }, h(Icon, { name: 'file', size: 15 })),
                     h('span', {
                       className: `cc-fresh-dot is-${fresh.key}`,
@@ -10740,6 +10906,14 @@ window.__ModuleLoader__.load({
       .cc-files { border: 1px solid var(--cc-line); border-radius: 10px; overflow: hidden; background: var(--cc-raised); }
       .cc-files-summary { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; font-size: 11.5px; }
       .cc-files-summary strong { font-size: 12.5px; }
+      .cc-files-pickbar { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin: 0 0 9px; padding: 6px 9px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-raised); font-size: 11.5px; }
+      .cc-files-pickall, .cc-files-group { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; user-select: none; color: var(--cc-muted); white-space: nowrap; }
+      .cc-files-pickall input, .cc-files-group input { width: 14px; height: 14px; margin: 0; accent-color: var(--cc-accent); cursor: pointer; }
+      .cc-files-picked { flex: 1 1 160px; min-width: 0; color: var(--cc-muted); }
+      .cc-files-pickactions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-left: auto; }
+      .cc-file-check { width: 14px; height: 14px; flex: none; margin: 0; accent-color: var(--cc-accent); cursor: pointer; }
+      .cc-file-row.is-checked { background: color-mix(in srgb, var(--cc-accent) 6%, transparent); }
+      .cc-files-note { margin: 0 0 9px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
       .cc-files-note { margin: 0 0 9px; }
       /* Recency ramp: red is the hottest file, grey is older than a day. The
          colours are fixed rather than theme vars because they mean "how new",

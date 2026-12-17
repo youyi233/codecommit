@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.60.0] - 2026-12-17
+
+### Added
+
+- **文件列表勾选并打包到桌面**：仓库「文件」tab 的文件树支持勾选文件和目录（目录三态勾选，勾目录即
+  选中其下全部文件；顶部新增「全选」与「清空勾选」，有筛选词时全选只作用于筛选结果）。点击
+  **打包到桌面** 后，把勾选的文件复制到 `桌面/前端_YYYYMMDD-HHmm/`：
+  - 默认 **按修改时间分组**：分别放进 `半小时内` / `4小时内` / `12小时内` / `一日内` / `一日外`
+    子文件夹，文件保留仓库相对路径与原修改时间，方便只更新前端最近改过的文件；可取消勾选直接按
+    原目录结构打包。
+  - 不存在的文件会跳过并提示数量；同分钟重复打包自动生成 `-2` 等后缀，不覆盖上一份；结果提示里
+    可一键「打开文件夹」。
+  - 后端新增 `POST /files/pack`、`service.packFiles`；`test/files-pack.test.js` 覆盖修改时间分桶、
+    路径保持、mtime 保留、重复打包不覆盖与越界路径跳过。
+
 ## [1.59.0] - 2026-12-17
 
 ### Added

@@ -634,6 +634,16 @@ export function apply(ctx, config = {}) {
     return json(await service.listFiles({ repo: body.repo }))
   })
 
+  route('/files/pack', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.packFiles({
+      repo: body.repo,
+      paths: body.paths,
+      groupMtime: body.groupMtime,
+      directory: body.directory,
+    }))
+  })
+
   route('/definition', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.findDefinition({
