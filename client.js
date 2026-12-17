@@ -2459,11 +2459,17 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function applyResolution(stage = true) {
+      async function applyResolution(stage = true, preset = null) {
         if (!repo || !conflictState?.data) return
         const blocks = conflictState.data.blocks || []
-        const chosen = blocks.map(block => choices[block.index]).filter(Boolean)
-        if (chosen.some(choice => !choice.choice)) {
+        const payload = preset
+          ? blocks.map(block => ({ index: block.index, choice: preset, text: '' }))
+          : blocks.map(block => ({
+            index: block.index,
+            choice: choices[block.index]?.choice || '',
+            text: choices[block.index]?.text || '',
+          }))
+        if (payload.some(item => !item.choice)) {
           showToast('还有冲突没有选择处理方式。', 'error')
           return
         }
@@ -2472,11 +2478,7 @@ window.__ModuleLoader__.load({
           const result = await api('/resolve', {
             repo: repo.path,
             path: conflictState.path,
-            choices: blocks.map(block => ({
-              index: block.index,
-              choice: choices[block.index].choice,
-              text: choices[block.index].text,
-            })),
+            choices: payload,
             stage,
           })
           showToast(stage ? '已应用并标记为已解决。' : '已应用解决结果，尚未标记。', 'success')
@@ -2988,7 +2990,7 @@ window.__ModuleLoader__.load({
                   onSelect: openConflict,
                   onChoice: setBlockChoice,
                   onCustom: setCustomText,
-                  onApply: stage => applyResolution(stage),
+                  onApply: (stage, preset) => applyResolution(stage, preset),
                   onAi: askAi,
                   onManual: applyManualConflict,
                   onWhole: resolveWhole,
@@ -8721,6 +8723,11 @@ window.__ModuleLoader__.load({
             data.sides?.base ? '已读取共同祖先版本，AI 会同时参考三方内容。' : '按行合并时保留文件原有换行风格。'),
           h('div', { className: 'cc-inline-actions' },
             h(Button, {
+              onClick: () => onApply(true, 'theirs'),
+              disabled: Boolean(busy) || blocks.length === 0,
+              title: '不用逐段选，把这个文件所有冲突都采用传入分支（右侧）并直接标记已解决',
+            }, '全部采用传入并应用'),
+            h(Button, {
               onClick: () => onApply(false),
               disabled: !allChosen || Boolean(busy),
             }, busy === 'resolve' ? '应用中…' : '仅应用'),
@@ -10406,7 +10413,7 @@ window.__ModuleLoader__.load({
       .cc-base summary { padding: 6px 10px; cursor: pointer; color: var(--cc-muted); font-size: 10.8px; }
       .cc-base .cc-side-label { display: none; }
       .cc-custom { display: block; width: calc(100% - 20px); margin: 0 10px 10px; border: 1px solid var(--cc-accent); border-radius: 7px; padding: 8px; font: 11.5px/1.55 "Cascadia Code", Consolas, monospace; background: var(--cc-surface); color: var(--cc-ink); outline: none; }
-      .cc-conflict-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 4px; }
+      .cc-conflict-footer { position: sticky; bottom: 10px; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 12px; padding: 9px 12px; background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 10px; box-shadow: 0 6px 20px rgba(15, 23, 42, .16), 0 1px 3px rgba(15, 23, 42, .08); }
       .cc-overlay { position: absolute; inset: 0; z-index: 50; background: rgba(15,23,42,.32); display: flex; align-items: center; justify-content: center; padding: 22px; }
       .cc-root { position: relative; }
       .cc-overlay-card { background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 13px; box-shadow: var(--cc-shadow); width: min(900px, 94%); max-height: 88%; display: flex; flex-direction: column; overflow: hidden; }

@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.54.1] - 2026-12-17
+
+### Changed
+
+- **冲突页底部操作栏改为悬浮吸底**：`.cc-conflict-footer` 在整文件三栏滚动时固定在视口底部悬浮显示（圆角卡片 + 阴影），不用滚到文件末尾才能点「应用并标记已解决」。
+
+### Added
+
+- **「全部采用传入并应用」按钮**：悬浮栏一步把当前文件所有冲突块都按传入分支（右侧）处理并直接标记已解决，不用逐段选；原「全部采用当前 / 全部采用传入」仅勾选的方式仍保留。
+
 ## [1.54.0] - 2026-12-16
 
 ### Added
