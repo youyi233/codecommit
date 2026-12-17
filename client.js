@@ -1296,53 +1296,169 @@ window.__ModuleLoader__.load({
       return [toast, show, () => setToast(null)]
     }
 
+    /**
+     * Switching to another plugin entry unmounts this panel (the host swaps the
+     * `main` slot occupant), so every plain `useState` here is lost and the
+     * next visit starts at the home page again. These values live in a
+     * module-level store for the window's lifetime instead: switching away and
+     * back keeps the current page, repository, tab, dialogs, selections and
+     * search results. An external store (instead of copying state into a ref on
+     * mount) also lets an in-flight action finish while unmounted and still
+     * update what the panel shows when it comes back.
+     */
+    const rememberedState = new Map()
+    const rememberedWatchers = new Map()
+    function rememberWrite(key, value) {
+      rememberedState.set(key, value)
+      const watchers = rememberedWatchers.get(key)
+      if (!watchers) return
+      for (const watcher of [...watchers]) watcher()
+    }
+    function useRemembered(key, initial) {
+      const initialRef = useRef(initial)
+      initialRef.current = initial
+      const subscribe = useCallback(callback => {
+        let watchers = rememberedWatchers.get(key)
+        if (!watchers) {
+          watchers = new Set()
+          rememberedWatchers.set(key, watchers)
+        }
+        watchers.add(callback)
+        return () => {
+          watchers.delete(callback)
+          if (watchers.size === 0) rememberedWatchers.delete(key)
+        }
+      }, [key])
+      const getSnapshot = useCallback(() => {
+        if (!rememberedState.has(key)) {
+          const seed = initialRef.current
+          rememberedState.set(key, typeof seed === 'function' ? seed() : seed)
+        }
+        return rememberedState.get(key)
+      }, [key])
+      const value = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+      const setValue = useCallback(update => {
+        const previous = getSnapshot()
+        const next = typeof update === 'function' ? update(previous) : update
+        if (Object.is(next, previous)) return
+        rememberWrite(key, next)
+      }, [key, getSnapshot])
+      return [value, setValue]
+    }
+    function rememberedValue(key, initial) {
+      if (!rememberedState.has(key)) {
+        rememberedState.set(key, typeof initial === 'function' ? initial() : initial)
+      }
+      return rememberedState.get(key)
+    }
+    // Which workspace the mounted panel already booted / which repo owned the
+    // last selection, so a remount with restored state does not look like a
+    // fresh workspace switch and wipe it again.
+    const panelRuntime = { scannedWorkspace: '' }
+    const searchRuntime = { workspace: '', queryKey: '' }
+    const historyRuntime = { branchKey: '', listKey: '', detailKey: '' }
+    // Viewer snapshots kept across a plugin switch: an unfinished edit draft
+    // and the scroll offset of the file being read.
+    const viewerDrafts = new Map()
+    const viewerScrolls = new Map()
+    const filesRuntime = { key: '' }
+    const configRuntime = { key: '' }
+    const changesRuntime = { filterKey: '', repoKey: '', collapseKey: '' }
+    const conflictsRuntime = { draftPath: null, draftReady: false }
+    const batchPickRuntime = { loadKey: '', runToken: 0, stopRequested: false, closed: false }
+    const compareRuntime = { branchKey: '', filterKey: '', compareKey: '' }
+    /** Drop the remembered 优选 selection once the dialog is really closed. */
+    function resetCompareMemory() {
+      for (const key of [...rememberedState.keys()]) {
+        if (key.startsWith('compare.')) rememberedState.delete(key)
+      }
+      compareRuntime.branchKey = ''
+      compareRuntime.filterKey = ''
+      compareRuntime.compareKey = ''
+    }
+    function useViewerHistory(key) {
+      const [state, setState] = useRemembered(`cc.viewer.${key}.state`, null)
+      const [stack, setStack] = useRemembered(`cc.viewer.${key}.stack`, [])
+      const stateRef = useRef(state)
+      stateRef.current = state
+
+      function open(next) {
+        stateRef.current = next
+        setStack([])
+        setState(next)
+      }
+
+      function jump(next) {
+        const previous = stateRef.current
+        if (previous) setStack(items => [...items, previous])
+        stateRef.current = next
+        setState(next)
+      }
+
+      function back() {
+        if (!stack.length) return
+        const previous = stack[stack.length - 1]
+        stateRef.current = previous
+        setStack(stack.slice(0, -1))
+        setState(previous)
+      }
+
+      function close() {
+        stateRef.current = null
+        setStack([])
+        setState(null)
+      }
+
+      return { state, open, jump, back, close, canBack: stack.length > 0 }
+    }
+
     function Panel() {
-      const [workspaces, setWorkspaces] = useState([])
-      const [workspace, setWorkspace] = useState(() => localStorage.getItem(PREFS_KEY) || '')
-      const [upDepth, setUpDepth] = useState(() => {
+      const [workspaces, setWorkspaces] = useRemembered('panel.workspaces', [])
+      const [workspace, setWorkspace] = useRemembered('panel.workspace', () => localStorage.getItem(PREFS_KEY) || '')
+      const [upDepth, setUpDepth] = useRemembered('panel.upDepth', () => {
         const saved = Number(localStorage.getItem(UP_DEPTH_KEY))
         return Number.isInteger(saved) && saved >= 0 && saved <= MAX_UP_DEPTH ? saved : 0
       })
-      const [scan, setScan] = useState(null)
+      const [scan, setScan] = useRemembered('panel.scan', null)
       const [scanning, setScanning] = useState(false)
       const [error, setError] = useState('')
-      const [selectedRepoPath, setSelectedRepoPath] = useState('')
-      const [batchRepoPaths, setBatchRepoPaths] = useState(() => new Set())
-      const [batchFiles, setBatchFiles] = useState({})
-      const [batchReport, setBatchReport] = useState(null)
-      const [branchState, setBranchState] = useState(null)
-      const [compareState, setCompareState] = useState(null)
-      const [mavenState, setMavenState] = useState(null)
-      const [batchPick, setBatchPick] = useState(null)
-      const [batchPickPending, setBatchPickPending] = useState(() => readBatchPickPending())
-      const [batchBranch, setBatchBranch] = useState(null)
-      const [batchSync, setBatchSync] = useState(null)
-      const [batchMaven, setBatchMaven] = useState(null)
-      const [updateState, setUpdateState] = useState(null)
-      const [tasks, setTasks] = useState({ maven: [], batch: null })
-      const [taskWatch, setTaskWatch] = useState(false)
-      const [taskDismissed, setTaskDismissed] = useState('')
-      const [view, setView] = useState('search')
-      const [tab, setTab] = useState('changes')
-      const [filter, setFilter] = useState('all')
-      const [repoSearch, setRepoSearch] = useState('')
-      const [selectedPaths, setSelectedPaths] = useState(() => new Set())
-      const [message, setMessage] = useState('')
-      const [busy, setBusy] = useState('')
-      const [diffState, setDiffState] = useState(null)
-      const [conflictState, setConflictState] = useState(null)
-      const [choices, setChoices] = useState({})
-      const [aiState, setAiState] = useState(null)
-      const mavenFile = useViewerHistory()
-      const browseFile = useViewerHistory()
-      const [ignoreState, setIgnoreState] = useState(null)
-      const [confirmState, setConfirmState] = useState(null)
-      const [amendMode, setAmendMode] = useState(false)
-      const [amendInfo, setAmendInfo] = useState(null)
-      const [precheckState, setPrecheckState] = useState(null)
+      const [selectedRepoPath, setSelectedRepoPath] = useRemembered('panel.selectedRepoPath', '')
+      const [batchRepoPaths, setBatchRepoPaths] = useRemembered('panel.batchRepoPaths', () => new Set())
+      const [batchFiles, setBatchFiles] = useRemembered('panel.batchFiles', () => ({}))
+      const [batchReport, setBatchReport] = useRemembered('panel.batchReport', null)
+      const [branchState, setBranchState] = useRemembered('panel.branchState', null)
+      const [compareState, setCompareState] = useRemembered('panel.compareState', null)
+      const [mavenState, setMavenState] = useRemembered('panel.mavenState', null)
+      const [batchPick, setBatchPick] = useRemembered('panel.batchPick', null)
+      const [batchPickPending, setBatchPickPending] = useRemembered('panel.batchPickPending', () => readBatchPickPending())
+      const [batchBranch, setBatchBranch] = useRemembered('panel.batchBranch', null)
+      const [batchSync, setBatchSync] = useRemembered('panel.batchSync', null)
+      const [batchMaven, setBatchMaven] = useRemembered('panel.batchMaven', null)
+      const [updateState, setUpdateState] = useRemembered('panel.updateState', null)
+      const [tasks, setTasks] = useRemembered('panel.tasks', () => ({ maven: [], batch: null }))
+      const [taskWatch, setTaskWatch] = useRemembered('panel.taskWatch', false)
+      const [taskDismissed, setTaskDismissed] = useRemembered('panel.taskDismissed', '')
+      const [view, setView] = useRemembered('panel.view', 'search')
+      const [tab, setTab] = useRemembered('panel.tab', 'changes')
+      const [filter, setFilter] = useRemembered('panel.filter', 'all')
+      const [repoSearch, setRepoSearch] = useRemembered('panel.repoSearch', '')
+      const [selectedPaths, setSelectedPaths] = useRemembered('panel.selectedPaths', () => new Set())
+      const [message, setMessage] = useRemembered('panel.message', '')
+      const [busy, setBusy] = useRemembered('panel.busy', '')
+      const [diffState, setDiffState] = useRemembered('panel.diffState', null)
+      const [conflictState, setConflictState] = useRemembered('panel.conflictState', null)
+      const [choices, setChoices] = useRemembered('panel.choices', () => ({}))
+      const [aiState, setAiState] = useRemembered('panel.aiState', null)
+      const mavenFile = useViewerHistory('maven')
+      const browseFile = useViewerHistory('browse')
+      const [ignoreState, setIgnoreState] = useRemembered('panel.ignoreState', null)
+      const [confirmState, setConfirmState] = useRemembered('panel.confirmState', null)
+      const [amendMode, setAmendMode] = useRemembered('panel.amendMode', false)
+      const [amendInfo, setAmendInfo] = useRemembered('panel.amendInfo', null)
+      const [precheckState, setPrecheckState] = useRemembered('panel.precheckState', null)
       const [repoMenu, setRepoMenu] = useState(null)
       const [toast, showToast, hideToast] = useToast()
-      const selectionRepo = useRef('')
+      const selectionRepo = useRef(rememberedValue('panel.selectionRepo', ''))
       const abortRef = useRef(null)
       const refreshTimer = useRef(null)
       // Kept in a ref so changing the depth does not rebuild `runScan` (and
@@ -1424,6 +1540,14 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!workspace) return
         localStorage.setItem(PREFS_KEY, workspace)
+        // Remount after switching plugins: the store already holds this
+        // workspace's scan/view/selection, so only refresh quietly instead of
+        // clearing everything back to the home page.
+        if (panelRuntime.scannedWorkspace === workspace && rememberedValue('panel.scan', null)) {
+          void runScan(workspace, { silent: true })
+          return
+        }
+        panelRuntime.scannedWorkspace = workspace
         setScan(null)
         setSelectedRepoPath('')
         setBatchRepoPaths(new Set())
@@ -1460,11 +1584,13 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!repo) {
           selectionRepo.current = ''
+          rememberedState.set('panel.selectionRepo', '')
           setSelectedPaths(new Set())
           return
         }
         if (selectionRepo.current !== repo.path) {
           selectionRepo.current = repo.path
+          rememberedState.set('panel.selectionRepo', repo.path)
           const candidates = files.filter(file => !file.conflicted)
           setSelectedPaths(new Set(candidates.length <= 30 ? candidates.map(file => file.path) : []))
           setTab(files.some(file => file.conflicted) ? 'conflicts' : 'changes')
@@ -3072,8 +3198,14 @@ window.__ModuleLoader__.load({
           }) : null,
           compareState ? h(CompareDialog, {
             repo: compareState.repo,
-            onClose: () => setCompareState(null),
-            onDone: finishCompare,
+            onClose: () => {
+              setCompareState(null)
+              resetCompareMemory()
+            },
+            onDone: (result, repoPath) => {
+              resetCompareMemory()
+              return finishCompare(result, repoPath)
+            },
           }) : null,
           mavenState ? h(MavenDialog, {
             repo: mavenState.repo,
@@ -3090,7 +3222,10 @@ window.__ModuleLoader__.load({
           }) : null,
           batchSync ? h(BatchSyncDialog, {
             repos: batchSync.repos,
-            onClose: () => setBatchSync(null),
+            onClose: () => {
+              setBatchSync(null)
+              noteBatchSyncClosed()
+            },
             onDone: () => { void refreshAfterAction() },
           }) : null,
           batchPick ? h(BatchPickDialog, {
@@ -3382,24 +3517,29 @@ window.__ModuleLoader__.load({
     ]
 
     function ConfigPane({ workspace, onSaved }) {
-      const [data, setData] = useState(null)
-      const [globalValues, setGlobalValues] = useState({})
-      const [override, setOverride] = useState({})
-      const [loading, setLoading] = useState(true)
+      const [data, setData] = useRemembered('config.data', null)
+      const [globalValues, setGlobalValues] = useRemembered('config.globalValues', () => ({}))
+      const [override, setOverride] = useRemembered('config.override', () => ({}))
+      const [loading, setLoading] = useState(() => configRuntime.key !== workspace || !rememberedState.get('config.data'))
       const [saving, setSaving] = useState(false)
-      const [error, setError] = useState('')
-      const [detections, setDetections] = useState(null)
+      const [error, setError] = useRemembered('config.error', '')
+      const [detections, setDetections] = useRemembered('config.detections', null)
       const [detecting, setDetecting] = useState(false)
-      const [notice, setNotice] = useState('')
-      const [storage, setStorage] = useState(null)
-      const [storageDefaults, setStorageDefaults] = useState({ git: {} })
-      const [storagePaths, setStoragePaths] = useState({ localPath: '', activePath: '', storagePath: '' })
+      const [notice, setNotice] = useRemembered('config.notice', '')
+      const [storage, setStorage] = useRemembered('config.storage', null)
+      const [storageDefaults, setStorageDefaults] = useRemembered('config.storageDefaults', () => ({ git: {} }))
+      const [storagePaths, setStoragePaths] = useRemembered('config.storagePaths', () => ({ localPath: '', activePath: '', storagePath: '' }))
       const [testing, setTesting] = useState(false)
       const [syncing, setSyncing] = useState(false)
-      const [testResult, setTestResult] = useState(null)
-      const [saveNotice, setSaveNotice] = useState(null)
+      const [testResult, setTestResult] = useRemembered('config.testResult', null)
+      const [saveNotice, setSaveNotice] = useRemembered('config.saveNotice', null)
 
       useEffect(() => {
+        // Unsaved Maven settings / storage edits survive switching to another
+        // plugin and back; only an actual workspace change refetches.
+        const key = workspace || ''
+        if (configRuntime.key === key && rememberedState.get('config.data')) return undefined
+        configRuntime.key = key
         let active = true
         setLoading(true)
         setError('')
@@ -4243,66 +4383,127 @@ window.__ModuleLoader__.load({
      * Fetch every selected repo once and fast-forward all behind local
      * branches. One repo's fetch failure stays on that row; the rest continue.
      */
+    /**
+     * Batch branch sync runs a fetch per repository in a client-side loop. To
+     * survive switching plugins mid-run, the job lives here instead of inside
+     * the dialog component: the dialog only renders its snapshot and can be
+     * unmounted / remounted without aborting the loop or losing its progress.
+     */
+    const batchSyncStore = {
+      signature: '',
+      state: null,
+      orphan: false,
+      onDone: null,
+      listeners: new Set(),
+      subscribe(listener) {
+        this.listeners.add(listener)
+        return () => { this.listeners.delete(listener) }
+      },
+      update(next) {
+        this.state = next
+        for (const listener of [...this.listeners]) listener()
+      },
+      reset() {
+        this.signature = ''
+        this.state = null
+        this.orphan = false
+        for (const listener of [...this.listeners]) listener()
+      },
+    }
+    function ensureBatchSyncJob(repos) {
+      const signature = repos.map(repo => repo.path).join('|')
+      const existing = batchSyncStore.state
+      if (existing && batchSyncStore.signature === signature && !(batchSyncStore.orphan && !existing.running)) {
+        batchSyncStore.orphan = false
+        return
+      }
+      batchSyncStore.signature = signature
+      batchSyncStore.orphan = false
+      batchSyncStore.state = {
+        rows: repos.map(repo => ({
+          path: repo.path,
+          name: repo.name,
+          kind: repo.kind,
+          status: repo.kind === 'git' ? 'idle' : 'skipped',
+          note: repo.kind === 'git' ? '等待同步' : 'SVN 工作副本，跳过',
+        })),
+        running: false,
+        error: '',
+      }
+    }
+    function noteBatchSyncClosed() {
+      if (batchSyncStore.state?.running) batchSyncStore.orphan = true
+      else batchSyncStore.reset()
+    }
+    function patchBatchSyncRow(path, next) {
+      const state = batchSyncStore.state
+      if (!state) return
+      batchSyncStore.update({
+        ...state,
+        rows: state.rows.map(row => (row.path === path ? { ...row, ...next } : row)),
+      })
+    }
+    async function startBatchSyncJob() {
+      const current = batchSyncStore.state
+      if (!current || current.running) return
+      batchSyncStore.orphan = false
+      batchSyncStore.update({ ...current, running: true, error: '' })
+      for (const row of current.rows) {
+        if (row.kind !== 'git') {
+          patchBatchSyncRow(row.path, { status: 'skipped', note: 'SVN 工作副本，跳过' })
+          continue
+        }
+        patchBatchSyncRow(row.path, { status: 'running', note: '先 fetch，再把落后的本地分支快进…' })
+        try {
+          const result = await api('/branch/sync', { repo: row.path })
+          const counts = result.counts || {}
+          const updated = (result.branches || []).filter(item => item.status === 'updated')
+          const notes = []
+          if (updated.length > 0) {
+            const names = updated.slice(0, 4).map(item => `${item.branch} ↑${item.behind}`).join('、')
+            notes.push(`更新 ${updated.length} 个分支：${names}${updated.length > 4 ? ' 等' : ''}`)
+          }
+          if (counts.diverged) notes.push(`分叉 ${counts.diverged} 个未动`)
+          if (counts.failed) notes.push(`失败 ${counts.failed} 个`)
+          if (counts.skipped) notes.push(`跳过 ${counts.skipped} 个`)
+          if (updated.length === 0 && !counts.diverged && !counts.failed) {
+            notes.push(`已是最新（${counts.synced || 0} 个分支）`)
+          }
+          patchBatchSyncRow(row.path, {
+            status: updated.length > 0 ? 'done'
+              : counts.failed || counts.diverged ? 'warn' : 'same',
+            note: notes.join(' · '),
+          })
+        } catch (syncError) {
+          patchBatchSyncRow(row.path, { status: 'failed', note: syncError.message })
+        }
+      }
+      if (!batchSyncStore.state) return
+      batchSyncStore.update({ ...batchSyncStore.state, running: false })
+      batchSyncStore.onDone?.()
+    }
+
     function BatchSyncDialog({ repos, onClose, onDone }) {
-      const [rows, setRows] = useState(() => repos.map(repo => ({
-        path: repo.path,
-        name: repo.name,
-        kind: repo.kind,
-        status: repo.kind === 'git' ? 'idle' : 'skipped',
-        note: repo.kind === 'git' ? '等待同步' : 'SVN 工作副本，跳过',
-      })))
-      const [running, setRunning] = useState(false)
-      const [error, setError] = useState('')
-      const alive = useRef(true)
-      useEffect(() => () => { alive.current = false }, [])
+      ensureBatchSyncJob(repos)
+      const [, bump] = useState(0)
+      const onDoneRef = useRef(onDone)
+      onDoneRef.current = onDone
+      useEffect(() => {
+        batchSyncStore.onDone = () => onDoneRef.current?.()
+        return batchSyncStore.subscribe(() => bump(value => value + 1))
+      }, [])
+      const state = batchSyncStore.state
+      const rows = state.rows
+      const running = state.running
+      const error = state.error
 
       const gitRepos = rows.filter(row => row.kind === 'git')
       const settled = rows.filter(row => ['done', 'warn', 'same', 'failed', 'skipped'].includes(row.status)).length
       const pct = Math.round((settled / (rows.length || 1)) * 100)
       const activeRow = rows.find(row => row.status === 'running') || null
 
-      const patch = (path, next) => setRows(current => current.map(row => (
-        row.path === path ? { ...row, ...next } : row
-      )))
-
-      async function start() {
-        if (running) return
-        setRunning(true)
-        setError('')
-        for (const row of rows) {
-          if (!alive.current) return
-          if (row.kind !== 'git') {
-            patch(row.path, { status: 'skipped', note: 'SVN 工作副本，跳过' })
-            continue
-          }
-          patch(row.path, { status: 'running', note: '先 fetch，再把落后的本地分支快进…' })
-          try {
-            const result = await api('/branch/sync', { repo: row.path })
-            const counts = result.counts || {}
-            const updated = (result.branches || []).filter(item => item.status === 'updated')
-            const notes = []
-            if (updated.length > 0) {
-              const names = updated.slice(0, 4).map(item => `${item.branch} ↑${item.behind}`).join('、')
-              notes.push(`更新 ${updated.length} 个分支：${names}${updated.length > 4 ? ' 等' : ''}`)
-            }
-            if (counts.diverged) notes.push(`分叉 ${counts.diverged} 个未动`)
-            if (counts.failed) notes.push(`失败 ${counts.failed} 个`)
-            if (counts.skipped) notes.push(`跳过 ${counts.skipped} 个`)
-            if (updated.length === 0 && !counts.diverged && !counts.failed) {
-              notes.push(`已是最新（${counts.synced || 0} 个分支）`)
-            }
-            patch(row.path, {
-              status: updated.length > 0 ? 'done'
-                : counts.failed || counts.diverged ? 'warn' : 'same',
-              note: notes.join(' · '),
-            })
-          } catch (syncError) {
-            patch(row.path, { status: 'failed', note: syncError.message })
-          }
-        }
-        if (!alive.current) return
-        setRunning(false)
-        onDone?.()
+      function start() {
+        void startBatchSyncJob()
       }
 
       const statusLabel = status => status === 'running' ? '同步中'
@@ -4492,16 +4693,20 @@ window.__ModuleLoader__.load({
      * a path list and a preview.
      */
     function FilesPane({ repo, onOpenFile }) {
-      const [data, setData] = useState(null)
-      const [loading, setLoading] = useState(true)
-      const [error, setError] = useState('')
-      const [query, setQuery] = useState('')
-      const [collapsed, setCollapsed] = useState(() => new Set())
-      const [visible, setVisible] = useState(300)
+      const [data, setData] = useRemembered('files.data', null)
+      const [loading, setLoading] = useRemembered('files.loading', true)
+      const [error, setError] = useRemembered('files.error', '')
+      const [query, setQuery] = useRemembered('files.query', '')
+      const [collapsed, setCollapsed] = useRemembered('files.collapsed', () => new Set())
+      const [visible, setVisible] = useRemembered('files.visible', 300)
       const [menu, setMenu] = useState(null)
       const [note, setNote] = useState(null)
 
       useEffect(() => {
+        // Coming back to the same repository keeps the loaded tree, the
+        // filter and which directories were folded.
+        if (filesRuntime.key === repo.path && rememberedState.get('files.data')) return undefined
+        filesRuntime.key = repo.path
         let active = true
         setLoading(true)
         setError('')
@@ -4783,19 +4988,19 @@ window.__ModuleLoader__.load({
     const HISTORY_PAGE = 80
 
     function HistoryPane({ repo }) {
-      const [data, setData] = useState(null)
-      const [commits, setCommits] = useState([])
-      const [selected, setSelected] = useState(null)
-      const [detail, setDetail] = useState(null)
-      const [diffMode, setDiffMode] = useState('split')
-      const [loading, setLoading] = useState(true)
-      const [loadingMore, setLoadingMore] = useState(false)
-      const [detailLoading, setDetailLoading] = useState(false)
-      const [error, setError] = useState('')
-      const [query, setQuery] = useState('')
-      const [search, setSearch] = useState('')
-      const [branch, setBranch] = useState('')
-      const [branchOptions, setBranchOptions] = useState([])
+      const [data, setData] = useRemembered('history.data', null)
+      const [commits, setCommits] = useRemembered('history.commits', [])
+      const [selected, setSelected] = useRemembered('history.selected', null)
+      const [detail, setDetail] = useRemembered('history.detail', null)
+      const [diffMode, setDiffMode] = useRemembered('history.diffMode', 'split')
+      const [loading, setLoading] = useRemembered('history.loading', true)
+      const [loadingMore, setLoadingMore] = useRemembered('history.loadingMore', false)
+      const [detailLoading, setDetailLoading] = useRemembered('history.detailLoading', false)
+      const [error, setError] = useRemembered('history.error', '')
+      const [query, setQuery] = useRemembered('history.query', '')
+      const [search, setSearch] = useRemembered('history.search', '')
+      const [branch, setBranch] = useRemembered('history.branch', '')
+      const [branchOptions, setBranchOptions] = useRemembered('history.branchOptions', [])
       const seq = useRef(0)
 
       // Typing in the search box must not fire one `git log` per keystroke;
@@ -4807,6 +5012,11 @@ window.__ModuleLoader__.load({
       }, [query])
 
       useEffect(() => {
+        // Remounting on plugin switch keeps the chosen branch/filter/search;
+        // only a different repository starts the history fresh.
+        const key = `${repo.path}|${repo.kind}`
+        if (historyRuntime.branchKey === key) return undefined
+        historyRuntime.branchKey = key
         setBranch('')
         setQuery('')
         setSearch('')
@@ -4870,6 +5080,15 @@ window.__ModuleLoader__.load({
       }
 
       useEffect(() => {
+        // Re-entering the panel with the same repo/filters: the loaded page
+        // and chosen commit are still in the store (a fetch that was in
+        // flight while unmounted keeps writing there too), so do not reload
+        // and jump back to the first commit.
+        const key = `${repo.path}|${repo.kind}|${branch}|${repo.kind === 'git' ? search : ''}`
+        if (historyRuntime.listKey === key && (rememberedState.get('history.data') || rememberedState.get('history.loading'))) {
+          return undefined
+        }
+        historyRuntime.listKey = key
         setCommits([])
         setSelected(null)
         setDetail(null)
@@ -4881,8 +5100,12 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!selected) {
           setDetail(null)
+          historyRuntime.detailKey = ''
           return undefined
         }
+        const key = `${repo.path}|${selected.hash}`
+        if (historyRuntime.detailKey === key && rememberedState.get('history.detail')) return undefined
+        historyRuntime.detailKey = key
         let active = true
         setDetailLoading(true)
         api('/commit-detail', {
@@ -4996,28 +5219,32 @@ window.__ModuleLoader__.load({
     }
 
     function CompareDialog({ repo, onClose, onDone }) {
-      const [branches, setBranches] = useState(null)
-      const [target, setTarget] = useState('')
-      const [compare, setCompare] = useState(null)
-      const [selected, setSelected] = useState(() => new Set())
-      const [loading, setLoading] = useState(true)
-      const [comparing, setComparing] = useState(false)
+      const [branches, setBranches] = useRemembered('compare.branches', null)
+      const [target, setTarget] = useRemembered('compare.target', '')
+      const [compare, setCompare] = useRemembered('compare.compare', null)
+      const [selected, setSelected] = useRemembered('compare.selected', () => new Set())
+      const [loading, setLoading] = useRemembered('compare.loading', true)
+      const [comparing, setComparing] = useRemembered('compare.comparing', false)
       const [picking, setPicking] = useState(false)
-      const [error, setError] = useState('')
+      const [error, setError] = useRemembered('compare.error', '')
       const [menu, setMenu] = useState(null)
       const [marking, setMarking] = useState('')
-      const [statusFilter, setStatusFilter] = useState('all')
-      const [authorFilter, setAuthorFilter] = useState('all')
-      const [nameQuery, setNameQuery] = useState('')
-      const [sinceDate, setSinceDate] = useState(DEFAULT_COMPARE_SINCE)
-      const [untilDate, setUntilDate] = useState('')
-      const [range, setRange] = useState(DEFAULT_COMPARE_RANGE)
+      const [statusFilter, setStatusFilter] = useRemembered('compare.statusFilter', 'all')
+      const [authorFilter, setAuthorFilter] = useRemembered('compare.authorFilter', 'all')
+      const [nameQuery, setNameQuery] = useRemembered('compare.nameQuery', '')
+      const [sinceDate, setSinceDate] = useRemembered('compare.sinceDate', DEFAULT_COMPARE_SINCE)
+      const [untilDate, setUntilDate] = useRemembered('compare.untilDate', '')
+      const [range, setRange] = useRemembered('compare.range', DEFAULT_COMPARE_RANGE)
       // Hover preview of the touched files, keyed by commit hash in `fileCache`.
       const [fileTip, setFileTip] = useState(null)
       const fileCache = useRef(new Map())
 
-      // A new comparison makes the previous filters meaningless.
+      // A new comparison makes the previous filters meaningless. A remount on
+      // the same repo/target (plugin switch) keeps them.
       useEffect(() => {
+        const key = `${repo}|${target}`
+        if (compareRuntime.filterKey === key) return
+        compareRuntime.filterKey = key
         setStatusFilter('all')
         setAuthorFilter('all')
         setNameQuery('')
@@ -5042,7 +5269,10 @@ window.__ModuleLoader__.load({
       }, [menu])
 
       useEffect(() => {
+        if (compareRuntime.branchKey === repo && rememberedState.get('compare.branches')) return undefined
+        compareRuntime.branchKey = repo
         let active = true
+        setLoading(true)
         api('/branches', { repo })
           .then(result => {
             if (!active) return
@@ -5060,6 +5290,9 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (!target) return undefined
+        const key = `${repo}|${target}|${range === 'all' ? '' : sinceDate}|${range}`
+        if (compareRuntime.compareKey === key && rememberedState.get('compare.compare')) return undefined
+        compareRuntime.compareKey = key
         let active = true
         setComparing(true)
         setError('')
@@ -5575,15 +5808,15 @@ window.__ModuleLoader__.load({
         }
         return map
       }, [resume])
-      const [rows, setRows] = useState(() => repos.map(initialRow))
-      const [loadedCount, setLoadedCount] = useState(0)
-      const [loading, setLoading] = useState(true)
-      const [readTotal, setReadTotal] = useState(0)
-      const [readDone, setReadDone] = useState(0)
-      const [preparing, setPreparing] = useState(false)
-      const [running, setRunning] = useState(false)
-      const [error, setError] = useState('')
-      const [conflictRepo, setConflictRepo] = useState('')
+      const [rows, setRows] = useRemembered('batchPick.rows', () => repos.map(initialRow))
+      const [loadedCount, setLoadedCount] = useRemembered('batchPick.loadedCount', 0)
+      const [loading, setLoading] = useRemembered('batchPick.loading', true)
+      const [readTotal, setReadTotal] = useRemembered('batchPick.readTotal', 0)
+      const [readDone, setReadDone] = useRemembered('batchPick.readDone', 0)
+      const [preparing, setPreparing] = useRemembered('batchPick.preparing', false)
+      const [running, setRunning] = useRemembered('batchPick.running', false)
+      const [error, setError] = useRemembered('batchPick.error', '')
+      const [conflictRepo, setConflictRepo] = useRemembered('batchPick.conflictRepo', '')
       const [query, setQuery] = useState('')
       const [timePreset, setTimePreset] = useState('all')
       const [dateFrom, setDateFrom] = useState('')
@@ -5592,8 +5825,30 @@ window.__ModuleLoader__.load({
       const autoRead = useRef(false)
       useEffect(() => () => { alive.current = false }, [])
 
+      function closeDialog() {
+        // Only an explicit close asks a running pick loop to stop after the
+        // current repository; unmounting because the plugin was switched away
+        // keeps it running in the background.
+        batchPickRuntime.closed = true
+        if (rememberedState.get('batchPick.running')) batchPickRuntime.stopRequested = true
+        onClose()
+      }
+
       useEffect(() => {
+        const signature = `${repos.map(repo => repo.path).join('|')}::${resume?.savedAt || ''}`
+        if (!batchPickRuntime.closed && batchPickRuntime.loadKey === signature && rememberedState.get('batchPick.loading') === false) {
+          return undefined
+        }
+        batchPickRuntime.closed = false
+        batchPickRuntime.loadKey = signature
         let active = true
+        setRows(repos.map(initialRow))
+        setLoadedCount(0)
+        setLoading(true)
+        setError('')
+        setPreparing(false)
+        setRunning(false)
+        setConflictRepo('')
         const load = async () => {
           const loaded = new Map()
           const total = repos.length
@@ -5663,7 +5918,11 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (loading || autoRead.current) return
         autoRead.current = true
-        void readCommits()
+        const pending = rows.some(row => (
+          row.source && !row.error && row.commits === null && row.status !== 'empty'
+        ))
+        if (pending) void readCommits()
+        else if (rememberedState.get('batchPick.preparing')) setPreparing(false)
       }, [loading])
 
       const patch = (path, next) => setRows(current => current.map(row => (
@@ -5868,13 +6127,24 @@ window.__ModuleLoader__.load({
         const hashesOf = row => (row.commits
           ? row.commits.filter(commit => row.selected.includes(commit.hash)).map(commit => commit.hash)
           : [...row.selected])
+        const token = ++batchPickRuntime.runToken
+        batchPickRuntime.stopRequested = false
         setRunning(true)
         setError('')
         setConflictRepo('')
         let stopped = false
         for (let index = 0; index < targets.length; index += 1) {
           const row = targets[index]
-          if (!alive.current) return
+          if (batchPickRuntime.runToken !== token || batchPickRuntime.stopRequested) {
+            const rest = targets.slice(index)
+              .map(next => pendingEntryOf(next, hashesOf(next)))
+              .filter(entry => entry.hashes.length > 0)
+            if (rest.length) onPendingSave?.(rest)
+            setRunning(false)
+            batchPickRuntime.stopRequested = false
+            onDone?.()
+            return
+          }
           const hashes = hashesOf(row)
           patch(row.path, {
             status: 'running',
@@ -5919,7 +6189,7 @@ window.__ModuleLoader__.load({
             break
           }
         }
-        if (!alive.current) return
+        if (batchPickRuntime.runToken !== token) return
         if (!stopped) onPendingClear?.()
         setRunning(false)
         onDone?.()
@@ -6001,7 +6271,7 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button',
             className: 'cc-icon-btn',
-            onClick: onClose,
+            onClick: closeDialog,
             'aria-label': '关闭批量优选',
           }, h(Icon, { name: 'close', size: 17 }))),
         h('div', { className: 'cc-maven-body' },
@@ -6164,7 +6434,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'cc-maven-footer' },
           h('span', { className: 'cc-muted' }, footerLeft),
           h('div', { className: 'cc-inline-actions' },
-            h(Button, { onClick: onClose }, '关闭'),
+            h(Button, { onClick: closeDialog }, '关闭'),
             h(Button, {
               tone: 'primary',
               icon: primaryIcon,
@@ -7130,13 +7400,13 @@ window.__ModuleLoader__.load({
     }
 
     function SearchPane({ workspace, repos, scanning, upDepth = 0, onUpDepth, scanRoot = '', upDepthApplied = 0 }) {
-      const [mode, setMode] = useState('name')
-      const [query, setQuery] = useState('')
-      const [repoFilter, setRepoFilter] = useState('')
-      const [data, setData] = useState(null)
+      const [mode, setMode] = useRemembered('search.mode', 'name')
+      const [query, setQuery] = useRemembered('search.query', '')
+      const [repoFilter, setRepoFilter] = useRemembered('search.repoFilter', '')
+      const [data, setData] = useRemembered('search.data', null)
       const [loading, setLoading] = useState(false)
       const [error, setError] = useState('')
-      const viewerHistory = useViewerHistory()
+      const viewerHistory = useViewerHistory('search')
       // Right-clicking a hit is how people ask for "把我在资源管理器里带到这个文件".
       const [menu, setMenu] = useState(null)
       const [note, setNote] = useState(null)
@@ -7144,6 +7414,10 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         inputRef.current?.focus()
+        // Only a real workspace switch clears the search; remounting after
+        // switching plugins keeps the query, mode and last results.
+        if (searchRuntime.workspace === workspace) return
+        searchRuntime.workspace = workspace
         setQuery('')
         setRepoFilter('')
         setData(null)
@@ -7178,18 +7452,25 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         const text = query.trim()
+        const queryKey = `${workspace}|${mode}|${text}|${repoFilter}`
         if (!text) {
+          searchRuntime.queryKey = queryKey
           setData(null)
           setLoading(false)
           setError('')
           return undefined
         }
         if (mode === 'content' && text.length < 2) {
+          searchRuntime.queryKey = queryKey
           setData(null)
           setLoading(false)
           setError('内容搜索请至少输入 2 个字符。')
           return undefined
         }
+        // Coming back from another plugin with the same query keeps the hits
+        // already on screen instead of flashing the spinner and searching again.
+        if (searchRuntime.queryKey === queryKey && rememberedState.get('search.data')) return undefined
+        searchRuntime.queryKey = queryKey
         const controller = new AbortController()
         const timer = setTimeout(async () => {
           setLoading(true)
@@ -7455,49 +7736,12 @@ window.__ModuleLoader__.load({
         }) : null)
     }
 
-    /**
-     * Viewer navigation stack shared by the panes that mount FileViewer: a
-     * definition jump replaces the current state and keeps the previous one
-     * reachable through the viewer's 返回 button.
-     */
-    function useViewerHistory() {
-      const [state, setState] = useState(null)
-      const [stack, setStack] = useState([])
-      const stateRef = useRef(null)
-      stateRef.current = state
-
-      function open(next) {
-        stateRef.current = next
-        setStack([])
-        setState(next)
-      }
-
-      function jump(next) {
-        const previous = stateRef.current
-        if (previous) setStack(items => [...items, previous])
-        stateRef.current = next
-        setState(next)
-      }
-
-      function back() {
-        if (!stack.length) return
-        const previous = stack[stack.length - 1]
-        stateRef.current = previous
-        setStack(stack.slice(0, -1))
-        setState(previous)
-      }
-
-      function close() {
-        stateRef.current = null
-        setStack([])
-        setState(null)
-      }
-
-      return { state, open, jump, back, close, canBack: stack.length > 0 }
-    }
-
     function FileViewer({ state, onClose, onJump, onSaved, onBack, canBack }) {
       const jarMode = Boolean(state.jar)
+      const viewerKey = jarMode
+        ? `${state.jar}!${state.jarEntry}`
+        : `${state.repo}|${state.path}`
+      const scrollKey = `${viewerKey}|${state.line || 1}|${state.query || ''}`
       const [data, setData] = useState(null)
       const [loading, setLoading] = useState(true)
       const [error, setError] = useState('')
@@ -7672,11 +7916,14 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         let active = true
+        // A switch to another plugin unmounts the viewer. Restore an unsaved
+        // edit draft so the user finds the same text when they come back.
+        const restored = viewerDrafts.get(viewerKey)
         setLoading(true)
         setError('')
         setLookup(null)
-        setEditing(false)
-        setDraft('')
+        setEditing(Boolean(restored?.editing))
+        setDraft(restored?.editing ? restored.draft : '')
         setSaveError('')
         setBlame(null)
         const request = jarMode
@@ -7686,7 +7933,7 @@ window.__ModuleLoader__.load({
           .then(result => {
             if (!active) return
             setData(result)
-            setDraft((result.lines || []).join('\n'))
+            if (!restored?.editing) setDraft((result.lines || []).join('\n'))
           })
           .catch(fileError => { if (active) setError(fileError.message) })
           .finally(() => { if (active) setLoading(false) })
@@ -7694,7 +7941,22 @@ window.__ModuleLoader__.load({
       }, [state.repo, state.path, state.jar, state.jarEntry, jarMode])
 
       useEffect(() => {
+        if (!data || !editing) return
+        if (draft !== original) {
+          if (viewerDrafts.size > 18) viewerDrafts.clear()
+          viewerDrafts.set(viewerKey, { editing, draft })
+        } else {
+          viewerDrafts.delete(viewerKey)
+        }
+      }, [data, editing, draft, original, viewerKey])
+
+      useEffect(() => {
         if (!data || needle) return
+        const saved = viewerScrolls.get(scrollKey)
+        if (saved > 0) {
+          if (bodyRef.current) bodyRef.current.scrollTop = saved
+          return undefined
+        }
         const timer = setTimeout(() => highlightRef.current?.scrollIntoView({ block: 'center' }), 60)
         return () => clearTimeout(timer)
       }, [data, state.line, needle])
@@ -8017,7 +8279,14 @@ window.__ModuleLoader__.load({
               h(Icon, { name: 'alert', size: 16 }), h('span', null, error))
               : data?.binary ? h(Empty, { icon: 'file', title: '二进制文件', children: '这里不显示二进制内容。' })
                 : data?.tooLarge ? h(Empty, { icon: 'file', title: '文件过大', children: '文件超过 1.5MB，未在面板中读取。' })
-                  : h('div', { className: 'cc-viewer-body', ref: bodyRef },
+                  : h('div', {
+                    className: 'cc-viewer-body',
+                    ref: bodyRef,
+                    onScroll: event => {
+                      if (viewerScrolls.size > 80) viewerScrolls.clear()
+                      viewerScrolls.set(scrollKey, event.currentTarget.scrollTop)
+                    },
+                  },
                     data?.lines?.map((line, index) => {
                       const number = index + 1
                       const target = number === state.line
@@ -8224,17 +8493,22 @@ window.__ModuleLoader__.load({
       busy, canPush, onToggle, onToggleMany, onToggleAll, onDiff, onIgnore, onIgnoreByExt, onCommit, onCommitPush, onPush,
       onRestore, amendMode, amendInfo, onToggleAmend, onUndoLastCommit,
     }) {
-      const [query, setQuery] = useState('')
-      const [visible, setVisible] = useState(240)
+      const [query, setQuery] = useRemembered('changes.query', '')
+      const [visible, setVisible] = useRemembered('changes.visible', 240)
       const [fileMenu, setFileMenu] = useState(null)
       const [pending, setPending] = useState(null)
       const [pendingOpen, setPendingOpen] = useState(false)
       // Folders are the unit people actually select and ignore, so the list is a
       // tree by default; flat stays one click away for a quick scan.
-      const [tree, setTree] = useState(true)
-      const [collapsed, setCollapsed] = useState(() => new Set())
+      const [tree, setTree] = useRemembered('changes.tree', true)
+      const [collapsed, setCollapsed] = useRemembered('changes.collapsed', () => new Set())
       const [aiSuggest, setAiSuggest] = useState({ busy: false, risks: [], error: '', model: '' })
-      useEffect(() => setVisible(240), [filter, query])
+      useEffect(() => {
+        const key = `${filter}|${query}`
+        if (changesRuntime.filterKey === key) return
+        changesRuntime.filterKey = key
+        setVisible(240)
+      }, [filter, query])
       useEffect(() => {
         setAiSuggest({ busy: false, risks: [], error: '', model: '' })
       }, [repo.path])
@@ -8261,6 +8535,10 @@ window.__ModuleLoader__.load({
         }
       }, [fileMenu])
       useEffect(() => {
+        // Do not clear the filter/search when the pane remounts after a plugin
+        // switch on the same repository.
+        if (changesRuntime.repoKey === repo.path) return
+        changesRuntime.repoKey = repo.path
         setQuery('')
         setVisible(240)
         // A clean worktree is exactly the case where the user cannot see what a
@@ -8292,6 +8570,8 @@ window.__ModuleLoader__.load({
       // Only a repo switch resets the folding; refreshing the status must not
       // snap shut the folders the user just opened.
       useEffect(() => {
+        if (changesRuntime.collapseKey === repo.path) return
+        changesRuntime.collapseKey = repo.path
         setCollapsed(defaultCollapsed(buildFileTree(sorted), sorted.length))
       }, [repo.path])
       const needle = query.trim().toLowerCase()
@@ -9132,8 +9412,8 @@ window.__ModuleLoader__.load({
       const sequence = repo.sequence || (repo.rebaseInProgress ? 'rebase' : null)
       const sequenceHint = sequence ? SEQUENCE_HINTS[sequence] : null
       const unfinished = Boolean(sequence) && (repo.counts?.conflicted || 0) === 0
-      const [focus, setFocus] = useState(false)
-      const [manualDraft, setManualDraft] = useState(null)
+      const [focus, setFocus] = useRemembered('conflicts.focus', false)
+      const [manualDraft, setManualDraft] = useRemembered('conflicts.manualDraft', null)
       const [manualBusy, setManualBusy] = useState(false)
       useEffect(() => {
         if (conflictFiles.length > 0) return
@@ -9141,6 +9421,15 @@ window.__ModuleLoader__.load({
         setManualDraft(null)
       }, [conflictFiles.length])
       useEffect(() => {
+        // Editing a manual merge draft survives switching plugins; only
+        // selecting another conflicted file clears it.
+        if (!conflictsRuntime.draftReady) {
+          conflictsRuntime.draftReady = true
+          conflictsRuntime.draftPath = conflictState?.path ?? null
+          return
+        }
+        if (conflictsRuntime.draftPath === (conflictState?.path ?? null)) return
+        conflictsRuntime.draftPath = conflictState?.path ?? null
         setManualDraft(null)
       }, [conflictState?.path])
       async function applyManualDraft() {
