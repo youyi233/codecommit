@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.61.1] - 2026-12-17
+
+### Fixed
+
+- **文件页看不到新增/刚修改的文件**：文件列表原先只在切换仓库时加载一次，之后再进「文件」页或自动扫描都不会重新读取。现在：
+  - 每次工作区扫描完成（25 秒自动刷新、手动刷新、保存文件后）都会静默重读文件列表；
+  - 重新打开「文件」页、窗口重新获得焦点时也会静默刷新；
+  - 刷新时保留路径筛选、目录折叠和已勾选文件，只剔除已不存在的勾选项。
+
 ## [1.61.0] - 2026-12-17
 
 ### Changed

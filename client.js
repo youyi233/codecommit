@@ -1446,6 +1446,7 @@ window.__ModuleLoader__.load({
       const [taskDismissed, setTaskDismissed] = useRemembered('panel.taskDismissed', '')
       const [view, setView] = useRemembered('panel.view', 'search')
       const [tab, setTab] = useRemembered('panel.tab', 'changes')
+      const [scanTick, setScanTick] = useRemembered('panel.scanTick', 0)
       const [filter, setFilter] = useRemembered('panel.filter', 'all')
       const [repoSearch, setRepoSearch] = useRemembered('panel.repoSearch', '')
       const [hiddenRepos, setHiddenRepos] = useRemembered('panel.hiddenRepos', [])
@@ -1546,6 +1547,9 @@ window.__ModuleLoader__.load({
           const depth = Number.isInteger(options.upDepth) ? options.upDepth : upDepthRef.current
           const data = await api('/scan', { workspace: target, upDepth: depth, refresh: options.refresh === true }, controller.signal)
           setScan(data)
+          // Every successful scan is a fresh view of the working tree, so the
+          // file tab refreshes its cached listing without losing filters.
+          setScanTick(tick => tick + 1)
           setSelectedRepoPath(current => {
             if (current && data.repos.some(item => item.path === current)) return current
             const preferred = data.repos.find(item => item.ok && (item.counts?.conflicted || 0) > 0)
@@ -3242,6 +3246,7 @@ window.__ModuleLoader__.load({
                 }) : tab === 'history' ? h(HistoryPane, { repo })
                   : h(FilesPane, {
                     repo,
+                    refreshTick: scanTick,
                     onOpenFile: (path, name) => browseFile.open({
                       repo: repo.path,
                       path,
@@ -4960,7 +4965,7 @@ window.__ModuleLoader__.load({
             }, packing ? '打包中…' : `打包 ${formatCount(matched)} 个文件`)))))
     }
 
-    function FilesPane({ repo, onOpenFile }) {
+    function FilesPane({ repo, onOpenFile, refreshTick }) {
       const [data, setData] = useRemembered('files.data', null)
       const [loading, setLoading] = useRemembered('files.loading', true)
       const [error, setError] = useRemembered('files.error', '')
@@ -4972,32 +4977,71 @@ window.__ModuleLoader__.load({
       const [packDialogOpen, setPackDialogOpen] = useRemembered('files.packDialogOpen', false)
       const [packing, setPacking] = useRemembered('files.packing', false)
       const [note, setNote] = useRemembered('files.note', null)
+      const [focusTick, setFocusTick] = useState(0)
+
+      // Files change outside the plugin (editor saves, new files), so re-read
+      // the listing when the window regains focus, not only on the 25s scan.
+      useEffect(() => {
+        let lastBump = 0
+        const bump = () => {
+          if (document.visibilityState && document.visibilityState !== 'visible') return
+          const now = Date.now()
+          if (now - lastBump < 1500) return
+          lastBump = now
+          setFocusTick(tick => tick + 1)
+        }
+        window.addEventListener('focus', bump)
+        document.addEventListener('visibilitychange', bump)
+        return () => {
+          window.removeEventListener('focus', bump)
+          document.removeEventListener('visibilitychange', bump)
+        }
+      }, [])
 
       useEffect(() => {
-        // Coming back to the same repository keeps the loaded tree, the
-        // filter and which directories were folded.
-        if (filesRuntime.key === repo.path && rememberedState.get('files.data')) return undefined
+        // First load for a repository resets the view; later refreshes (tab
+        // remount, scan tick, window focus) only update the listing and keep
+        // the filter, folded folders and checked files. This is what makes a
+        // file added or edited after the page opened show up.
+        const sameRepo = filesRuntime.key === repo.path && Boolean(rememberedState.get('files.data'))
+        const reset = !sameRepo
         filesRuntime.key = repo.path
         let active = true
-        setLoading(true)
-        setError('')
-        setData(null)
-        setQuery('')
-        setCollapsed(new Set())
-        setSelectedFiles(new Set())
-        setPackDialogOpen(false)
-        setPacking(false)
+        if (reset) {
+          setLoading(true)
+          setError('')
+          setData(null)
+          setQuery('')
+          setCollapsed(new Set())
+          setSelectedFiles(new Set())
+          setPackDialogOpen(false)
+          setPacking(false)
+        }
         api('/files', { repo: repo.path })
           .then(result => {
             if (!active) return
-            setData(result)
             const files = (result.files || []).map(path => ({ path, name: shortPath(path) }))
-            setCollapsed(defaultCollapsed(buildFileTree(files), files.length))
+            setData(result)
+            setError('')
+            if (reset) {
+              setCollapsed(defaultCollapsed(buildFileTree(files), files.length))
+            } else {
+              const existing = new Set(files.map(file => file.path))
+              setSelectedFiles(current => {
+                let changed = false
+                const next = new Set()
+                for (const path of current) {
+                  if (existing.has(path)) next.add(path)
+                  else changed = true
+                }
+                return changed ? next : current
+              })
+            }
           })
           .catch(fileError => { if (active) setError(fileError.message) })
           .finally(() => { if (active) setLoading(false) })
         return () => { active = false }
-      }, [repo.path])
+      }, [repo.path, refreshTick, focusTick])
 
       useEffect(() => {
         if (!menu) return undefined
