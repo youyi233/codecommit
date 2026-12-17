@@ -4803,6 +4803,163 @@ window.__ModuleLoader__.load({
      * checkbox — this is the "where does this file live" view, so it only needs
      * a path list and a preview.
      */
+    const PACK_TIME_RANGES = [
+      { key: 'all', label: '全部打包', hint: '不限修改时间', ms: null },
+      { key: '30d', label: '30 天', hint: '30 天内修改', ms: 30 * 24 * 60 * 60 * 1000 },
+      { key: '15d', label: '15 天', hint: '15 天内修改', ms: 15 * 24 * 60 * 60 * 1000 },
+      { key: '7d', label: '7 天', hint: '7 天内修改', ms: 7 * 24 * 60 * 60 * 1000 },
+      { key: '3d', label: '3 天', hint: '3 天内修改', ms: 3 * 24 * 60 * 60 * 1000 },
+      { key: '1d', label: '1 天', hint: '1 天内修改', ms: 24 * 60 * 60 * 1000 },
+      { key: '12h', label: '12 小时', hint: '12 小时内修改', ms: 12 * 60 * 60 * 1000 },
+      { key: '6h', label: '6 小时', hint: '6 小时内修改', ms: 6 * 60 * 60 * 1000 },
+      { key: '1h', label: '1 小时', hint: '1 小时内修改', ms: 60 * 60 * 1000 },
+      { key: 'custom', label: '任意时间段', hint: '自选起止时间', custom: true },
+    ]
+
+    function packRangeBounds(preset, fromValue, toValue, now = Date.now()) {
+      if (preset === 'custom') {
+        const parse = value => {
+          if (!value) return null
+          const time = new Date(value).getTime()
+          return Number.isFinite(time) ? time : Number.NaN
+        }
+        const since = parse(fromValue)
+        const until = parse(toValue)
+        if (Number.isNaN(since) || Number.isNaN(until)) {
+          return { since: null, until: null, label: '任意时间段', error: '时间格式不正确。' }
+        }
+        if (since === null && until === null) {
+          return { since: null, until: null, label: '任意时间段', error: '请填写开始时间或结束时间。' }
+        }
+        if (since !== null && until !== null && since > until) {
+          return { since: null, until: null, label: '任意时间段', error: '开始时间不能晚于结束时间。' }
+        }
+        return { since, until, label: '任意时间段', error: '' }
+      }
+      const option = PACK_TIME_RANGES.find(item => item.key === preset) || PACK_TIME_RANGES[0]
+      if (!option.ms) return { since: null, until: null, label: option.label, error: '' }
+      return { since: now - option.ms, until: null, label: option.label, error: '' }
+    }
+
+    function packFileMatches(mtime, bounds) {
+      const time = Number(mtime) || 0
+      if (bounds.since === null && bounds.until === null) return true
+      if (!time) return false
+      if (bounds.since !== null && time < bounds.since) return false
+      if (bounds.until !== null && time > bounds.until) return false
+      return true
+    }
+
+    function FilesPackDialog({ files, selectedFiles, packing, onClose, onConfirm }) {
+      const [preset, setPreset] = useRemembered('filesPack.preset', 'all')
+      const [from, setFrom] = useRemembered('filesPack.from', '')
+      const [to, setTo] = useRemembered('filesPack.to', '')
+      const now = Date.now()
+      const bounds = packRangeBounds(preset, from, to, now)
+      const mtimeByPath = useMemo(() => {
+        const map = new Map()
+        for (const file of files || []) map.set(file.path, Number(file.mtime) || 0)
+        return map
+      }, [files])
+      const counts = useMemo(() => {
+        const result = {}
+        for (const option of PACK_TIME_RANGES) {
+          if (option.custom) continue
+          const range = packRangeBounds(option.key, '', '', now)
+          let count = 0
+          for (const path of selectedFiles) {
+            if (packFileMatches(mtimeByPath.get(path), range)) count += 1
+          }
+          result[option.key] = count
+        }
+        let custom = 0
+        if (!bounds.error) {
+          for (const path of selectedFiles) {
+            if (packFileMatches(mtimeByPath.get(path), bounds)) custom += 1
+          }
+        }
+        result.custom = custom
+        return result
+      }, [selectedFiles, mtimeByPath, preset, from, to])
+
+      useEffect(() => {
+        const onKey = event => {
+          if (event.key === 'Escape' && !packing) onClose()
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [packing, onClose])
+
+      const matched = counts[preset] || 0
+      const blocked = packing || Boolean(bounds.error) || matched === 0
+
+      return h('div', {
+        className: 'cc-overlay',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': '选择修改时间段打包',
+        onClick: event => { if (event.target === event.currentTarget && !packing) onClose() },
+      },
+      h('div', { className: 'cc-overlay-card cc-pack-card' },
+        h('div', { className: 'cc-overlay-head' },
+          h('div', null,
+            h('strong', null, '按文件修改时间打包到桌面'),
+            h('p', null, `已勾选 ${formatCount(selectedFiles.size)} 个文件 · 选择纳入打包的修改时间范围`)),
+          h('button', {
+            type: 'button',
+            className: 'cc-icon-btn',
+            onClick: onClose,
+            disabled: packing,
+            'aria-label': '关闭打包时间选择',
+          }, h(Icon, { name: 'close', size: 17 }))),
+        h('div', { className: 'cc-pack-body' },
+          h('div', { className: 'cc-pack-ranges' },
+            PACK_TIME_RANGES.map(option => h('button', {
+              key: option.key,
+              type: 'button',
+              className: 'cc-pack-range' + (preset === option.key ? ' is-active' : ''),
+              'aria-pressed': preset === option.key,
+              title: option.hint,
+              onClick: () => setPreset(option.key),
+            },
+            h('b', null, option.label),
+            h('small', null, option.custom
+              ? '自选起止'
+              : `${formatCount(counts[option.key] || 0)} 个文件`)))),
+          preset === 'custom' ? h('div', { className: 'cc-pack-custom' },
+            h('label', null,
+              h('span', null, '开始时间'),
+              h('input', {
+                type: 'datetime-local',
+                value: from,
+                onChange: event => setFrom(event.target.value),
+              })),
+            h('label', null,
+              h('span', null, '结束时间'),
+              h('input', {
+                type: 'datetime-local',
+                value: to,
+                onChange: event => setTo(event.target.value),
+              })),
+            h('p', { className: 'cc-muted' }, '按本机本地时间比较文件修改时间；起止时间可只填一端，另一端留空表示不限。')) : null,
+          h('p', { className: 'cc-pack-hint' + (bounds.error ? ' is-error' : '') },
+            bounds.error || (matched > 0
+              ? `将打包 ${formatCount(matched)} 个文件（${bounds.label}）到桌面「前端_年月日-时分」文件夹，保留相对路径和修改时间。`
+              : '当前范围内没有已选文件，换个时间范围或选择「全部打包」。'))),
+        h('div', { className: 'cc-maven-footer' },
+          h('span', { className: 'cc-muted' }, packing ? '正在打包…' : '文件名按打包时刻生成，不改动仓库里的文件'),
+          h('div', { className: 'cc-inline-actions' },
+            h(Button, { onClick: onClose, disabled: packing }, '取消'),
+            h(Button, {
+              tone: 'primary',
+              disabled: blocked,
+              onClick: () => {
+                if (blocked) return
+                onConfirm({ since: bounds.since, until: bounds.until })
+              },
+            }, packing ? '打包中…' : `打包 ${formatCount(matched)} 个文件`)))))
+    }
+
     function FilesPane({ repo, onOpenFile }) {
       const [data, setData] = useRemembered('files.data', null)
       const [loading, setLoading] = useRemembered('files.loading', true)
@@ -4812,7 +4969,7 @@ window.__ModuleLoader__.load({
       const [visible, setVisible] = useRemembered('files.visible', 300)
       const [menu, setMenu] = useState(null)
       const [selectedFiles, setSelectedFiles] = useRemembered('files.selected', () => new Set())
-      const [packGroup, setPackGroup] = useRemembered('files.packGroup', true)
+      const [packDialogOpen, setPackDialogOpen] = useRemembered('files.packDialogOpen', false)
       const [packing, setPacking] = useRemembered('files.packing', false)
       const [note, setNote] = useRemembered('files.note', null)
 
@@ -4828,6 +4985,7 @@ window.__ModuleLoader__.load({
         setQuery('')
         setCollapsed(new Set())
         setSelectedFiles(new Set())
+        setPackDialogOpen(false)
         setPacking(false)
         api('/files', { repo: repo.path })
           .then(result => {
@@ -4940,19 +5098,22 @@ window.__ModuleLoader__.load({
         setSelectedFiles(new Set())
       }
 
-      async function packSelected() {
+      async function packSelected(range = {}) {
         if (selectedFiles.size === 0 || packing) return
+        setPackDialogOpen(false)
         setPacking(true)
-        setNote({ tone: 'ok', text: `正在打包 ${formatCount(selectedFiles.size)} 个文件…` })
+        setNote({ tone: 'ok', text: '正在按所选修改时间段打包…' })
         try {
           const result = await api('/files/pack', {
             repo: repo.path,
             paths: [...selectedFiles],
-            groupMtime: packGroup,
+            since: range.since ?? undefined,
+            until: range.until ?? undefined,
           })
           setNote({
             tone: 'ok',
             text: `已打包 ${formatCount(result.count)} 个文件到 ${result.directory}`
+              + (result.filteredOut ? `（${result.filteredOut} 个不在所选时间段，已跳过）` : '')
               + (result.missingCount ? `（${result.missingCount} 个文件不存在，已跳过）` : ''),
             path: result.directory,
           })
@@ -5064,16 +5225,6 @@ window.__ModuleLoader__.load({
               ? `已选 ${formatCount(selectedFiles.size)} 个文件`
               : '勾选文件后打包到桌面「前端_时间」文件夹'),
           h('div', { className: 'cc-files-pickactions' },
-            h('label', {
-              className: 'cc-files-group',
-              title: '选中后按修改时间（半小时内 / 4小时内 / 12小时内 / 一日内 / 一日外）分子文件夹，文件保留仓库相对路径',
-            },
-            h('input', {
-              type: 'checkbox',
-              checked: packGroup,
-              onChange: event => setPackGroup(event.target.checked),
-            }),
-            h('span', null, '按修改时间分组')),
             selectedFiles.size > 0
               ? h('button', {
                 type: 'button',
@@ -5085,9 +5236,9 @@ window.__ModuleLoader__.load({
             h(Button, {
               size: 'sm',
               tone: 'primary',
-              onClick: () => { void packSelected() },
+              onClick: () => setPackDialogOpen(true),
               disabled: selectedFiles.size === 0 || packing,
-              title: '把勾选的文件复制到桌面「前端_时间」文件夹，保留修改时间和相对路径',
+              title: '选择按文件修改时间的范围，把勾选的文件复制到桌面「前端_时间」文件夹',
             }, packing ? '打包中…' : '打包到桌面'))),
         h('div', { className: 'cc-fresh-legend', 'aria-label': '按修改时间着色' },
           h('span', { className: 'cc-fresh-legend-title' }, '修改时间'),
@@ -5259,7 +5410,14 @@ window.__ModuleLoader__.load({
           role: 'menuitem',
           onClick: () => { setMenu(null); onOpenFile?.(menu.file.path, menu.file.name) },
         }, '打开预览'),
-        h('span', { className: 'cc-context-hint cc-context-path' }, joinRepoPath(repo.path, menu.file.path))) : null)
+        h('span', { className: 'cc-context-hint cc-context-path' }, joinRepoPath(repo.path, menu.file.path))) : null,
+        packDialogOpen ? h(FilesPackDialog, {
+          files,
+          selectedFiles,
+          packing,
+          onClose: () => { if (!packing) setPackDialogOpen(false) },
+          onConfirm: range => { void packSelected(range) },
+        }) : null)
     }
 
     const HISTORY_PAGE = 80
@@ -10914,6 +11072,21 @@ window.__ModuleLoader__.load({
       .cc-file-check { width: 14px; height: 14px; flex: none; margin: 0; accent-color: var(--cc-accent); cursor: pointer; }
       .cc-file-row.is-checked { background: color-mix(in srgb, var(--cc-accent) 6%, transparent); }
       .cc-files-note { margin: 0 0 9px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+      .cc-pack-card { width: min(700px, 94%); }
+      .cc-pack-body { padding: 13px 15px; display: flex; flex-direction: column; gap: 11px; overflow: auto; flex: 1 1 auto; min-height: 0; }
+      .cc-pack-ranges { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 8px; }
+      .cc-pack-range { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 10px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); color: var(--cc-ink); cursor: pointer; text-align: left; }
+      .cc-pack-range:hover { border-color: var(--cc-line-strong); background: color-mix(in srgb, var(--cc-ink) 3%, var(--cc-surface)); }
+      .cc-pack-range.is-active { border-color: color-mix(in srgb, var(--cc-accent) 50%, var(--cc-line)); background: var(--cc-accent-soft); color: var(--cc-accent); }
+      .cc-pack-range b { font-size: 12px; font-weight: 650; }
+      .cc-pack-range small { color: var(--cc-muted); font-size: 10.5px; }
+      .cc-pack-range.is-active small { color: inherit; opacity: .85; }
+      .cc-pack-custom { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; padding: 10px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-sunken); }
+      .cc-pack-custom label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--cc-muted); }
+      .cc-pack-custom input { height: 30px; padding: 0 8px; border: 1px solid var(--cc-line); border-radius: 6px; background: var(--cc-raised); color: var(--cc-ink); font-size: 12px; }
+      .cc-pack-custom p { flex: 1 1 100%; margin: 0; font-size: 10.8px; line-height: 1.5; }
+      .cc-pack-hint { margin: 0; font-size: 11.5px; color: var(--cc-muted); line-height: 1.55; }
+      .cc-pack-hint.is-error { color: var(--cc-danger); }
       .cc-files-note { margin: 0 0 9px; }
       /* Recency ramp: red is the hottest file, grey is older than a day. The
          colours are fixed rather than theme vars because they mean "how new",

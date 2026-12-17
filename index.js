@@ -639,7 +639,8 @@ export function apply(ctx, config = {}) {
     return json(await service.packFiles({
       repo: body.repo,
       paths: body.paths,
-      groupMtime: body.groupMtime,
+      since: body.since,
+      until: body.until,
       directory: body.directory,
     }))
   })

@@ -41,7 +41,7 @@ function serviceContext(workspace) {
   }
 }
 
-test('packFiles copies checked files into a timestamped desktop folder by mtime bucket', async () => {
+test('packFiles copies checked files in the requested modification-time range', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-filespack-'))
   try {
     const workspace = join(root, 'workspace')
@@ -65,56 +65,65 @@ test('packFiles copies checked files into a timestamped desktop folder by mtime 
     await utimes(join(repo, 'web', 'desktop', 'app.js'), warm, warm)
     await utimes(join(repo, 'web', 'mobile', 'old.js'), old, old)
 
-    const packed = await service.packFiles({
+    const paths = [
+      'web/mobile/index.html',
+      'web/desktop/app.js',
+      'web/mobile/old.js',
+      'web/missing.js',
+      'web/mobile/index.html',
+    ]
+
+    // 3 小时内：5 分钟前和 2 小时前的文件入选，3 天前的文件被时间段过滤掉。
+    const within = await service.packFiles({ repo, directory: outRoot, paths, since: now - 3 * 60 * 60 * 1000 })
+    assert.equal(within.count, 2)
+    assert.equal(within.filteredOut, 1)
+    assert.equal(within.missingCount, 1)
+    assert.deepEqual(within.missing, ['web/missing.js'])
+    assert.match(basename(within.directory), /^前端_\d{8}-\d{4}(?:-\d+)?$/)
+    assert.equal(await readFile(join(within.directory, 'web', 'mobile', 'index.html'), 'utf8'), 'mobile\n')
+    assert.equal(await readFile(join(within.directory, 'web', 'desktop', 'app.js'), 'utf8'), 'desktop\n')
+    await assert.rejects(() => stat(join(within.directory, 'web', 'mobile', 'old.js')), error => error.code === 'ENOENT')
+
+    // 复制保留原修改时间，方便在资源管理器里继续按时间排序。
+    const copied = await stat(join(within.directory, 'web', 'mobile', 'index.html'))
+    assert.ok(Math.abs(copied.mtimeMs - recent.getTime()) < 2000)
+
+    // 全部打包：不限时间段，3 个存在的文件全部入选；同分钟再次打包自动加后缀。
+    const all = await service.packFiles({ repo, directory: outRoot, paths })
+    assert.equal(all.count, 3)
+    assert.equal(all.filteredOut, 0)
+    assert.notEqual(all.directory, within.directory)
+    assert.equal(all.since, null)
+    assert.equal(all.until, null)
+    assert.equal(await readFile(join(all.directory, 'web', 'mobile', 'old.js'), 'utf8'), 'old\n')
+
+    // 任意时间段：只取 [4 小时前, 1 小时前]，只剩 2 小时前的 app.js。
+    const windowed = await service.packFiles({
       repo,
       directory: outRoot,
-      paths: [
-        'web/mobile/index.html',
-        'web/desktop/app.js',
-        'web/mobile/old.js',
-        'web/missing.js',
-        'web/mobile/index.html',
-      ],
+      paths,
+      since: now - 4 * 60 * 60 * 1000,
+      until: now - 60 * 60 * 1000,
     })
-    assert.equal(packed.count, 3)
-    assert.equal(packed.missingCount, 1)
-    assert.deepEqual(packed.missing, ['web/missing.js'])
-    assert.equal(packed.groupMtime, true)
-    assert.match(basename(packed.directory), /^前端_\d{8}-\d{4}(?:-\d+)?$/)
-    assert.equal(packed.buckets['半小时内'], 1)
-    assert.equal(packed.buckets['4小时内'], 1)
-    assert.equal(packed.buckets['一日外'], 1)
+    assert.equal(windowed.count, 1)
+    assert.equal(windowed.filteredOut, 2)
+    assert.equal(await readFile(join(windowed.directory, 'web', 'desktop', 'app.js'), 'utf8'), 'desktop\n')
 
-    const hotCopy = join(packed.directory, '半小时内', 'web', 'mobile', 'index.html')
-    const warmCopy = join(packed.directory, '4小时内', 'web', 'desktop', 'app.js')
-    const oldCopy = join(packed.directory, '一日外', 'web', 'mobile', 'old.js')
-    assert.equal(await readFile(hotCopy, 'utf8'), 'mobile\n')
-    assert.equal(await readFile(warmCopy, 'utf8'), 'desktop\n')
-    assert.equal(await readFile(oldCopy, 'utf8'), 'old\n')
-
-    // Copy keeps the modification time so the packaged tree still reads as
-    // "newest files first" in the file manager.
-    const hotInfo = await stat(join(packed.directory, '半小时内', 'web', 'mobile', 'index.html'))
-    assert.ok(Math.abs(hotInfo.mtimeMs - recent.getTime()) < 2000)
-    const oldInfo = await stat(join(packed.directory, '一日外', 'web', 'mobile', 'old.js'))
-    assert.ok(Math.abs(oldInfo.mtimeMs - old.getTime()) < 2000)
-
-    // Second run in the same minute must not overwrite the first folder.
-    const flat = await service.packFiles({
-      repo,
-      directory: outRoot,
-      groupMtime: false,
-      paths: ['web/mobile/index.html'],
-    })
-    assert.notEqual(flat.directory, packed.directory)
-    assert.equal(flat.groupMtime, false)
-    assert.equal(await readFile(join(flat.directory, 'web', 'mobile', 'index.html'), 'utf8'), 'mobile\n')
-    const names = await readdir(outRoot)
-    assert.equal(names.length, 2)
+    // 时间段内没有文件：不留下空文件夹，返回明确错误。
+    const before = (await readdir(outRoot)).length
+    await assert.rejects(
+      () => service.packFiles({ repo, directory: outRoot, paths, since: now - 60 * 1000 }),
+      error => error.code === 'PACK_FILES_OUT_OF_RANGE',
+    )
+    assert.equal((await readdir(outRoot)).length, before)
 
     await assert.rejects(
       () => service.packFiles({ repo, directory: outRoot, paths: [] }),
       error => error.code === 'PACK_FILES_EMPTY',
+    )
+    await assert.rejects(
+      () => service.packFiles({ repo, directory: outRoot, paths, since: now, until: now - 1000 }),
+      error => error.code === 'PACK_FILES_BAD_RANGE',
     )
   } finally {
     await rm(root, { recursive: true, force: true })
@@ -148,7 +157,7 @@ test('packFiles skips paths escaping the repository', async () => {
     })
     assert.equal(packed.count, 1)
     assert.deepEqual(packed.missing, ['../secret.txt'])
-    assert.equal(await readFile(join(packed.directory, '半小时内', 'web', 'mobile', 'index.html'), 'utf8'), 'mobile\n')
+    assert.equal(await readFile(join(packed.directory, 'web', 'mobile', 'index.html'), 'utf8'), 'mobile\n')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

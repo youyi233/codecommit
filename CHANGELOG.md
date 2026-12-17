@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.61.0] - 2026-12-17
+
+### Changed
+
+- **打包改为先选修改时间段**：点「打包到桌面」不再直接按修改时间分桶，而是弹出时间范围选择：
+  **全部打包**，默认时间 **30 天 / 15 天 / 7 天 / 3 天 / 1 天 / 12 小时 / 6 小时 / 1 小时**，
+  以及 **任意时间段**（自选开始/结束时间，可只填一端，按本机本地时间比较文件 mtime）。每个选项上
+  实时显示当前已选文件中命中的数量，确认后只把满足修改时间范围的文件平铺复制到
+  `桌面/前端_YYYYMMDD-HHmm/`（保留仓库相对路径与原修改时间）。
+- 后端 `service.packFiles` 改为接收 `since` / `until` 时间戳边界（`[since, until]` 闭区间，
+  都可省略表示全部），返回 `filteredOut` / `missingCount`；时间段内无文件时报
+  `PACK_FILES_OUT_OF_RANGE` 且删除空目录；删除按修改时间分桶的 `groupMtime/buckets` 逻辑。
+  `test/files-pack.test.js` 覆盖相对时间过滤、任意时间段、全部打包、重复不覆盖、时间范围校验与
+  越界路径跳过。
+
 ## [1.60.0] - 2026-12-17
 
 ### Added
