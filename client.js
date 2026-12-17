@@ -1412,6 +1412,12 @@ window.__ModuleLoader__.load({
       return { state, open, jump, back, close, canBack: stack.length > 0 }
     }
 
+    function preferenceDelayText(sync) {
+      if (!sync?.pending) return ''
+      const seconds = Math.max(1, Math.round((sync.delayMs || 30_000) / 1000))
+      return `${seconds} 秒后自动同步到 Git`
+    }
+
     function Panel() {
       const [workspaces, setWorkspaces] = useRemembered('panel.workspaces', [])
       const [workspace, setWorkspace] = useRemembered('panel.workspace', () => localStorage.getItem(PREFS_KEY) || '')
@@ -1442,6 +1448,9 @@ window.__ModuleLoader__.load({
       const [tab, setTab] = useRemembered('panel.tab', 'changes')
       const [filter, setFilter] = useRemembered('panel.filter', 'all')
       const [repoSearch, setRepoSearch] = useRemembered('panel.repoSearch', '')
+      const [hiddenRepos, setHiddenRepos] = useRemembered('panel.hiddenRepos', [])
+      const [showHiddenRepos, setShowHiddenRepos] = useRemembered('panel.showHiddenRepos', false)
+      const [prefSync, setPrefSync] = useRemembered('panel.prefSync', null)
       const [selectedPaths, setSelectedPaths] = useRemembered('panel.selectedPaths', () => new Set())
       const [message, setMessage] = useRemembered('panel.message', '')
       const [busy, setBusy] = useRemembered('panel.busy', '')
@@ -1468,7 +1477,10 @@ window.__ModuleLoader__.load({
       const upDepthMounted = useRef(false)
 
       const repos = scan?.repos || EMPTY_REPOS
-      const repo = repos.find(item => item.path === selectedRepoPath) || null
+      const hiddenRepoSet = new Set(hiddenRepos)
+      const visibleRepos = showHiddenRepos ? repos : repos.filter(item => !hiddenRepoSet.has(item.path))
+      const hiddenRepoCount = repos.filter(item => hiddenRepoSet.has(item.path)).length
+      const repo = visibleRepos.find(item => item.path === selectedRepoPath) || null
       const files = repo?.files || []
       const conflictFiles = files.filter(file => file.conflicted)
       const selectedCount = selectedPaths.size
@@ -1488,6 +1500,15 @@ window.__ModuleLoader__.load({
           window.removeEventListener('keydown', onKey)
         }
       }, [repoMenu])
+
+      // Hiding the selected repo (or turning hidden repos off) leaves nothing
+      // selected: move to the first visible repo instead of showing an empty
+      // "no repo" pane while the sidebar still lists repositories.
+      useEffect(() => {
+        if (!scan || repo) return
+        const fallback = visibleRepos[0]?.path || ''
+        if (selectedRepoPath !== fallback) setSelectedRepoPath(fallback)
+      }, [scan, repo, selectedRepoPath, hiddenRepos, showHiddenRepos])
 
       const loadWorkspaces = useCallback(async () => {
         try {
@@ -1512,6 +1533,15 @@ window.__ModuleLoader__.load({
         abortRef.current = controller
         setScanning(true)
         if (!options.silent) setError('')
+        // Hidden repo paths are shared through the config document; refresh
+        // them alongside each scan so another machine's hides show up here.
+        void api('/hidden-repos', undefined, controller.signal)
+          .then(result => {
+            if (abortRef.current !== controller) return
+            if (Array.isArray(result?.repos)) setHiddenRepos(result.repos)
+            if (result?.sync) setPrefSync(result.sync)
+          })
+          .catch(() => {})
         try {
           const depth = Number.isInteger(options.upDepth) ? options.upDepth : upDepthRef.current
           const data = await api('/scan', { workspace: target, upDepth: depth, refresh: options.refresh === true }, controller.signal)
@@ -1608,14 +1638,18 @@ window.__ModuleLoader__.load({
       }, [repo?.path, files.length])
 
       useEffect(() => {
-        if (!selectedRepoPath) return
+        if (!selectedRepoPath && repos.length === 0) return
+        const visible = showHiddenRepos ? repos : repos.filter(item => !hiddenRepoSet.has(item.path))
         setBatchRepoPaths(current => {
-          const valid = new Set(repos.map(item => item.path))
+          const valid = new Set(visible.map(item => item.path))
           const next = new Set([...current].filter(path => valid.has(path)))
-          if (next.size === 0) next.add(selectedRepoPath)
+          if (next.size === 0) {
+            const fallback = valid.has(selectedRepoPath) ? selectedRepoPath : visible[0]?.path
+            if (fallback) next.add(fallback)
+          }
           return next
         })
-      }, [repos, selectedRepoPath])
+      }, [repos, selectedRepoPath, hiddenRepos, showHiddenRepos])
 
       useEffect(() => {
         if (batchRepoPaths.size !== 1) return
@@ -1707,8 +1741,8 @@ window.__ModuleLoader__.load({
       }, [taskWatch])
 
       const summary = scan?.summary || { repos: 0, changed: 0, conflicted: 0, unpushed: 0, git: 0, svn: 0 }
-      const batchRepos = repos.filter(item => batchRepoPaths.has(item.path))
-      const filteredRepos = repos.filter(item => {
+      const batchRepos = visibleRepos.filter(item => batchRepoPaths.has(item.path))
+      const filteredRepos = visibleRepos.filter(item => {
         if (!repoSearch.trim()) return true
         const query = repoSearch.trim().toLowerCase()
         return item.name.toLowerCase().includes(query)
@@ -1948,6 +1982,47 @@ window.__ModuleLoader__.load({
         setBatchRepoPaths(new Set([path]))
       }
 
+      async function toggleRepoHidden(repoPath) {
+        const item = repos.find(candidate => candidate.path === repoPath)
+        if (!item) return
+        const hidden = !hiddenRepoSet.has(repoPath)
+        try {
+          const result = await api('/hidden-repos', { repo: repoPath, hidden })
+          const nextList = Array.isArray(result.repos)
+            ? result.repos
+            : (Array.isArray(result.hiddenRepos) ? result.hiddenRepos : hiddenRepos)
+          const nextHiddenSet = new Set(nextList)
+          setHiddenRepos(nextList)
+          if (result.sync) setPrefSync(result.sync)
+          if (result.hidden) {
+            const fallback = repos.find(candidate => (
+              candidate.path !== repoPath && !nextHiddenSet.has(candidate.path)
+            ))?.path || ''
+            if (!showHiddenRepos) {
+              setSelectedRepoPath(current => (current === repoPath ? fallback : current))
+            }
+            setBatchRepoPaths(current => {
+              const next = new Set(current)
+              next.delete(repoPath)
+              if (next.size === 0) {
+                const keep = selectedRepoPath && selectedRepoPath !== repoPath && !nextHiddenSet.has(selectedRepoPath)
+                  ? selectedRepoPath
+                  : fallback
+                if (keep) next.add(keep)
+              }
+              return next
+            })
+          }
+          const delayNote = preferenceDelayText(result.sync)
+          showToast(
+            `已${result.hidden ? '隐藏' : '取消隐藏'}仓库「${item.name}」${delayNote ? `，${delayNote}` : ''}。`,
+            'info',
+          )
+        } catch (hideError) {
+          showToast(`切换隐藏状态失败：${hideError.message}`, 'error')
+        }
+      }
+
       function toggleBatchRepo(path) {
         setBatchRepoPaths(current => {
           const next = new Set(current)
@@ -1979,7 +2054,7 @@ window.__ModuleLoader__.load({
       }
 
       function clearBatchSelection() {
-        const only = selectedRepoPath || repos[0]?.path
+        const only = selectedRepoPath || visibleRepos[0]?.path
         setBatchRepoPaths(new Set(only ? [only] : []))
       }
 
@@ -1988,7 +2063,7 @@ window.__ModuleLoader__.load({
         setBatchRepoPaths(current => {
           const all = filteredRepos.length > 0 && filteredRepos.every(item => current.has(item.path))
           if (all) {
-            const keep = selectedRepoPath || repos[0]?.path
+            const keep = selectedRepoPath || visibleRepos[0]?.path
             return new Set(keep ? [keep] : [])
           }
           return new Set(filteredRepos.map(item => item.path))
@@ -1996,7 +2071,7 @@ window.__ModuleLoader__.load({
       }
 
       async function doBatchCommit(push, options = {}) {
-        const jobs = options.jobs || repos
+        const jobs = options.jobs || visibleRepos
           .filter(item => batchRepoPaths.has(item.path))
           .map(item => ({ repo: item, paths: [...(batchFiles[item.path] || [])] }))
           .filter(job => job.paths.length > 0)
@@ -2079,7 +2154,7 @@ window.__ModuleLoader__.load({
       }
 
       async function doBatchPush() {
-        const selected = repos.filter(item => (
+        const selected = visibleRepos.filter(item => (
           batchRepoPaths.has(item.path)
           && item.kind === 'git'
           && ((item.ahead || 0) > 0 || (!item.upstream && item.hasCommits))
@@ -2157,7 +2232,7 @@ window.__ModuleLoader__.load({
       }
 
       async function doBatchUpdate() {
-        const selected = repos.filter(item => batchRepoPaths.has(item.path))
+        const selected = visibleRepos.filter(item => batchRepoPaths.has(item.path))
         if (selected.length === 0) return
         setBusy('batch-update')
         const results = []
@@ -2880,14 +2955,38 @@ window.__ModuleLoader__.load({
                   'aria-label': '全选仓库',
                 }),
                 h('span', null, '全选'))),
+              h('div', { className: 'cc-repos-tools' },
+                h('button', {
+                  type: 'button',
+                  className: 'cc-hidden-toggle' + (showHiddenRepos ? ' is-active' : ''),
+                  'aria-pressed': showHiddenRepos,
+                  title: '展示或收起右键隐藏的仓库；隐藏列表和「无需优选」标记会随配置同步到 Git',
+                  onClick: () => setShowHiddenRepos(value => !value),
+                },
+                h(Icon, { name: showHiddenRepos ? 'eye' : 'eyeOff', size: 13 }),
+                h('span', null, `展示隐藏仓库${hiddenRepoCount ? `（${hiddenRepoCount}）` : ''}`)),
+                prefSync?.pending ? h('span', {
+                  className: 'cc-pref-sync-pending',
+                  title: `${preferenceDelayText(prefSync)}：隐藏仓库 / 无需优选设置已保存，稍后自动提交`,
+                }, '待同步') : null),
               h('div', { className: 'cc-repo-list' },
                 filteredRepos.length === 0
-                  ? h(Empty, { icon: 'search', title: '没有匹配的仓库' }, repoSearch ? '换个关键词试试。' : '当前工作区没有检测到 Git 或 SVN 仓库。')
+                  ? h(Empty, {
+                    icon: repoSearch.trim() ? 'search' : 'eyeOff',
+                    title: repoSearch.trim()
+                      ? '没有匹配的仓库'
+                      : (hiddenRepoCount > 0 ? '仓库都隐藏了' : '没有仓库'),
+                  }, repoSearch.trim()
+                    ? '换个关键词试试。'
+                    : (hiddenRepoCount > 0
+                      ? '点击上方「展示隐藏仓库」查看，或右键取消隐藏。'
+                      : '当前工作区没有检测到 Git 或 SVN 仓库。'))
                   : filteredRepos.map(item => h('div', {
                     key: item.path,
                     role: 'button',
                     tabIndex: 0,
-                    className: 'cc-repo' + (item.path === selectedRepoPath ? ' is-active' : ''),
+                    className: 'cc-repo' + (item.path === selectedRepoPath ? ' is-active' : '')
+                      + (hiddenRepoSet.has(item.path) ? ' is-hidden' : ''),
                     onClick: () => selectRepo(item.path),
                     onContextMenu: event => {
                       event.preventDefault()
@@ -2902,7 +3001,7 @@ window.__ModuleLoader__.load({
                       }
                     },
                     'aria-current': item.path === selectedRepoPath ? 'true' : undefined,
-                    title: `${item.name} · 右键可更新、切换分支、优选、推送`,
+                    title: `${item.name} · 右键可更新、切换分支、优选、推送、隐藏`,
                   },
                   h('span', { className: 'cc-repo-top' },
                     h('input', {
@@ -2921,7 +3020,10 @@ window.__ModuleLoader__.load({
                       title: !item.ok ? item.error : '状态',
                     }),
                     h('strong', { className: 'cc-repo-name' }, item.name),
-                    h('span', { className: 'cc-kind', 'data-kind': item.kind }, item.kind === 'git' ? 'GIT' : 'SVN')),
+                    h('span', { className: 'cc-kind', 'data-kind': item.kind }, item.kind === 'git' ? 'GIT' : 'SVN'),
+                    hiddenRepoSet.has(item.path)
+                      ? h('span', { className: 'cc-repo-hidden-tag', title: '已隐藏，右键可取消隐藏' }, '已隐藏')
+                      : null),
                   h('span', { className: 'cc-repo-meta' },
                     h(Icon, { name: item.kind === 'git' ? 'branch' : 'svn', size: 12 }),
                     h('span', { className: 'cc-ellipsis' }, item.branch || (item.ok ? '未识别分支' : '不可用')),
@@ -2939,8 +3041,8 @@ window.__ModuleLoader__.load({
                       : null,
                     (item.counts?.changed || 0) > 0 ? h('span', { className: 'cc-repo-count' }, item.counts.changed) : null),
                   !item.ok ? h('span', { className: 'cc-repo-error' }, item.error) : null))),
-              batchRepoPaths.size > 1 ? h('div', { className: 'cc-batch-bar' },
-                h('span', null, `已选 ${batchRepoPaths.size} 个仓库`),
+              batchRepos.length > 1 ? h('div', { className: 'cc-batch-bar' },
+                h('span', null, `已选 ${batchRepos.length} 个仓库`),
                 h('div', { className: 'cc-batch-bar-actions' },
                   h('button', {
                     type: 'button',
@@ -2977,7 +3079,7 @@ window.__ModuleLoader__.load({
                       result?.sync?.ok === false ? 'error' : 'success',
                     ),
                   })
-                : batchRepoPaths.size > 1
+                : batchRepos.length > 1
                   ? h(BatchPanel, {
                     repos: batchRepos,
                     selection: batchFiles,
@@ -3206,6 +3308,8 @@ window.__ModuleLoader__.load({
               resetCompareMemory()
               return finishCompare(result, repoPath)
             },
+            onToast: showToast,
+            onSyncState: sync => { if (sync) setPrefSync(sync) },
           }) : null,
           mavenState ? h(MavenDialog, {
             repo: mavenState.repo,
@@ -3482,7 +3586,13 @@ window.__ModuleLoader__.load({
                 showToast(text, 'info')
               }
             },
-          }, '复制仓库路径')) : null,
+          }, '复制仓库路径'),
+          h('button', {
+            type: 'button',
+            className: 'cc-context-item',
+            role: 'menuitem',
+            onClick: () => { setRepoMenu(null); void toggleRepoHidden(menuRepo.path) },
+          }, hiddenRepoSet.has(menuRepo.path) ? '取消隐藏仓库' : '隐藏仓库')) : null,
           h(TaskBar, {
             tasks,
             dismissed: taskDismissed,
@@ -3895,7 +4005,8 @@ window.__ModuleLoader__.load({
               : '默认保存在本机用户目录')),
           h('p', { className: 'cc-config-help' },
             '切到 Git 仓库后，配置文件存到下面这个仓库目录里的 JSON 文件，保存配置时自动 commit，开启自动推送还会 push 到远端，多台机器共用同一份 Maven 配置。'
-            + '目录不存在会自动创建：远端有提交就 clone，空仓库就 init。凭据用本机已有的 git 配置（SSH key / credential helper），插件不保存账号密码。'),
+            + '目录不存在会自动创建：远端有提交就 clone，空仓库就 init。凭据用本机已有的 git 配置（SSH key / credential helper），插件不保存账号密码。'
+            + '隐藏仓库与「无需优选」标记也保存在同一份配置文件里，改动后 30 秒无新操作自动提交 / 推送。'),
           h('div', { className: 'cc-storage-modes', role: 'group', 'aria-label': '配置存储方式' },
             h('button', {
               type: 'button',
@@ -5218,7 +5329,7 @@ window.__ModuleLoader__.load({
                   }))) : null))
     }
 
-    function CompareDialog({ repo, onClose, onDone }) {
+    function CompareDialog({ repo, onClose, onDone, onToast, onSyncState }) {
       const [branches, setBranches] = useRemembered('compare.branches', null)
       const [target, setTarget] = useRemembered('compare.target', '')
       const [compare, setCompare] = useRemembered('compare.compare', null)
@@ -5357,6 +5468,14 @@ window.__ModuleLoader__.load({
               next.delete(commit.hash)
               return next
             })
+          }
+          onSyncState?.(result.sync)
+          const delayNote = preferenceDelayText(result.sync)
+          if (delayNote) {
+            onToast?.(
+              `已${result.skipped ? '标记' : '取消'}「无需优选」，${delayNote}。`,
+              'info',
+            )
           }
         } catch (skipError) {
           setError(skipError.message)
@@ -10549,6 +10668,15 @@ window.__ModuleLoader__.load({
       .cc-repos-head .cc-search { flex: 1; min-width: 0; }
       .cc-repos-all { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 11px; color: var(--cc-muted); cursor: pointer; user-select: none; }
       .cc-repos-all input { width: 14px; height: 14px; margin: 0; accent-color: var(--cc-accent); cursor: pointer; }
+      .cc-repos-tools { padding: 6px 10px; border-bottom: 1px solid var(--cc-line); flex: none; display: flex; align-items: center; gap: 7px; min-width: 0; }
+      .cc-hidden-toggle { flex: 1; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-raised); color: var(--cc-muted); font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .cc-hidden-toggle:hover { color: var(--cc-ink); border-color: var(--cc-line-strong); }
+      .cc-hidden-toggle.is-active { color: var(--cc-accent); border-color: color-mix(in srgb, var(--cc-accent) 35%, var(--cc-line)); background: var(--cc-accent-soft); }
+      .cc-hidden-toggle span { overflow: hidden; text-overflow: ellipsis; }
+      .cc-pref-sync-pending { flex: none; font-size: 10px; font-weight: 700; color: var(--cc-warn); background: var(--cc-warn-soft); border-radius: 4px; padding: 2px 5px; white-space: nowrap; cursor: help; }
+      .cc-repo.is-hidden { opacity: .58; border-style: dashed; border-color: var(--cc-line); }
+      .cc-repo.is-hidden:hover, .cc-repo.is-hidden.is-active { opacity: .85; }
+      .cc-repo-hidden-tag { flex: none; font-size: 9.5px; font-weight: 700; color: var(--cc-muted); background: color-mix(in srgb, var(--cc-ink) 7%, transparent); border-radius: 4px; padding: 1px 5px; }
       .cc-search { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 9px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-raised); color: var(--cc-muted); }
       .cc-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--cc-ink); font-size: 12.5px; }
       .cc-search input::placeholder { color: var(--cc-muted); }

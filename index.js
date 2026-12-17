@@ -495,6 +495,15 @@ export function apply(ctx, config = {}) {
     }))
   })
 
+  route('/hidden-repos', ['GET', 'POST'], async request => {
+    if (request.method === 'GET') return json(await service.hiddenRepos())
+    const body = await readJson(request)
+    return json(await service.setRepoHidden({
+      repo: body.repo,
+      hidden: typeof body.hidden === 'boolean' ? body.hidden : undefined,
+    }))
+  })
+
   route('/cherry-pick', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.cherryPick({ repo: body.repo, commits: body.commits }))

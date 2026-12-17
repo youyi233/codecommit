@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.59.0] - 2026-12-17
+
+### Added
+
+- **隐藏仓库**：左侧仓库列表右键新增「隐藏仓库 / 取消隐藏仓库」。隐藏的仓库从列表、全选与批量操作中
+  移除；隐藏当前选中的仓库时自动切到下一个可见仓库。列表上方新增「展示隐藏仓库（N）」开关，打开后
+  隐藏仓库以虚化 +「已隐藏」标签显示，可正常操作或右键取消隐藏。
+- **隐藏仓库 / 无需优选随配置同步到 Git**：`hiddenRepos` 与 `skips` 并入配置文档（与 `global` /
+  `workspaces` 同一个 JSON），本地 / Git 仓库模式切换时一起迁移，保存 Maven 配置不会覆盖它们。
+  Git 模式下修改这两项后写入配置文件，但 commit / push 采用 **30 秒防抖**：30 秒内再次修改或撤销
+  （例如误点隐藏马上取消）会重置计时，内容回到原样时不会产生任何提交；列表上方显示「待同步」提示，
+  「立即同步」会取消等待并立即提交。旧的 `~/.dsh-codecommit/skips.json` 首次读取时自动导入并重命名为
+  `.migrated`。
+  - 后端新增 `GET/POST /hidden-repos`、`configStore.hiddenRepos/setHiddenRepo/skipsFor/toggleSkip/importSkips`、
+    `service.hiddenRepos/setRepoHidden`，`/skip-commit` 返回同步状态；`test/config-prefs.test.js` 覆盖
+    持久化保留、30 秒防抖合并提交、取消后不提交和旧标记迁移。
+
 ## [1.58.1] - 2026-12-17
 
 ### Fixed
