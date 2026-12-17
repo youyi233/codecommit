@@ -48,6 +48,11 @@ test('classifies common declaration forms', () => {
   assert.equal(definitionInternals.classify('load', 'export function load() {')?.kind, 'function')
   assert.equal(definitionInternals.classify('count', 'const count = 1;')?.kind, 'variable')
   assert.equal(definitionInternals.classify('LIMIT', '#define LIMIT 10')?.kind, 'define')
+  // Interface / package-private methods have no modifier prefix.
+  assert.equal(definitionInternals.classify('handle', 'String handle(String id);')?.kind, 'method')
+  assert.equal(definitionInternals.classify('handle', 'void handle(String id) throws IOException {')?.kind, 'method')
+  assert.equal(definitionInternals.classify('handle', 'return handle(id);'), null)
+  assert.equal(definitionInternals.classify('handle', 'new Handler(handle(id));'), null)
 })
 
 test('finds class, method, and field definitions in a Java repository', async () => {

@@ -620,8 +620,18 @@ export function apply(ctx, config = {}) {
     return json(await service.findDefinition({
       repo: body.repo,
       path: body.path,
+      virtualPath: body.virtualPath,
       line: body.line,
       word: body.word,
+      lineText: body.lineText,
+    }))
+  })
+
+  route('/jar/source', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.readJarSource({
+      jar: body.jar,
+      entry: body.entry,
     }))
   })
 

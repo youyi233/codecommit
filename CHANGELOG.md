@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.57.0] - 2026-12-17
+
+### Added
+
+- **Ctrl+点击支持方法跳转与三方 jar 反编译**：
+  - 工作区源码找不到定义时，自动到本地 Maven 仓库依赖 jar 中查类并反编译为 Java 源码，在查看器里只读预览（标题标明 jar 名），仍可继续 Ctrl+点击跳转。
+  - 方法调用（`FrameLesseeContextManager.initSkipFlagWithoutWeb(...)`、`user.getDanWeiGuidFromCookie(...)`）会从调用行 + 文件 import / 局部变量声明推断接收者类，进入 jar 后直接定位到方法声明行。
+  - 反编译器探测：IntelliJ IDEA 自带 Fernflower（常见安装目录 / Toolbox）、`DSH_CODECOMMIT_DECOMPILER_JAR` 环境变量覆盖；同目录 `-sources.jar` 优先读源码；没有反编译器时退回 `javap -p -c` 字节码反汇编。反编译结果缓存到 `~/.dsh-codecommit/decompile-cache/`。
+  - 接口方法、包级私有方法（无修饰符）也会识别为方法定义。
+  - 新增 `/jar/source` 接口与 `readJarSource` 服务方法；`/definition` 增加 `lineText` / `virtualPath` 参数。
+  - 新增 `test/jar-source.test.js`（zip 读取、接收者类推断、方法/类型行定位、jar 兜底查找）与方法识别用例。
+
 ## [1.56.1] - 2026-12-17
 
 ### Fixed

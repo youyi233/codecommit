@@ -3024,6 +3024,13 @@ window.__ModuleLoader__.load({
               name: target.name,
               line: target.line || 1,
               query: target.word || '',
+              ...(target.jar ? {
+                jar: target.jar,
+                jarEntry: target.jarEntry,
+                jarName: target.repoName || '',
+                virtualPath: target.path,
+                matchWord: target.word || '',
+              } : {}),
             }),
           }) : null,
           aiState ? h(AiOverlay, {
@@ -3180,6 +3187,13 @@ window.__ModuleLoader__.load({
               name: target.name,
               line: target.line || 1,
               query: target.word || '',
+              ...(target.jar ? {
+                jar: target.jar,
+                jarEntry: target.jarEntry,
+                jarName: target.repoName || '',
+                virtualPath: target.path,
+                matchWord: target.word || '',
+              } : {}),
             }),
           }) : null,
           updateState ? h(UpdateDivergedDialog, {
@@ -7169,11 +7183,19 @@ window.__ModuleLoader__.load({
             name: target.name,
             line: target.line || 1,
             query: target.word || '',
+            ...(target.jar ? {
+              jar: target.jar,
+              jarEntry: target.jarEntry,
+              jarName: target.repoName || '',
+              virtualPath: target.path,
+              matchWord: target.word || '',
+            } : {}),
           }),
         }) : null)
     }
 
     function FileViewer({ state, onClose, onJump, onSaved }) {
+      const jarMode = Boolean(state.jar)
       const [data, setData] = useState(null)
       const [loading, setLoading] = useState(true)
       const [error, setError] = useState('')
@@ -7221,7 +7243,7 @@ window.__ModuleLoader__.load({
       // cut off) would save a short file over the real one. Binary is refused
       // for the same reason, and by the service as well.
       const original = useMemo(() => (data?.lines || []).join('\n'), [data])
-      const editable = Boolean(data) && !data.binary && !data.tooLarge
+      const editable = !jarMode && Boolean(data) && !data.binary && !data.tooLarge
         && data.lineCount <= (data.lines?.length || 0)
       const editBlockedReason = !data || editable ? ''
         : data.binary ? '二进制文件不支持在面板编辑。'
@@ -7344,7 +7366,10 @@ window.__ModuleLoader__.load({
         setDraft('')
         setSaveError('')
         setBlame(null)
-        api('/file', { repo: state.repo, path: state.path })
+        const request = jarMode
+          ? api('/jar/source', { jar: state.jar, entry: state.jarEntry })
+          : api('/file', { repo: state.repo, path: state.path })
+        request
           .then(result => {
             if (!active) return
             setData(result)
@@ -7353,7 +7378,7 @@ window.__ModuleLoader__.load({
           .catch(fileError => { if (active) setError(fileError.message) })
           .finally(() => { if (active) setLoading(false) })
         return () => { active = false }
-      }, [state.repo, state.path])
+      }, [state.repo, state.path, state.jar, state.jarEntry, jarMode])
 
       useEffect(() => {
         if (!data || needle) return
@@ -7371,7 +7396,7 @@ window.__ModuleLoader__.load({
 
       async function copyPath() {
         try {
-          await navigator.clipboard.writeText(`${state.repo}\\${state.path}`)
+          await navigator.clipboard.writeText(jarMode ? `${state.jar}!${state.jarEntry}` : `${state.repo}\\${state.path}`)
           setCopied(true)
           setTimeout(() => setCopied(false), 1600)
         } catch {
@@ -7411,14 +7436,16 @@ window.__ModuleLoader__.load({
         return ''
       }
 
-      async function lookupDefinition(word, lineNumber) {
-        setLookup({ loading: true, word, results: [], error: '', scope: 'repo' })
+      async function lookupDefinition(word, lineNumber, lineText) {
+        setLookup({ loading: true, word, results: [], error: '', scope: 'repo', note: '' })
         try {
           const result = await api('/definition', {
             repo: state.repo,
-            path: state.path,
+            path: jarMode ? state.virtualPath : state.path,
+            virtualPath: jarMode ? state.virtualPath : undefined,
             line: lineNumber,
             word,
+            lineText: lineText || '',
           })
           const top = result.definitions[0]
           const sameKind = top ? result.definitions.filter(item => item.kind === top.kind) : []
@@ -7434,6 +7461,7 @@ window.__ModuleLoader__.load({
             word,
             results: result.definitions,
             scope: result.scope,
+            note: result.jarWarning || '',
             error: '',
           })
         } catch (lookupError) {
@@ -7442,6 +7470,7 @@ window.__ModuleLoader__.load({
             word,
             results: [],
             scope: 'repo',
+            note: '',
             error: lookupError.message,
           })
         }
@@ -7514,7 +7543,9 @@ window.__ModuleLoader__.load({
               h('strong', null, state.name || state.path),
               h('p', null, editing
                 ? `${shortPath(state.repo)} · ${state.path} · 编辑中，Ctrl+S 保存`
-                : `${shortPath(state.repo)} · ${state.path} · Ctrl+点击标识符跳转定义`)),
+                : jarMode
+                  ? `${state.jarName || '三方 jar'} · 反编译预览 · ${state.path} · Ctrl+点击标识符继续跳转`
+                  : `${shortPath(state.repo)} · ${state.path} · Ctrl+点击标识符跳转定义`)),
             h('div', { className: 'cc-viewer-actions' },
               saved ? h('span', { className: 'cc-viewer-saved' }, '已保存') : null,
               editing ? null : h('button', {
@@ -7538,7 +7569,7 @@ window.__ModuleLoader__.load({
                     disabled: saving || !dirty,
                   }, saving ? '保存中…' : '保存'))
                 : h(React.Fragment, null,
-                  data && !data.binary && !data.tooLarge
+                  !jarMode && data && !data.binary && !data.tooLarge
                     ? h(Button, {
                       size: 'sm',
                       icon: 'history',
@@ -7547,7 +7578,7 @@ window.__ModuleLoader__.load({
                       title: '显示每一行最后一次是谁、哪个提交改的（Git blame）',
                     }, blame?.loading ? '读取标注…' : blame?.lines ? '隐藏标注' : '标注')
                     : null,
-                  h(Button, {
+                  jarMode ? null : h(Button, {
                     size: 'sm',
                     onClick: startEdit,
                     disabled: !editable,
@@ -7570,7 +7601,8 @@ window.__ModuleLoader__.load({
                 h(Icon, { name: 'close', size: 14 }))),
             lookup.error ? h('div', { className: 'cc-definition-empty' }, lookup.error) : null,
             !lookup.loading && !lookup.error && lookup.results.length === 0
-              ? h('div', { className: 'cc-definition-empty' }, `没有找到「${lookup.word}」的定义。可以在文件搜索中按内容查找使用位置。`)
+              ? h('div', { className: 'cc-definition-empty' }, lookup.note
+                || `没有找到「${lookup.word}」的定义（工作区源码和本地 Maven 依赖 jar 里都没有）。可以在文件搜索中按内容查找使用位置。`)
               : null,
             lookup.results.length > 1 ? h('div', { className: 'cc-definition-list' },
               lookup.results.map(definition => h('button', {
@@ -7701,7 +7733,7 @@ window.__ModuleLoader__.load({
                           if (!word) return
                           event.preventDefault()
                           event.stopPropagation()
-                          void lookupDefinition(word, number)
+                          void lookupDefinition(word, number, line)
                         },
                       },
                       // An empty line still needs one character, otherwise the
