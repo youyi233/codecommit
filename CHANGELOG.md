@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.55.1] - 2026-12-17
+
+### Fixed
+
+- **冲突页底部操作栏真正固定可见**：此前依赖页面滚动容器的 `sticky`，但整文件三栏改成内部滚动后外层不滚动，操作栏仍会被顶出屏幕。
+  现在把操作栏移出滚动区，`.cc-conflict-body` 改为纵向 flex（内部 `.cc-conflict-inner` 滚动），操作栏作为底部常驻浮动卡片固定在面板底部，
+  放大模式下同样生效；三栏或冲突块怎么滚都能直接点到「全部采用传入并应用 / 仅应用 / 应用并标记已解决」。
+
 ## [1.55.0] - 2026-12-17
 
 ### Added

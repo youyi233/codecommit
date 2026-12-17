@@ -8876,7 +8876,8 @@ window.__ModuleLoader__.load({
             }, busy === 'resolve' ? '应用中…' : '应用并标记已解决')))
 
         body = h('div', { className: 'cc-conflict-body' },
-          h('div', { className: 'cc-conflict-inner' }, head, notice, blockNodes, footer))
+          h('div', { className: 'cc-conflict-inner' }, head, notice, blockNodes),
+          footer)
       }
 
       const manualMarkers = manualDraft === null ? 0
@@ -10430,7 +10431,8 @@ window.__ModuleLoader__.load({
       .cc-conflict-focus .cc-block-columns { grid-template-columns: minmax(0, 1fr); }\n      .cc-conflict-focus .cc-merge-code, .cc-conflict-focus .cc-merge-editor { max-height: 50vh; }
       .cc-conflict-focus .cc-side-code { max-height: 48vh; }
       .cc-conflict-focus .cc-conflict-body { padding: 0; }
-      .cc-conflict-focus .cc-conflict-inner { padding: 18px 26px 30px; max-width: none; }
+      .cc-conflict-focus .cc-conflict-inner { padding: 18px 26px 18px; max-width: none; }
+      .cc-conflict-focus .cc-conflict-footer { margin: 0 26px 14px; }
       .cc-manual-overlay { position: fixed; inset: 0; z-index: 85; background: rgba(15,23,42,.45); display: flex; align-items: stretch; justify-content: center; padding: 16px; }
       .cc-manual-card { width: 100%; max-width: none; min-height: 0; display: flex; flex-direction: column; background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 12px; overflow: hidden; box-shadow: var(--cc-shadow); }
       .cc-manual-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--cc-line); }
@@ -10456,8 +10458,8 @@ window.__ModuleLoader__.load({
       .cc-conflict-file-icon { color: var(--cc-danger); display: inline-flex; padding-top: 1px; }
       .cc-conflict-file-name { min-width: 0; font-size: 12px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; word-break: break-word; }
       .cc-conflict-file-dir { grid-column: 2; color: var(--cc-muted); font-size: 10px; font-weight: 400; line-height: 1.4; overflow-wrap: anywhere; word-break: break-all; }
-      .cc-conflict-body { min-height: 0; overflow: auto; }
-      .cc-conflict-inner { padding: 16px 18px 26px; }
+      .cc-conflict-body { min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+      .cc-conflict-inner { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 16px 18px 18px; }
       .cc-conflict-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; margin-bottom: 12px; }
       .cc-conflict-title { min-width: 0; }
       .cc-conflict-head h3 { margin: 0; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; word-break: break-word; }
@@ -10568,7 +10570,7 @@ window.__ModuleLoader__.load({
       .cc-base summary { padding: 6px 10px; cursor: pointer; color: var(--cc-muted); font-size: 10.8px; }
       .cc-base .cc-side-label { display: none; }
       .cc-custom { display: block; width: calc(100% - 20px); margin: 0 10px 10px; border: 1px solid var(--cc-accent); border-radius: 7px; padding: 8px; font: 11.5px/1.55 "Cascadia Code", Consolas, monospace; background: var(--cc-surface); color: var(--cc-ink); outline: none; }
-      .cc-conflict-footer { position: sticky; bottom: 10px; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 12px; padding: 9px 12px; background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 10px; box-shadow: 0 6px 20px rgba(15, 23, 42, .16), 0 1px 3px rgba(15, 23, 42, .08); }
+      .cc-conflict-footer { flex: none; position: relative; z-index: 6; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 6px 18px 12px; padding: 9px 12px; background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 10px; box-shadow: 0 6px 20px rgba(15, 23, 42, .16), 0 1px 3px rgba(15, 23, 42, .08); }
       .cc-overlay { position: absolute; inset: 0; z-index: 50; background: rgba(15,23,42,.32); display: flex; align-items: center; justify-content: center; padding: 22px; }
       .cc-root { position: relative; }
       .cc-overlay-card { background: var(--cc-raised); border: 1px solid var(--cc-line); border-radius: 13px; box-shadow: var(--cc-shadow); width: min(900px, 94%); max-height: 88%; display: flex; flex-direction: column; overflow: hidden; }
