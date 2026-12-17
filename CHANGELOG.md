@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.56.1] - 2026-12-17
+
+### Fixed
+
+- **批量优选倒序执行（严重）**：`gitBranchCompare` 返回的提交列表是新→旧（界面阅读顺序），对比页与批量优选直接按该顺序
+  把哈希传给 `/cherry-pick`，`gitCherryPick` 又原样拼进 `git cherry-pick ...batch`，导致先套新提交、后套旧提交，
+  旧提交覆盖新提交（2026-12-17 sh-mock 事故：7 个提交按 7→…→1 倒序，1 最后套用把 2~5 的修复覆盖回去，并产生重复选入）。
+  - 服务端 `gitCherryPick` 现在先按提交时间升序排队（`git rev-list --no-walk=sorted --reverse`），
+    再做父→子拓扑修正，保证父提交永远先于子提交套用；分批执行仅在排序之后切分 argv。
+  - 返回的 `picked` 为实际应用顺序；对比页 / 批量优选 / 冲突恢复队列的调用方都自动受益。
+  - 新增回归测试 `test/cherry-order.test.js`：新→旧输入 + 同秒时间戳场景，结果日志顺序与最终文件内容正确。
+- 说明「已优选却仍在待优选列表」：倒序导致的已选入提交与源提交 patch 不一致（甚至被旧提交覆盖掉部分改动），
+  `git cherry`、同标题内容相似度、最终 blob 比对三路检测都无法认定，因此仍被列为待优选；顺序修好后正常优选可被识别。
+
 ## [1.56.0] - 2026-12-17
 
 ### Added
