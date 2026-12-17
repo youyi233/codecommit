@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.55.0] - 2026-12-17
+
+### Added
+
+- **三栏同步滚动**：当前分支 / 合并结果 / 传入分支任一栏滚动（垂直 + 水平）时按可滚动比例联动另外两栏，对照代码不用手动跟。
+- **冲突项导航条**：三栏上方新增「上一处 / 下一处」按钮与 `冲突 N / M` 计数，点击后中间栏平滑滚到对应冲突段并高亮当前操作条。
+- **变化 vs 冲突分色**：
+  - 变化（相对共同祖先 base 的行，LCS 行级 diff）：当前分支浅绿、传入分支浅蓝；
+  - 冲突段：左右栏统一琥珀色 + 左侧色条，明显区别于普通改动；
+  - 合并结果里采用的冲突行按来源着色（当前绿 / 传入蓝 / 两侧绿 / 手改灰）+ 左色条；顶部有图例。
+
 ## [1.54.1] - 2026-12-17
 
 ### Changed

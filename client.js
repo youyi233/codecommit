@@ -8399,23 +8399,116 @@ window.__ModuleLoader__.load({
       return best < 0 ? null : [best + 1, best + n]
     }
 
+    // 用 LCS 找出新文件相对旧文件被改动的行（1-based）。文件过大（>800 万格）放弃着色防卡顿。
+    function changedLineSet(oldLines, newLines) {
+      const changed = new Set()
+      if (!newLines || newLines.length === 0) return changed
+      if (!oldLines || oldLines.length === 0) {
+        for (let i = 1; i <= newLines.length; i += 1) changed.add(i)
+        return changed
+      }
+      const n = oldLines.length
+      const m = newLines.length
+      if (n * m > 8_000_000) return changed
+      const width = m + 1
+      const table = new Uint16Array((n + 1) * width)
+      for (let i = n - 1; i >= 0; i -= 1) {
+        const row = i * width
+        const next = row + width
+        for (let j = m - 1; j >= 0; j -= 1) {
+          if (oldLines[i] === newLines[j]) table[row + j] = table[next + j + 1] + 1
+          else {
+            const down = table[next + j]
+            const right = table[row + j + 1]
+            table[row + j] = down >= right ? down : right
+          }
+        }
+      }
+      let i = 0
+      let j = 0
+      while (i < n && j < m) {
+        if (oldLines[i] === newLines[j]) { i += 1; j += 1; continue }
+        const down = table[(i + 1) * width + j]
+        const right = table[i * width + j + 1]
+        if (down >= right) i += 1
+        else { changed.add(j + 1); j += 1 }
+      }
+      while (j < m) { changed.add(j + 1); j += 1 }
+      return changed
+    }
+
     function FullFileMerge({ data, blocks, choices, onChoice, onCustom }) {
       const [editing, setEditing] = useState(null)
       const [draft, setDraft] = useState('')
+      const [activeBlock, setActiveBlock] = useState(0)
+      const oursScrollRef = useRef(null)
+      const resultScrollRef = useRef(null)
+      const theirsScrollRef = useRef(null)
+      const barRefs = useRef(new Map())
+      const syncLockRef = useRef(false)
+      const syncTimerRef = useRef(null)
+
+      useEffect(() => () => {
+        if (syncTimerRef.current) clearTimeout(syncTimerRef.current)
+      }, [])
+      useEffect(() => {
+        setEditing(null)
+        setActiveBlock(0)
+      }, [data.path])
+      useEffect(() => {
+        if (blocks.length === 0) setActiveBlock(0)
+        else setActiveBlock(current => Math.min(current, blocks.length - 1))
+      }, [blocks.length])
+
       const oursLines = data.sides?.ours === null || data.sides?.ours === undefined ? null : splitMergeLines(data.sides.ours)
       const theirsLines = data.sides?.theirs === null || data.sides?.theirs === undefined ? null : splitMergeLines(data.sides.theirs)
+      const baseLines = typeof data.sides?.base === 'string' ? splitMergeLines(data.sides.base) : null
       const source = splitMergeLines(data.content || '')
 
-      const oursMarks = new Set()
-      const theirsMarks = new Set()
-      if (oursLines || theirsLines) {
+      const { oursMarks, theirsMarks, oursChanged, theirsChanged } = useMemo(() => {
+        const oMarks = new Set()
+        const tMarks = new Set()
         for (const block of blocks) {
           const hint = Math.max(0, block.startLine - 2)
           const oursRange = oursLines ? locateConflictRange(oursLines, block.ours || [], hint) : null
-          if (oursRange) for (let l = oursRange[0]; l <= oursRange[1]; l += 1) oursMarks.add(l)
+          if (oursRange) for (let l = oursRange[0]; l <= oursRange[1]; l += 1) oMarks.add(l)
           const theirsRange = theirsLines ? locateConflictRange(theirsLines, block.theirs || [], hint) : null
-          if (theirsRange) for (let l = theirsRange[0]; l <= theirsRange[1]; l += 1) theirsMarks.add(l)
+          if (theirsRange) for (let l = theirsRange[0]; l <= theirsRange[1]; l += 1) tMarks.add(l)
         }
+        const oChanged = baseLines && oursLines ? changedLineSet(baseLines, oursLines) : new Set()
+        const tChanged = baseLines && theirsLines ? changedLineSet(baseLines, theirsLines) : new Set()
+        return { oursMarks: oMarks, theirsMarks: tMarks, oursChanged: oChanged, theirsChanged: tChanged }
+      }, [data.sides?.base, data.sides?.ours, data.sides?.theirs, blocks])
+
+      // 三栏滚动同步：按各自可滚动比例联动垂直 + 水平滚动。
+      const syncScrollFrom = sourceRef => {
+        if (syncLockRef.current) return
+        const el = sourceRef.current
+        if (!el) return
+        syncLockRef.current = true
+        const maxY = el.scrollHeight - el.clientHeight
+        const maxX = el.scrollWidth - el.clientWidth
+        const ratioY = maxY > 0 ? el.scrollTop / maxY : 0
+        const ratioX = maxX > 0 ? el.scrollLeft / maxX : 0
+        for (const ref of [oursScrollRef, resultScrollRef, theirsScrollRef]) {
+          const target = ref.current
+          if (!target || target === el) continue
+          target.scrollTop = ratioY * Math.max(0, target.scrollHeight - target.clientHeight)
+          target.scrollLeft = ratioX * Math.max(0, target.scrollWidth - target.clientWidth)
+        }
+        if (syncTimerRef.current) clearTimeout(syncTimerRef.current)
+        syncTimerRef.current = setTimeout(() => { syncLockRef.current = false }, 80)
+      }
+
+      const goToBlock = step => {
+        if (blocks.length === 0) return
+        const next = (Math.min(activeBlock, blocks.length - 1) + step + blocks.length) % blocks.length
+        setActiveBlock(next)
+        const bar = barRefs.current.get(next)
+        const container = resultScrollRef.current
+        if (!bar || !container) return
+        const top = bar.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 12
+        container.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
       }
 
       const rows = []
@@ -8463,6 +8556,7 @@ window.__ModuleLoader__.load({
         else initial = [...(block.ours || []), ...(block.theirs || [])].join('\n')
         setDraft(initial)
         setEditing(block.index)
+        setActiveBlock(block.index)
       }
 
       const blockButtons = (block, kind) => h('span', { className: 'cc-mf-btns' },
@@ -8470,19 +8564,19 @@ window.__ModuleLoader__.load({
           type: 'button',
           className: 'cc-mf-btn' + (kind === 'ours' ? ' is-active' : ''),
           title: '用当前分支（左侧）这段替换合并结果',
-          onClick: () => onChoice(block.index, 'ours'),
+          onClick: () => { setActiveBlock(block.index); onChoice(block.index, 'ours') },
         }, '采用当前'),
         h('button', {
           type: 'button',
           className: 'cc-mf-btn' + (kind === 'theirs' ? ' is-active' : ''),
           title: '用传入分支（右侧）这段替换合并结果',
-          onClick: () => onChoice(block.index, 'theirs'),
+          onClick: () => { setActiveBlock(block.index); onChoice(block.index, 'theirs') },
         }, '采用传入'),
         h('button', {
           type: 'button',
           className: 'cc-mf-btn' + (kind === 'both' ? ' is-active' : ''),
           title: '当前和传入两侧内容都保留',
-          onClick: () => onChoice(block.index, 'both'),
+          onClick: () => { setActiveBlock(block.index); onChoice(block.index, 'both') },
         }, '两侧都保留'),
         h('button', {
           type: 'button',
@@ -8495,80 +8589,125 @@ window.__ModuleLoader__.load({
         h('span', { className: 'cc-mf-no' }, no),
         h('span', { className: 'cc-mf-text' }, text === '' ? ' ' : text))
 
-      const sideColumn = (tone, title, lines, marks) => h('div', { className: 'cc-mf-col', 'data-tone': tone },
+      const sideColumn = (tone, title, lines, marks, changed, scrollRef) => h('div', { className: 'cc-mf-col', 'data-tone': tone },
         h('div', { className: 'cc-mf-head' },
           h('span', { className: 'cc-mf-dot' }),
           h('strong', null, title),
           h('span', { className: 'cc-mf-meta' }, lines ? `${lines.length} 行` : '不可用')),
-        h('div', { className: 'cc-mf-scroll' },
-          lines
-            ? lines.map((text, index) => plainLine(index, index + 1, text, marks.has(index + 1) ? ' is-conflict' : ''))
-            : h('div', { className: 'cc-mf-empty' }, '这一侧没有完整文件内容（文件可能是新增/删除或未能读取），只能通过冲突块处理。')))
+        h('div', {
+          className: 'cc-mf-scroll',
+          ref: scrollRef,
+          onScroll: () => syncScrollFrom(scrollRef),
+        },
+        lines
+          ? lines.map((text, index) => {
+            const no = index + 1
+            const cls = (marks.has(no) ? ' is-conflict' : '') + (changed.has(no) ? ' is-changed' : '')
+            return plainLine(index, no, text, cls)
+          })
+          : h('div', { className: 'cc-mf-empty' }, '这一侧没有完整文件内容（文件可能是新增/删除或未能读取），只能通过冲突块处理。')))
 
-      return h('div', { className: 'cc-mf' },
-        sideColumn('ours', '当前分支', oursLines, oursMarks),
-        h('div', { className: 'cc-mf-col', 'data-tone': 'result' },
-          h('div', { className: 'cc-mf-head' },
-            h('strong', null, '合并结果'),
-            h('span', { className: 'cc-mf-meta' }, `${lineNo} 行 · 点按钮替换或编辑这段`),
-            h('span', { className: 'cc-mf-meta cc-mf-meta-right' },
-              `${blocks.filter(block => choices?.[block.index]?.choice).length}/${blocks.length} 处已选`)),
-          h('div', { className: 'cc-mf-scroll' }, rows.map((row, index) => {
-            if (row.k === 'bar') {
-              return h('div', { key: index, className: 'cc-mf-bar', 'data-kind': row.kind || 'none' },
+      const chosenCount = blocks.filter(block => choices?.[block.index]?.choice).length
+      const activeIndex = blocks.length ? Math.min(activeBlock, blocks.length - 1) : 0
+
+      return h('div', { className: 'cc-mf-wrap' },
+        h('div', { className: 'cc-mf-nav' },
+          h('div', { className: 'cc-mf-legend' },
+            h('span', { className: 'cc-mf-legend-item' }, h('i', { className: 'is-changed-ours' }), '当前改动'),
+            h('span', { className: 'cc-mf-legend-item' }, h('i', { className: 'is-changed-theirs' }), '传入改动'),
+            h('span', { className: 'cc-mf-legend-item' }, h('i', { className: 'is-conflict-mark' }), '冲突段'),
+            baseLines ? null : h('span', { className: 'cc-mf-legend-note' }, '缺少共同祖先，只标冲突段')),
+          h('div', { className: 'cc-mf-nav-actions' },
+            h('span', { className: 'cc-mf-nav-count' }, blocks.length ? `冲突 ${activeIndex + 1} / ${blocks.length}` : '无冲突'),
+            h('button', {
+              type: 'button',
+              className: 'cc-mf-nav-btn',
+              disabled: blocks.length <= 1,
+              onClick: () => goToBlock(-1),
+              title: '跳到上一处冲突',
+            }, '↑ 上一处'),
+            h('button', {
+              type: 'button',
+              className: 'cc-mf-nav-btn',
+              disabled: blocks.length <= 1,
+              onClick: () => goToBlock(1),
+              title: '跳到下一处冲突',
+            }, '下一处 ↓'))),
+        h('div', { className: 'cc-mf' },
+          sideColumn('ours', '当前分支', oursLines, oursMarks, oursChanged, oursScrollRef),
+          h('div', { className: 'cc-mf-col', 'data-tone': 'result' },
+            h('div', { className: 'cc-mf-head' },
+              h('strong', null, '合并结果'),
+              h('span', { className: 'cc-mf-meta' }, `${lineNo} 行 · 点按钮替换或编辑这段`),
+              h('span', { className: 'cc-mf-meta cc-mf-meta-right' }, `${chosenCount}/${blocks.length} 处已选`)),
+            h('div', {
+              className: 'cc-mf-scroll',
+              ref: resultScrollRef,
+              onScroll: () => syncScrollFrom(resultScrollRef),
+            }, rows.map((row, index) => {
+              if (row.k === 'bar') {
+                return h('div', {
+                  key: index,
+                  ref: el => {
+                    if (el) barRefs.current.set(row.block.index, el)
+                    else barRefs.current.delete(row.block.index)
+                  },
+                  className: 'cc-mf-bar' + (activeIndex === row.block.index ? ' is-current' : ''),
+                  'data-kind': row.kind || 'none',
+                },
                 h('span', { className: 'cc-mf-bar-label' }, `冲突 ${row.block.index + 1}`),
                 row.kind
                   ? h('span', { className: 'cc-mf-bar-choice' }, MERGE_CHOICE_LABELS[row.kind] || row.kind)
                   : h('span', { className: 'cc-mf-bar-choice is-empty' }, `文件第 ${row.block.startLine}-${row.block.endLine} 行 · 未选择`),
                 blockButtons(row.block, row.kind))
-            }
-            if (row.k === 'editor') {
-              return h('div', { key: index, className: 'cc-mf-editor-wrap' },
-                h('textarea', {
-                  className: 'cc-mf-editor',
-                  value: draft,
-                  rows: Math.max(4, Math.min(24, draft.split('\n').length + 1)),
-                  spellCheck: false,
-                  'aria-label': `第 ${row.block.index + 1} 处冲突的自定义结果`,
-                  onChange: event => setDraft(event.target.value),
-                  onKeyDown: event => {
-                    if (event.key !== 'Tab') return
-                    event.preventDefault()
-                    const input = event.target
-                    const at = input.selectionStart
-                    const next = draft.slice(0, at) + '    ' + draft.slice(input.selectionEnd)
-                    setDraft(next)
-                    requestAnimationFrame(() => {
-                      input.selectionStart = at + 4
-                      input.selectionEnd = at + 4
-                    })
-                  },
-                }),
-                h('div', { className: 'cc-mf-editor-actions' },
-                  h(Button, { size: 'sm', onClick: () => setEditing(null) }, '取消'),
-                  h(Button, {
-                    size: 'sm',
-                    tone: 'primary',
-                    onClick: () => {
-                      onCustom(row.block.index, draft)
-                      setEditing(null)
+              }
+              if (row.k === 'editor') {
+                return h('div', { key: index, className: 'cc-mf-editor-wrap' },
+                  h('textarea', {
+                    className: 'cc-mf-editor',
+                    value: draft,
+                    rows: Math.max(4, Math.min(24, draft.split('\n').length + 1)),
+                    spellCheck: false,
+                    'aria-label': `第 ${row.block.index + 1} 处冲突的自定义结果`,
+                    onChange: event => setDraft(event.target.value),
+                    onKeyDown: event => {
+                      if (event.key !== 'Tab') return
+                      event.preventDefault()
+                      const input = event.target
+                      const at = input.selectionStart
+                      const next = draft.slice(0, at) + '    ' + draft.slice(input.selectionEnd)
+                      setDraft(next)
+                      requestAnimationFrame(() => {
+                        input.selectionStart = at + 4
+                        input.selectionEnd = at + 4
+                      })
                     },
-                  }, '保存这段')))
-            }
-            if (row.k === 'removed') {
-              return h('div', { key: index, className: 'cc-mf-removed' },
-                `冲突 ${row.block.index + 1} · ${MERGE_CHOICE_LABELS[row.kind] || row.kind}：这一侧没有内容，这几行被删除`)
-            }
-            if (row.k === 'placeholder') {
-              return h('div', { key: index, className: 'cc-mf-placeholder' },
-                h('span', null, `冲突 ${row.block.index + 1} 还没选择（当前 ${row.block.ours?.length || 0} 行 / 传入 ${row.block.theirs?.length || 0} 行）：点上方按钮让这段内容进入合并结果，或点「编辑这段」自己写。`))
-            }
-            if (row.k === 'block') {
-              return plainLine(index, row.no, row.text, ` cc-mf-block-line is-${row.tone}`)
-            }
-            return plainLine(index, row.no, row.text, '')
-          }))),
-        sideColumn('theirs', '传入分支', theirsLines, theirsMarks))
+                  }),
+                  h('div', { className: 'cc-mf-editor-actions' },
+                    h(Button, { size: 'sm', onClick: () => setEditing(null) }, '取消'),
+                    h(Button, {
+                      size: 'sm',
+                      tone: 'primary',
+                      onClick: () => {
+                        onCustom(row.block.index, draft)
+                        setEditing(null)
+                      },
+                    }, '保存这段')))
+              }
+              if (row.k === 'removed') {
+                return h('div', { key: index, className: 'cc-mf-removed' },
+                  `冲突 ${row.block.index + 1} · ${MERGE_CHOICE_LABELS[row.kind] || row.kind}：这一侧没有内容，这几行被删除`)
+              }
+              if (row.k === 'placeholder') {
+                return h('div', { key: index, className: 'cc-mf-placeholder' },
+                  h('span', null, `冲突 ${row.block.index + 1} 还没选择（当前 ${row.block.ours?.length || 0} 行 / 传入 ${row.block.theirs?.length || 0} 行）：点上方按钮让这段内容进入合并结果，或点「编辑这段」自己写。`))
+              }
+              if (row.k === 'block') {
+                return plainLine(index, row.no, row.text, ` cc-mf-block-line is-${row.tone}`)
+              }
+              return plainLine(index, row.no, row.text, '')
+            }))),
+          sideColumn('theirs', '传入分支', theirsLines, theirsMarks, theirsChanged, theirsScrollRef)))
     }
 
     function ConflictsPane({
@@ -10368,8 +10507,22 @@ window.__ModuleLoader__.load({
       .cc-code-line { display: flex; min-width: max-content; }
       .cc-line-no { width: 34px; flex: none; text-align: right; padding-right: 9px; color: var(--cc-muted); user-select: none; font-size: 10px; opacity: .8; }
       .cc-line-text { padding-right: 10px; white-space: pre; }
+      .cc-mf-wrap { display: flex; flex-direction: column; gap: 7px; min-height: 0; }
+      .cc-mf-nav { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 6px 9px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-raised); font-size: 10.5px; color: var(--cc-muted); }
+      .cc-mf-legend { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+      .cc-mf-legend-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+      .cc-mf-legend-item i { width: 11px; height: 11px; border-radius: 3px; display: inline-block; border: 1px solid transparent; }
+      .cc-mf-legend-item i.is-changed-ours { background: color-mix(in srgb, var(--cc-ok) 22%, transparent); border-color: color-mix(in srgb, var(--cc-ok) 36%, transparent); }
+      .cc-mf-legend-item i.is-changed-theirs { background: color-mix(in srgb, var(--cc-accent) 22%, transparent); border-color: color-mix(in srgb, var(--cc-accent) 36%, transparent); }
+      .cc-mf-legend-item i.is-conflict-mark { background: color-mix(in srgb, var(--cc-warn) 30%, transparent); border-color: color-mix(in srgb, var(--cc-warn) 55%, transparent); }
+      .cc-mf-legend-note { color: var(--cc-faint); }
+      .cc-mf-nav-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+      .cc-mf-nav-count { color: var(--cc-faint); margin-right: 2px; white-space: nowrap; }
+      .cc-mf-nav-btn { border: 1px solid var(--cc-line); background: var(--cc-surface); color: var(--cc-ink); border-radius: 5px; height: 23px; padding: 0 8px; cursor: pointer; font-size: 10.5px; white-space: nowrap; }
+      .cc-mf-nav-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--cc-ink) 6%, transparent); }
+      .cc-mf-nav-btn:disabled { opacity: .45; cursor: default; }
       .cc-mf { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, 1fr); gap: 1px; background: var(--cc-line); border: 1px solid var(--cc-line); border-radius: 9px; overflow: hidden; height: min(70vh, 780px); }
-      .cc-conflict-focus .cc-mf { height: calc(100vh - 232px); min-height: 420px; }
+      .cc-conflict-focus .cc-mf { height: calc(100vh - 276px); min-height: 400px; }
       .cc-mf-col { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--cc-surface); }
       .cc-mf-head { flex: none; display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px; border-bottom: 1px solid var(--cc-line); font-size: 11px; color: var(--cc-muted); background: color-mix(in srgb, var(--cc-ink) 2.5%, var(--cc-raised)); white-space: nowrap; overflow: hidden; }
       .cc-mf-head strong { flex: none; font-size: 11.5px; font-weight: 650; }
@@ -10383,10 +10536,12 @@ window.__ModuleLoader__.load({
       .cc-mf-line { display: flex; min-width: max-content; font: 11.5px/1.55 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; }
       .cc-mf-no { width: 38px; flex: none; padding-right: 9px; text-align: right; color: var(--cc-faint); font-size: 10px; user-select: none; line-height: 1.78; }
       .cc-mf-text { white-space: pre; padding-right: 12px; color: var(--cc-ink); }
-      .cc-mf-col[data-tone=ours] .cc-mf-line.is-conflict { background: color-mix(in srgb, var(--cc-ok) 14%, transparent); }
-      .cc-mf-col[data-tone=theirs] .cc-mf-line.is-conflict { background: color-mix(in srgb, var(--cc-accent) 13%, transparent); }
+      .cc-mf-line.is-changed { background: color-mix(in srgb, var(--cc-ok) 9%, transparent); }
+      .cc-mf-col[data-tone=theirs] .cc-mf-line.is-changed { background: color-mix(in srgb, var(--cc-accent) 9%, transparent); }
+      .cc-mf-col .cc-mf-line.is-conflict { background: color-mix(in srgb, var(--cc-warn) 17%, transparent); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--cc-warn) 80%, transparent); }
       .cc-mf-empty { padding: 14px 12px; color: var(--cc-muted); font-size: 11px; line-height: 1.6; }
       .cc-mf-bar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 5px 8px; margin: 4px 0; background: color-mix(in srgb, var(--cc-warn) 10%, var(--cc-raised)); border-top: 1px solid color-mix(in srgb, var(--cc-warn) 30%, var(--cc-line)); border-bottom: 1px solid color-mix(in srgb, var(--cc-warn) 30%, var(--cc-line)); }
+      .cc-mf-bar.is-current { background: color-mix(in srgb, var(--cc-warn) 17%, var(--cc-raised)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cc-warn) 55%, transparent); }
       .cc-mf-bar-label { font-size: 10.5px; font-weight: 700; color: var(--cc-warn); white-space: nowrap; }
       .cc-mf-bar-choice { min-width: 0; font-size: 10px; color: var(--cc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .cc-mf-bar-choice.is-empty { color: var(--cc-warn); }
@@ -10397,10 +10552,10 @@ window.__ModuleLoader__.load({
       .cc-mf-placeholder { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 2px 8px 6px; padding: 7px 9px; border: 1px dashed color-mix(in srgb, var(--cc-warn) 45%, var(--cc-line)); border-radius: 7px; background: var(--cc-warn-soft); color: var(--cc-warn); font-size: 10.5px; line-height: 1.5; }
       .cc-mf-placeholder .cc-mf-btns { margin-left: auto; }
       .cc-mf-removed { margin: 2px 8px 6px; padding: 5px 8px; border: 1px solid var(--cc-line); border-radius: 6px; background: color-mix(in srgb, var(--cc-ink) 3%, transparent); color: var(--cc-muted); font-size: 10.5px; }
-      .cc-mf-block-line { background: color-mix(in srgb, var(--cc-ok) 11%, transparent); }
-      .cc-mf-block-line.is-theirs { background: color-mix(in srgb, var(--cc-accent) 10%, transparent); }
-      .cc-mf-block-line.is-both { background: color-mix(in srgb, var(--cc-ok) 8%, transparent); }
-      .cc-mf-block-line.is-custom { background: color-mix(in srgb, var(--cc-ink) 5%, transparent); }
+      .cc-mf-block-line { background: color-mix(in srgb, var(--cc-ok) 14%, transparent); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--cc-ok) 60%, transparent); }
+      .cc-mf-block-line.is-theirs { background: color-mix(in srgb, var(--cc-accent) 13%, transparent); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--cc-accent) 60%, transparent); }
+      .cc-mf-block-line.is-both { background: color-mix(in srgb, var(--cc-ok) 10%, transparent); }
+      .cc-mf-block-line.is-custom { background: color-mix(in srgb, var(--cc-ink) 6%, transparent); box-shadow: inset 3px 0 0 var(--cc-line-strong); }
       .cc-mf-editor-wrap { margin: 4px 8px 8px; border: 1px solid var(--cc-line); border-radius: 7px; overflow: hidden; background: var(--cc-surface); }
       .cc-mf-editor { display: block; width: 100%; border: 0; outline: none; resize: vertical; padding: 6px 8px; font: 11.5px/1.55 "Cascadia Code", Consolas, "Microsoft YaHei", monospace; tab-size: 4; white-space: pre; overflow: auto; background: var(--cc-surface); color: var(--cc-ink); }
       .cc-mf-editor-actions { display: flex; justify-content: flex-end; gap: 6px; padding: 5px 7px; border-top: 1px solid var(--cc-line); background: var(--cc-sunken); }
