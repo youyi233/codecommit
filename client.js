@@ -8465,19 +8465,27 @@ window.__ModuleLoader__.load({
       const baseLines = typeof data.sides?.base === 'string' ? splitMergeLines(data.sides.base) : null
       const source = splitMergeLines(data.content || '')
 
-      const { oursMarks, theirsMarks, oursChanged, theirsChanged } = useMemo(() => {
+      const { oursMarks, theirsMarks, oursChanged, theirsChanged, oursRanges, theirsRanges } = useMemo(() => {
         const oMarks = new Set()
         const tMarks = new Set()
+        const oRanges = new Map()
+        const tRanges = new Map()
         for (const block of blocks) {
           const hint = Math.max(0, block.startLine - 2)
           const oursRange = oursLines ? locateConflictRange(oursLines, block.ours || [], hint) : null
-          if (oursRange) for (let l = oursRange[0]; l <= oursRange[1]; l += 1) oMarks.add(l)
+          if (oursRange) {
+            oRanges.set(block.index, oursRange)
+            for (let l = oursRange[0]; l <= oursRange[1]; l += 1) oMarks.add(l)
+          }
           const theirsRange = theirsLines ? locateConflictRange(theirsLines, block.theirs || [], hint) : null
-          if (theirsRange) for (let l = theirsRange[0]; l <= theirsRange[1]; l += 1) tMarks.add(l)
+          if (theirsRange) {
+            tRanges.set(block.index, theirsRange)
+            for (let l = theirsRange[0]; l <= theirsRange[1]; l += 1) tMarks.add(l)
+          }
         }
         const oChanged = baseLines && oursLines ? changedLineSet(baseLines, oursLines) : new Set()
         const tChanged = baseLines && theirsLines ? changedLineSet(baseLines, theirsLines) : new Set()
-        return { oursMarks: oMarks, theirsMarks: tMarks, oursChanged: oChanged, theirsChanged: tChanged }
+        return { oursMarks: oMarks, theirsMarks: tMarks, oursChanged: oChanged, theirsChanged: tChanged, oursRanges: oRanges, theirsRanges: tRanges }
       }, [data.sides?.base, data.sides?.ours, data.sides?.theirs, blocks])
 
       // 三栏滚动同步：按各自可滚动比例联动垂直 + 水平滚动。
@@ -8543,6 +8551,54 @@ window.__ModuleLoader__.load({
         i = block.endLine
       }
 
+      // 中间结果的来源与两侧引用标注：
+      // - 冲突块：选中的那一侧在左右栏标箭头+本侧颜色（已采用）；未选中的冲突段保持琥珀色。
+      // - 普通上下文行：和 base 相比只在某一侧变了的行，中栏按来源着色，并在该侧行号前标 ← / →。
+      const usedOurs = new Set()
+      const usedTheirs = new Set()
+      const rangeToSet = (range, target) => {
+        if (range) for (let l = range[0]; l <= range[1]; l += 1) target.add(l)
+      }
+      for (const block of blocks) {
+        const kind = choices?.[block.index]?.choice || ''
+        if (kind === 'ours' || kind === 'both') rangeToSet(oursRanges.get(block.index), usedOurs)
+        if (kind === 'theirs' || kind === 'both') rangeToSet(theirsRanges.get(block.index), usedTheirs)
+      }
+      const findLineFrom = (lines, from, text) => {
+        if (!lines) return -1
+        for (let i = Math.max(0, from); i < lines.length; i += 1) if (lines[i] === text) return i
+        return -1
+      }
+      let oursCursor = 0
+      let theirsCursor = 0
+      for (const row of rows) {
+        if (row.k === 'bar') {
+          const oRange = oursRanges.get(row.block.index)
+          if (oRange && oursCursor < oRange[1]) oursCursor = oRange[1]
+          const tRange = theirsRanges.get(row.block.index)
+          if (tRange && theirsCursor < tRange[1]) theirsCursor = tRange[1]
+          continue
+        }
+        if (row.k !== 'line') continue
+        const oi = findLineFrom(oursLines, oursCursor, row.text)
+        const ti = findLineFrom(theirsLines, theirsCursor, row.text)
+        const oNo = oi >= 0 ? oi + 1 : null
+        const tNo = ti >= 0 ? ti + 1 : null
+        if (oi >= 0) oursCursor = oi + 1
+        if (ti >= 0) theirsCursor = ti + 1
+        const oCh = oNo !== null && oursChanged.has(oNo)
+        const tCh = tNo !== null && theirsChanged.has(tNo)
+        let from = ''
+        if (oNo !== null && tNo === null) from = 'ours'
+        else if (tNo !== null && oNo === null) from = 'theirs'
+        else if (oCh && !tCh) from = 'ours'
+        else if (tCh && !oCh) from = 'theirs'
+        else if (oCh && tCh) from = 'both'
+        if (from) row.from = from
+        if ((from === 'ours' || from === 'both') && oNo !== null) usedOurs.add(oNo)
+        if ((from === 'theirs' || from === 'both') && tNo !== null) usedTheirs.add(tNo)
+      }
+
       function startEdit(block) {
         if (editing === block.index) {
           setEditing(null)
@@ -8585,15 +8641,17 @@ window.__ModuleLoader__.load({
           onClick: () => startEdit(block),
         }, editing === block.index ? '收起编辑' : kind === 'custom' ? '手改这段' : '编辑这段'))
 
-      const plainLine = (key, no, text, extraClass) => h('div', { key, className: 'cc-mf-line' + (extraClass || '') },
+      const plainLine = (key, no, text, extraClass, arrow, gutter) => h('div', { key, className: 'cc-mf-line' + (extraClass || '') },
+        gutter ? h('span', { className: 'cc-mf-use', 'aria-hidden': true }, arrow || '') : null,
         h('span', { className: 'cc-mf-no' }, no),
         h('span', { className: 'cc-mf-text' }, text === '' ? ' ' : text))
 
-      const sideColumn = (tone, title, lines, marks, changed, scrollRef) => h('div', { className: 'cc-mf-col', 'data-tone': tone },
+      const sideColumn = (tone, title, lines, marks, changed, used, scrollRef) => h('div', { className: 'cc-mf-col', 'data-tone': tone },
         h('div', { className: 'cc-mf-head' },
           h('span', { className: 'cc-mf-dot' }),
           h('strong', null, title),
-          h('span', { className: 'cc-mf-meta' }, lines ? `${lines.length} 行` : '不可用')),
+          h('span', { className: 'cc-mf-meta' }, lines ? `${lines.length} 行` : '不可用'),
+          h('span', { className: 'cc-mf-meta cc-mf-meta-right' }, used?.size ? `引用 ${used.size} 行` : '')),
         h('div', {
           className: 'cc-mf-scroll',
           ref: scrollRef,
@@ -8602,8 +8660,11 @@ window.__ModuleLoader__.load({
         lines
           ? lines.map((text, index) => {
             const no = index + 1
-            const cls = (marks.has(no) ? ' is-conflict' : '') + (changed.has(no) ? ' is-changed' : '')
-            return plainLine(index, no, text, cls)
+            const isUsed = used?.has(no)
+            const cls = (marks.has(no) ? ' is-conflict' : '')
+              + (changed.has(no) ? ' is-changed' : '')
+              + (isUsed ? ' is-used' : '')
+            return plainLine(index, no, text, cls, isUsed ? (tone === 'ours' ? '→' : '←') : '', true)
           })
           : h('div', { className: 'cc-mf-empty' }, '这一侧没有完整文件内容（文件可能是新增/删除或未能读取），只能通过冲突块处理。')))
 
@@ -8616,6 +8677,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'cc-mf-legend-item' }, h('i', { className: 'is-changed-ours' }), '当前改动'),
             h('span', { className: 'cc-mf-legend-item' }, h('i', { className: 'is-changed-theirs' }), '传入改动'),
             h('span', { className: 'cc-mf-legend-item' }, h('i', { className: 'is-conflict-mark' }), '冲突段'),
+            h('span', { className: 'cc-mf-legend-item cc-mf-legend-arrow' }, '→ / ←', ' 中间已引用此侧'),
             baseLines ? null : h('span', { className: 'cc-mf-legend-note' }, '缺少共同祖先，只标冲突段')),
           h('div', { className: 'cc-mf-nav-actions' },
             h('span', { className: 'cc-mf-nav-count' }, blocks.length ? `冲突 ${activeIndex + 1} / ${blocks.length}` : '无冲突'),
@@ -8634,7 +8696,7 @@ window.__ModuleLoader__.load({
               title: '跳到下一处冲突',
             }, '下一处 ↓'))),
         h('div', { className: 'cc-mf' },
-          sideColumn('ours', '当前分支', oursLines, oursMarks, oursChanged, oursScrollRef),
+          sideColumn('ours', '当前分支', oursLines, oursMarks, oursChanged, usedOurs, oursScrollRef),
           h('div', { className: 'cc-mf-col', 'data-tone': 'result' },
             h('div', { className: 'cc-mf-head' },
               h('strong', null, '合并结果'),
@@ -8703,11 +8765,11 @@ window.__ModuleLoader__.load({
                   h('span', null, `冲突 ${row.block.index + 1} 还没选择（当前 ${row.block.ours?.length || 0} 行 / 传入 ${row.block.theirs?.length || 0} 行）：点上方按钮让这段内容进入合并结果，或点「编辑这段」自己写。`))
               }
               if (row.k === 'block') {
-                return plainLine(index, row.no, row.text, ` cc-mf-block-line is-${row.tone}`)
+                return plainLine(index, row.no, row.text, ` cc-mf-block-line is-${row.tone}`, '', false)
               }
-              return plainLine(index, row.no, row.text, '')
+              return plainLine(index, row.no, row.text, row.from ? ` is-from-${row.from}` : '', '', false)
             }))),
-          sideColumn('theirs', '传入分支', theirsLines, theirsMarks, theirsChanged, theirsScrollRef)))
+          sideColumn('theirs', '传入分支', theirsLines, theirsMarks, theirsChanged, usedTheirs, theirsScrollRef)))
     }
 
     function ConflictsPane({
@@ -10541,6 +10603,17 @@ window.__ModuleLoader__.load({
       .cc-mf-line.is-changed { background: color-mix(in srgb, var(--cc-ok) 9%, transparent); }
       .cc-mf-col[data-tone=theirs] .cc-mf-line.is-changed { background: color-mix(in srgb, var(--cc-accent) 9%, transparent); }
       .cc-mf-col .cc-mf-line.is-conflict { background: color-mix(in srgb, var(--cc-warn) 17%, transparent); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--cc-warn) 80%, transparent); }
+      .cc-mf-use { width: 15px; flex: none; text-align: center; font-size: 10.5px; line-height: 1.78; color: transparent; user-select: none; }
+      .cc-mf-col[data-tone=ours] .cc-mf-line.is-used .cc-mf-use { color: var(--cc-ok); font-weight: 700; }
+      .cc-mf-col[data-tone=theirs] .cc-mf-line.is-used .cc-mf-use { color: var(--cc-accent); font-weight: 700; }
+      .cc-mf-col[data-tone=ours] .cc-mf-line.is-used:not(.is-conflict) { background: color-mix(in srgb, var(--cc-ok) 15%, transparent); }
+      .cc-mf-col[data-tone=theirs] .cc-mf-line.is-used:not(.is-conflict) { background: color-mix(in srgb, var(--cc-accent) 14%, transparent); }
+      .cc-mf-col[data-tone=ours] .cc-mf-line.is-conflict.is-used { background: color-mix(in srgb, var(--cc-ok) 17%, transparent); box-shadow: inset 3px 0 0 var(--cc-ok); }
+      .cc-mf-col[data-tone=theirs] .cc-mf-line.is-conflict.is-used { background: color-mix(in srgb, var(--cc-accent) 16%, transparent); box-shadow: inset 3px 0 0 var(--cc-accent); }
+      .cc-mf-line.is-from-ours { background: color-mix(in srgb, var(--cc-ok) 9%, transparent); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--cc-ok) 45%, transparent); }
+      .cc-mf-line.is-from-theirs { background: color-mix(in srgb, var(--cc-accent) 9%, transparent); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--cc-accent) 45%, transparent); }
+      .cc-mf-line.is-from-both { background: color-mix(in srgb, var(--cc-ok) 6%, transparent); box-shadow: inset 3px 0 0 var(--cc-line-strong); }
+      .cc-mf-legend-arrow { color: var(--cc-muted); font-weight: 650; gap: 3px; }
       .cc-mf-empty { padding: 14px 12px; color: var(--cc-muted); font-size: 11px; line-height: 1.6; }
       .cc-mf-bar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 5px 8px; margin: 4px 0; background: color-mix(in srgb, var(--cc-warn) 10%, var(--cc-raised)); border-top: 1px solid color-mix(in srgb, var(--cc-warn) 30%, var(--cc-line)); border-bottom: 1px solid color-mix(in srgb, var(--cc-warn) 30%, var(--cc-line)); }
       .cc-mf-bar.is-current { background: color-mix(in srgb, var(--cc-warn) 17%, var(--cc-raised)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cc-warn) 55%, transparent); }

@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.56.0] - 2026-12-17
+
+### Added
+
+- **中间合并结果按来源着色**：相对共同祖先只在当前分支改动的行标浅绿并带左色条，只在传入分支改动的行标浅蓝，
+  两侧同样改动标中性色；冲突块沿用来源色；顶部图例新增「→ / ← 中间已引用此侧」。
+- **左右栏引用箭头**：中间结果引用了哪一侧的行，该侧行号前显示 `→`（当前分支）/ `←`（传入分支）并加深本侧颜色；
+  冲突块选择「采用当前 / 采用传入 / 两侧都保留」后相应侧整段切换成本侧色 + 箭头，未采用侧仍保持琥珀冲突色；
+  侧栏头部显示该侧被引用的行数。
+
 ## [1.55.1] - 2026-12-17
 
 ### Fixed
