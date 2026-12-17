@@ -386,6 +386,16 @@ export function apply(ctx, config = {}) {
     return json(await service.saveConfig(body))
   })
 
+  route('/config/test', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.testConfigStorage(body))
+  })
+
+  route('/config/sync', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.syncConfig(body))
+  })
+
   route('/update', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.update({ repo: body.repo, strategy: body.strategy }))

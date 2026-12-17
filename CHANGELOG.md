@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.58.0] - 2026-12-17
+
+### Added
+
+- **配置同步到 Git（设置页）**：Maven 配置不再只能存本机 `~/.dsh-codecommit/config.json`，
+  可在「设置 → 配置同步到 Git」把存储方式切到 Git 仓库（与工作台数据 Git 同步类似的模式）：
+  - 支持仓库地址、本地目录（默认 `~/.dsh-codecommit/repo`）、分支、配置文件名（仓库根目录 `.json`）、
+    提交人姓名/邮箱、提交说明、同步时自动 push 开关；仓库目录不存在时自动创建（远端有提交 clone，空仓库 init）。
+  - 保存配置即写入仓库 JSON → `git add -A` → commit → 按开关 push；没有变化跳过提交。
+  - 首次切换时：仓库里没有配置文件就把当前本机配置搬进去；仓库里已有 `config.json`（第二台机器加入同一
+    仓库）则沿用仓库现有配置，避免被本机默认值覆盖。
+  - 提供「测试连接」（只读检查 git / 目录 / 远端，不落盘）与「立即同步」；设置页状态徽标
+    `本地配置 / 待同步 / 已同步 / 已提交 / 已推送 / 同步失败`，并记录上次同步时间、commit、分支。
+  - 同步设置单独存本机 `~/.dsh-codecommit/storage.json`；凭据走本机 git 配置，插件不保存密码；
+    推送失败时配置仍保留在本地仓库文件，界面提示失败原因。
+  - 新增 `lib/config-sync.js`（存储设置规范化 / 本地存储 + git clone/init/commit/push/ls-remote）、
+    `POST /config/test`、`POST /config/sync`、`configStore` 支持按存储模式解析读写路径；
+    `test/config-sync.test.js` 覆盖设置校验、路径切换、本地/远端 git 提交推送及第二台机器沿用现有配置。
+
 ## [1.57.1] - 2026-12-17
 
 ### Fixed

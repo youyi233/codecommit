@@ -2840,7 +2840,17 @@ window.__ModuleLoader__.load({
                   upDepthApplied: scan?.upDepth ?? 0,
                 })
                 : view === 'settings'
-                  ? h(ConfigPane, { workspace, onSaved: () => showToast('Maven 配置已保存。', 'success') })
+                  ? h(ConfigPane, {
+                    workspace,
+                    onSaved: result => showToast(
+                      result?.sync?.ok === false
+                        ? `配置已保存，但 Git 同步失败：${result.sync.message}`
+                        : result?.sync?.ok
+                          ? '配置已保存并同步到 Git。'
+                          : 'Maven 配置已保存。',
+                      result?.sync?.ok === false ? 'error' : 'success',
+                    ),
+                  })
                 : batchRepoPaths.size > 1
                   ? h(BatchPanel, {
                     repos: batchRepos,
@@ -3381,17 +3391,33 @@ window.__ModuleLoader__.load({
       const [detections, setDetections] = useState(null)
       const [detecting, setDetecting] = useState(false)
       const [notice, setNotice] = useState('')
+      const [storage, setStorage] = useState(null)
+      const [storageDefaults, setStorageDefaults] = useState({ git: {} })
+      const [storagePaths, setStoragePaths] = useState({ localPath: '', activePath: '', storagePath: '' })
+      const [testing, setTesting] = useState(false)
+      const [syncing, setSyncing] = useState(false)
+      const [testResult, setTestResult] = useState(null)
+      const [saveNotice, setSaveNotice] = useState(null)
 
       useEffect(() => {
         let active = true
         setLoading(true)
         setError('')
+        setSaveNotice(null)
+        setTestResult(null)
         api(`/config${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ''}`)
           .then(result => {
             if (!active) return
             setData(result)
             setGlobalValues(result.global || {})
             setOverride(result.workspace || {})
+            setStorage(result.storage?.settings || { mode: 'local', git: {} })
+            setStorageDefaults(result.storage?.defaults || { git: {} })
+            setStoragePaths({
+              localPath: result.storage?.localPath || result.configPath || '',
+              activePath: result.storage?.activePath || result.configPath || '',
+              storagePath: result.storage?.storagePath || result.storagePath || '',
+            })
           })
           .catch(loadError => { if (active) setError(loadError.message) })
           .finally(() => { if (active) setLoading(false) })
@@ -3411,10 +3437,76 @@ window.__ModuleLoader__.load({
         })
       }
 
+      function setStorageMode(mode) {
+        setStorage(current => ({ ...(current || { mode: 'local', git: {} }), mode }))
+        setTestResult(null)
+        setSaveNotice(null)
+      }
+
+      function setGitField(key, value) {
+        setStorage(current => ({
+          ...(current || { mode: 'local', git: {} }),
+          git: { ...((current || {}).git || {}), [key]: value },
+        }))
+        setTestResult(null)
+        setSaveNotice(null)
+      }
+
+      function syncDetail(sync) {
+        if (!sync) return ''
+        return [sync.message, sync.commit, sync.branch].filter(Boolean).join(' · ')
+      }
+
+      async function testStorage() {
+        if (testing) return
+        setTesting(true)
+        setTestResult(null)
+        setSaveNotice(null)
+        try {
+          const result = await api('/config/test', { storage })
+          setTestResult(result || { ok: false, message: '测试没有返回结果。' })
+        } catch (testError) {
+          setTestResult({ ok: false, message: testError.message })
+        } finally {
+          setTesting(false)
+        }
+      }
+
+      async function syncNow() {
+        if (syncing) return
+        setSyncing(true)
+        setSaveNotice(null)
+        try {
+          const result = await api('/config/sync', { workspace })
+          if (result.storage) {
+            setData(current => current ? { ...current, storage: result.storage, configPath: result.configPath || current.configPath } : current)
+            setStorage(result.storage.settings)
+            setStorageDefaults(result.storage.defaults || storageDefaults)
+            setStoragePaths({
+              localPath: result.storage.localPath || '',
+              activePath: result.storage.activePath || '',
+              storagePath: result.storage.storagePath || '',
+            })
+          }
+          const sync = result.sync || { ok: false, message: '同步没有返回结果。' }
+          setSaveNotice({
+            tone: sync.ok ? 'ok' : 'warn',
+            text: sync.ok
+              ? `同步完成：${syncDetail(sync)}`
+              : `同步失败：${sync.message || '未知错误'}`,
+          })
+        } catch (syncError) {
+          setSaveNotice({ tone: 'warn', text: `同步失败：${syncError.message}` })
+        } finally {
+          setSyncing(false)
+        }
+      }
+
       async function save() {
         if (!data) return
         setSaving(true)
         setError('')
+        setSaveNotice(null)
         try {
           const nextWorkspaces = { ...(data.workspaces || {}) }
           const cleaned = {}
@@ -3434,11 +3526,31 @@ window.__ModuleLoader__.load({
             global: globalValues,
             workspaces: nextWorkspaces,
             workspace,
+            storage: storage || data.storage?.settings,
           })
           setData(result)
           setGlobalValues(result.global || {})
           setOverride(result.workspace || {})
-          onSaved?.()
+          if (result.storage) {
+            setStorage(result.storage.settings)
+            setStorageDefaults(result.storage.defaults || storageDefaults)
+            setStoragePaths({
+              localPath: result.storage.localPath || '',
+              activePath: result.storage.activePath || '',
+              storagePath: result.storage.storagePath || '',
+            })
+          }
+          if (result.sync) {
+            setSaveNotice({
+              tone: result.sync.ok ? 'ok' : 'warn',
+              text: result.sync.ok
+                ? (result.sync.changed
+                  ? `配置已保存并同步：${syncDetail(result.sync)}`
+                  : `配置已保存：${result.sync.message || '配置没有变化'}`)
+                : `配置已保存到本地，但 Git 同步失败：${result.sync.message || '未知错误'}`,
+            })
+          }
+          onSaved?.(result)
         } catch (saveError) {
           setError(saveError.message)
         } finally {
@@ -3486,6 +3598,58 @@ window.__ModuleLoader__.load({
           h('div', { className: 'cc-banner cc-banner-error' }, h(Icon, { name: 'alert', size: 16 }), h('span', null, error)))
       }
       const effective = data.effective || {}
+      const draftStorage = storage || { mode: 'local', git: {} }
+      const storedStorage = data.storage?.settings || draftStorage
+      const draftMode = draftStorage.mode || 'local'
+      const gitDraft = draftStorage.git || {}
+      const gitDefaults = storageDefaults.git || {}
+      const lastSync = storedStorage.lastSync
+      let storageBadge = {
+        label: '本地配置',
+        tone: 'muted',
+        title: `配置保存在本机：${data.localPath || data.configPath || ''}`,
+      }
+      if (storedStorage.mode === 'git') {
+        if (lastSync?.ok === false) {
+          storageBadge = { label: '同步失败', tone: 'bad', title: lastSync.message || '上次同步失败' }
+        } else if (lastSync?.ok && lastSync.pushed) {
+          storageBadge = { label: '已推送', tone: 'ok', title: `上次同步：${lastSync.message || '已推送'} · ${lastSync.at || ''}` }
+        } else if (lastSync?.ok && lastSync.changed) {
+          storageBadge = { label: '已提交', tone: 'warn', title: `上次同步：${lastSync.message || '已提交到本地'} · ${lastSync.at || ''}` }
+        } else if (lastSync?.ok) {
+          storageBadge = { label: '已同步', tone: 'ok', title: `上次同步：${lastSync.message || '配置没有变化'} · ${lastSync.at || ''}` }
+        } else {
+          storageBadge = { label: '待同步', tone: 'warn', title: '保存配置后会提交到 Git 仓库；也可以点下方「立即同步」' }
+        }
+      }
+      const activePath = data.storage?.activePath || data.configPath || ''
+      const localPath = storagePaths.localPath || data.localPath || data.configPath || ''
+
+      function formatSyncTime(value) {
+        if (!value) return ''
+        const date = new Date(value)
+        if (Number.isNaN(date.getTime())) return String(value)
+        return date.toLocaleString('zh-CN', {
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        })
+      }
+
+      function storageInput(key, label, placeholder, help, wide = false) {
+        return h('label', { className: 'cc-config-field' + (wide ? ' cc-config-span2' : ''), key: `storage-${key}` },
+          h('span', null, label),
+          h('input', {
+            type: 'text',
+            value: gitDraft[key] ?? '',
+            placeholder: placeholder || gitDefaults[key] || '',
+            onChange: event => setGitField(key, event.target.value),
+            'aria-label': `配置同步${label}`,
+          }),
+          h('small', null, help))
+      }
 
       function fieldInput(field, scope) {
         const values = scope === 'global' ? globalValues : override
@@ -3516,14 +3680,22 @@ window.__ModuleLoader__.load({
             h('h2', null, '构建参数与仓库地址'),
             h('p', { className: 'cc-muted' }, '默认配置对所有工作区生效；当前工作区可以覆盖。空白覆盖项表示继承默认。')),
           h('div', { className: 'cc-config-head-actions' },
+            h('span', {
+              className: 'cc-storage-badge',
+              'data-tone': storageBadge.tone,
+              title: storageBadge.title,
+            }, storageBadge.label),
             h(Button, {
               size: 'sm',
               icon: 'search',
               onClick: detect,
               disabled: detecting || !workspace,
             }, detecting ? '识别中…' : '自动识别 Maven 配置'),
-            h('span', { className: 'cc-config-path', title: data.configPath }, data.configPath))),
+            h('span', { className: 'cc-config-path', title: activePath }, activePath))),
         notice ? h('div', { className: 'cc-config-detect-note' }, h(Icon, { name: 'sparkle', size: 14 }), h('span', null, notice)) : null,
+        saveNotice ? h('div', { className: `cc-config-save-note is-${saveNotice.tone}` },
+          h(Icon, { name: saveNotice.tone === 'warn' ? 'alert' : 'check', size: 14 }),
+          h('span', null, saveNotice.text)) : null,
         detections && detections.length > 1 ? h('div', { className: 'cc-config-detect' },
           h('div', { className: 'cc-config-detect-head' },
             h('strong', null, `找到 ${detections.length} 个可识别配置`),
@@ -3575,6 +3747,85 @@ window.__ModuleLoader__.load({
               h('option', { value: 'false' }, '关闭'))))),
           h('div', { className: 'cc-config-reset' },
             h(Button, { size: 'sm', onClick: () => setOverride({}), disabled: !workspace }, '恢复继承默认'))),
+        h('section', { className: 'cc-config-card cc-config-storage' },
+          h('div', { className: 'cc-config-section-head' },
+            h('h3', null, '配置同步到 Git'),
+            h('span', { className: 'cc-muted' }, storedStorage.mode === 'git'
+              ? `远端仓库${storedStorage.git?.remote ? ` · ${storedStorage.git.remote}` : '（未填远端）'} · 分支 ${storedStorage.git?.branch || 'main'}`
+              : '默认保存在本机用户目录')),
+          h('p', { className: 'cc-config-help' },
+            '切到 Git 仓库后，配置文件存到下面这个仓库目录里的 JSON 文件，保存配置时自动 commit，开启自动推送还会 push 到远端，多台机器共用同一份 Maven 配置。'
+            + '目录不存在会自动创建：远端有提交就 clone，空仓库就 init。凭据用本机已有的 git 配置（SSH key / credential helper），插件不保存账号密码。'),
+          h('div', { className: 'cc-storage-modes', role: 'group', 'aria-label': '配置存储方式' },
+            h('button', {
+              type: 'button',
+              className: 'cc-storage-mode' + (draftMode === 'local' ? ' is-active' : ''),
+              onClick: () => setStorageMode('local'),
+            }, h(Icon, { name: 'file', size: 13 }), '本地文件'),
+            h('button', {
+              type: 'button',
+              className: 'cc-storage-mode' + (draftMode === 'git' ? ' is-active' : ''),
+              onClick: () => setStorageMode('git'),
+            }, h(Icon, { name: 'branch', size: 13 }), 'Git 仓库')),
+          draftMode === 'local'
+            ? h('div', { className: 'cc-storage-local' },
+              h('span', null, '当前本机配置文件：'),
+              h('code', null, localPath))
+            : h(React.Fragment, null,
+              h('div', { className: 'cc-config-grid cc-storage-grid' },
+                storageInput('remote', '仓库地址', 'https://github.com/you/codecommit-config.git（留空只建本地仓库）',
+                  '远端 Git 地址（https 或 ssh），留空只使用本地仓库目录', true),
+                storageInput('branch', '分支', gitDefaults.branch || 'main', '首次 clone 后切到这个分支'),
+                storageInput('dir', '本地目录', gitDefaults.dir || '',
+                  '仓库克隆 / 初始化的目录，必须为空目录或已有 git 仓库', true),
+                storageInput('fileName', '配置文件名', gitDefaults.fileName || 'config.json',
+                  '仓库根目录下的 .json 文件名'),
+                storageInput('authorName', '提交人姓名', gitDefaults.authorName || '',
+                  '只写进提交记录，不修改本机 git 全局配置'),
+                storageInput('authorEmail', '提交人邮箱', gitDefaults.authorEmail || '',
+                  '只写进提交记录，不修改本机 git 全局配置'),
+                storageInput('message', '提交说明', gitDefaults.message || '',
+                  '每次自动提交使用的 commit message')),
+              h('div', { className: 'cc-config-switches' },
+                h('label', { className: 'cc-config-check' },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: gitDraft.autoPush !== false,
+                    onChange: event => setGitField('autoPush', event.target.checked),
+                  }),
+                  h('span', null,
+                    h('strong', null, '同步时自动 push 到远端'),
+                    h('small', null, '关闭则只提交到本地仓库；没填仓库地址时也会跳过推送')))),
+              testResult ? h('div', { className: 'cc-storage-test' + (testResult.ok ? ' is-ok' : ' is-bad') },
+                h(Icon, { name: testResult.ok ? 'check' : 'alert', size: 13 }),
+                h('span', null, testResult.message),
+                testResult.gitVersion ? h('span', { className: 'cc-muted' }, testResult.gitVersion) : null) : null,
+              lastSync ? h('div', { className: 'cc-storage-last' },
+                `上次同步：${formatSyncTime(lastSync.at) || '未知时间'} · `
+                + `${lastSync.ok ? (lastSync.changed ? (lastSync.pushed ? '已提交并推送' : '已提交到本地') : '配置没有变化') : '失败'}`
+                + ` · ${lastSync.message || '无说明'}`
+                + (lastSync.commit ? ` · ${lastSync.commit}` : '')
+                + (lastSync.branch ? ` · ${lastSync.branch}` : '')) : null),
+          h('div', { className: 'cc-storage-actions' },
+            draftMode === 'git' ? h(Button, {
+              size: 'sm',
+              icon: 'check',
+              onClick: testStorage,
+              disabled: testing || saving || syncing,
+            }, testing ? '测试中…' : '测试连接') : null,
+            draftMode === 'git' ? h(Button, {
+              size: 'sm',
+              icon: 'cloud',
+              onClick: syncNow,
+              disabled: syncing || saving || storedStorage.mode !== 'git',
+              title: storedStorage.mode === 'git'
+                ? '立即把当前配置提交并推送到远端'
+                : '先保存配置切到 Git 仓库，之后才能立即同步',
+            }, syncing ? '同步中…' : '立即同步') : null,
+            h('span', { className: 'cc-muted cc-storage-target' },
+              draftMode === 'git'
+                ? `目标配置文件：${storedStorage.mode === 'git' ? activePath : '(保存后确定)'}`
+                : `本机配置：${localPath}`))),
         error ? h('div', { className: 'cc-banner cc-banner-error' },
           h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
         h('div', { className: 'cc-config-effective' },
@@ -3582,9 +3833,13 @@ window.__ModuleLoader__.load({
           h('span', null, `生效命令：${effective.mavenCommand} ${effective.mavenGoals}`),
           h('span', { className: 'cc-muted' }, `本地仓库 ${effective.localRepository} · 远程 ${effective.remoteRepository}`)),
         h('div', { className: 'cc-config-footer' },
-          h('span', { className: 'cc-muted' }, '配置保存在用户目录，不写入任何仓库。'),
+          h('span', { className: 'cc-muted' }, draftMode === 'git'
+            ? `保存时自动提交到配置仓库${gitDraft.autoPush !== false && String(gitDraft.remote || '').trim() ? '并推送远端' : ''}${storedStorage.mode === 'git' ? `（${activePath}）` : '；首次保存会创建 / 克隆仓库'}。`
+            : '配置保存在本机用户目录，不写入任何仓库。'),
           h(Button, { tone: 'primary', icon: 'check', onClick: save, disabled: saving },
-            saving ? '保存中…' : '保存配置')))
+            saving
+              ? (draftMode === 'git' ? '保存并同步中…' : '保存中…')
+              : (draftMode === 'git' ? '保存并同步' : '保存配置'))))
     }
 
     function BranchDialog({ state, onClose, onCheckout, onUpdate, onSync, onCreate }) {
@@ -10291,6 +10546,25 @@ window.__ModuleLoader__.load({
       .cc-config-effective .cc-muted { color: var(--cc-muted); }
       .cc-config-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
       .cc-config-empty { padding: 16px; color: var(--cc-muted); font-size: 12px; }
+      .cc-storage-badge { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--cc-line); background: var(--cc-surface); color: var(--cc-muted); font-size: 10.5px; font-weight: 650; white-space: nowrap; }
+      .cc-storage-badge[data-tone=ok] { color: var(--cc-ok); border-color: color-mix(in srgb, var(--cc-ok) 35%, var(--cc-line)); background: var(--cc-ok-soft); }
+      .cc-storage-badge[data-tone=warn] { color: var(--cc-warn); border-color: color-mix(in srgb, var(--cc-warn) 40%, var(--cc-line)); background: var(--cc-warn-soft); }
+      .cc-storage-badge[data-tone=bad] { color: var(--cc-danger); border-color: color-mix(in srgb, var(--cc-danger) 35%, var(--cc-line)); background: var(--cc-danger-soft); }
+      .cc-config-help { margin: 0; color: var(--cc-muted); font-size: 11.5px; line-height: 1.55; }
+      .cc-config-save-note { display: flex; align-items: center; gap: 7px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--cc-accent) 30%, var(--cc-line)); border-radius: 8px; background: var(--cc-accent-soft); color: var(--cc-accent); font-size: 11.5px; overflow-wrap: anywhere; }
+      .cc-config-save-note.is-ok { border-color: color-mix(in srgb, var(--cc-ok) 35%, var(--cc-line)); background: var(--cc-ok-soft); color: var(--cc-ok); }
+      .cc-config-save-note.is-warn { border-color: color-mix(in srgb, var(--cc-warn) 40%, var(--cc-line)); background: var(--cc-warn-soft); color: var(--cc-warn); }
+      .cc-storage-modes { display: inline-flex; align-self: flex-start; padding: 2px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); gap: 2px; }
+      .cc-storage-mode { border: 0; background: transparent; color: var(--cc-muted); height: 26px; padding: 0 10px; border-radius: 6px; font-size: 11.5px; font-weight: 650; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+      .cc-storage-mode.is-active { background: var(--cc-accent-soft); color: var(--cc-accent); }
+      .cc-storage-local { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--cc-muted); }
+      .cc-storage-local code, .cc-storage-target { font: 10.5px/1.4 Consolas, monospace; color: var(--cc-muted); overflow-wrap: anywhere; }
+      .cc-config-span2 { grid-column: span 2; }
+      .cc-storage-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .cc-storage-test { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); font-size: 11.5px; overflow-wrap: anywhere; }
+      .cc-storage-test.is-ok { border-color: color-mix(in srgb, var(--cc-ok) 35%, var(--cc-line)); background: var(--cc-ok-soft); color: var(--cc-ok); }
+      .cc-storage-test.is-bad { border-color: color-mix(in srgb, var(--cc-danger) 35%, var(--cc-line)); background: var(--cc-danger-soft); color: var(--cc-danger); }
+      .cc-storage-last { color: var(--cc-muted); font-size: 10.5px; line-height: 1.5; overflow-wrap: anywhere; }
       .cc-branch-card { width: min(560px, 94%); }
       .cc-batch-branch-card { width: min(680px, 94%); }
       .cc-batch-branch-list { display: flex; flex-direction: column; gap: 1px; max-height: 40vh; overflow: auto; border: 1px solid var(--cc-line); border-radius: 8px; }
@@ -11021,6 +11295,7 @@ window.__ModuleLoader__.load({
         .cc-batch-commit { position: static; }
         .cc-config { padding: 12px 12px 28px; }
         .cc-config-grid { grid-template-columns: minmax(0, 1fr); }
+        .cc-config-span2 { grid-column: auto; }
         .cc-maven-grid { grid-template-columns: minmax(0, 1fr); }
         .cc-maven-card { width: 96%; height: 88vh; }
         .cc-history { grid-template-columns: minmax(0, 1fr); }

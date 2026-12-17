@@ -887,8 +887,38 @@ ztb-...-action 编译失败：找不到符号 CqYcOrderInfoDto
 | 镜像所有仓库 | 关闭 | 开启时作为 `mirrorOf=*` |
 | 跳过测试 / 离线 | 关闭 | 追加 `-DskipTests` / `-o` |
 
-配置保存在 `~/.dsh-codecommit/config.json`，不会写进项目仓库。运行时会生成临时
+配置默认保存在本机 `~/.dsh-codecommit/config.json`，不会写进项目仓库。运行时会生成临时
 `settings.xml`，不会修改用户自己的 settings 文件。
+
+### 配置同步到 Git（可选）
+
+在 **设置** 页底部「配置同步到 Git」里把存储方式从 **本地文件** 切到 **Git 仓库**，做法与工作台的
+数据 Git 同步一致：
+
+| 字段 | 默认值 | 说明 |
+|:--|:--|:--|
+| 仓库地址 | 空 | 远端 Git 地址（https / ssh）；留空则只建本地仓库 |
+| 本地目录 | `~/.dsh-codecommit/repo` | 不存在会自动创建；远端有提交就 clone，空仓库就 init |
+| 分支 | `main` | 首次 clone 后切到这个分支 |
+| 配置文件名 | `config.json` | 仓库根目录下的 `.json` 文件，不能带路径 |
+| 提交人姓名 / 邮箱 | `DSH CodeCommit` / `codecommit@localhost` | 只用于 `git -c`，不改本机 git 全局配置 |
+| 提交说明 | `chore: update codecommit config` | 自动提交的 commit message |
+| 同步时自动 push | 开启 | 关闭时只 commit 到本地仓库，手动 push |
+
+行为：
+
+- 点击 **保存并同步**：配置 JSON 写入仓库文件 → `git add -A` → commit → 按开关 push；没有变化时跳过提交。
+- **首次切换**：仓库里还没有配置文件时，把当前本机配置写入并提交（即「搬进 Git」）；如果仓库里
+  已有 `config.json`（例如第二台机器加入同一个仓库），**优先采用仓库里的现有配置**并刷新页面，
+  不会用本机的默认配置把它覆盖。
+- **测试连接** 只读检查 git 可用性、目录状态和远端可达性，不会 clone/init；**立即同步** 可随时
+  再提交推送一次。
+- 设置页右上角状态徽标显示 `本地配置` / `待同步` / `已同步` / `已提交` / `已推送` / `同步失败`，
+  卡片底部记录上次同步的时间、commit 短哈希和分支。
+- 本机的仓库模式、目录、远端等同步设置保存在 `~/.dsh-codecommit/storage.json`，不进入共享配置
+  仓库；凭据使用本机已有的 git 配置（SSH key / credential helper），插件不保存密码。
+- 推送失败（如远端被拒）时配置仍保存在本地仓库文件里，状态显示 `同步失败` 并给出原因；手动
+  `git pull --rebase` 后再点「立即同步」。
 
 ### 自动识别 Maven 配置
 
