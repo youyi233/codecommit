@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.66.0] - 2026-12-18
+
+### Added
+
+- **三方 jar 包支持「重新拉取同版本重建包」**：
+  - 拉取弹窗默认改为 **重拉当前版本**（例如 `3.3.2-sp1`）：不再因为远程同时存在 `3.3.2` /
+    `3.3.2-sp2` 这类版本号更大的包就自动改拉别的版本；远程同版本重新构建（sha1 变化）时会覆盖本地
+    jar 与 pom，内容一致则提示已是最新。
+  - 弹窗里的远程版本标签改为可点击按钮：点任一版本（如红框里的 `3.3.2-sp1`）即把目标固定为该版本，
+    标签显示「将拉取」并高亮；快捷按钮新增 **重拉当前版本**，仍保留 **当前系列**（取版本线最新）与
+    **全局最新** 两种升级方式，修改版本线输入框或切换全局会清除指定版本。
+  - 后端 `pullLatestThirdPartyJar` 在 `preferLatest: false` 且未传 `series` 时固定拉取请求的版本，
+    返回值新增 `exact: true`；`POST /thirdparty-jars/pull` 继续透传 `preferLatest`。
+  - `test/third-party-build-pull.test.js` 增加按指定版本重拉重建包的测试（远程还有 sp2/sp10/10.x 时仍
+    拉 `3.3.2-sp1`，重建后覆盖、内容不变提示已是最新）。
+
 ## [1.65.0] - 2026-12-18
 
 ### Added

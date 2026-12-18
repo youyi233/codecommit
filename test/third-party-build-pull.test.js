@@ -536,6 +536,38 @@ test('pulls the newest jar inside a version series and can switch to global late
     assert.equal(globalPull.series, '')
     assert.equal(globalPull.seriesLatest, '10.1.1-SNAPSHOT')
 
+    // Re-pulling a package that was rebuilt under the same version number:
+    // preferLatest: false pins 3.3.2-sp1 even though sp2/sp10/10.x all exist.
+    await publish('3.3.2-sp1', '2026-11-25 10:00:00.000')
+    const exact = await pullLatestThirdPartyJar({
+      groupId,
+      artifactId,
+      version: '3.3.2-sp1',
+      preferLatest: false,
+      roots: [m2],
+      repositories: [{ url: repoUrl }],
+    })
+    assert.equal(exact.version, '3.3.2-sp1')
+    assert.equal(exact.exact, true)
+    assert.equal(exact.upgraded, false)
+    assert.equal(exact.changed, true)
+    assert.equal(exact.builtAtText, '2026-11-25 10:00:00.000')
+    assert.equal(exact.series, '3.3.2')
+    assert.equal(exact.global, false)
+    assert.ok((await readFile(localJar('3.3.2-sp1'))).length > 0)
+    const exactAgain = await pullLatestThirdPartyJar({
+      groupId,
+      artifactId,
+      version: '3.3.2-sp1',
+      preferLatest: false,
+      roots: [m2],
+      repositories: [{ url: repoUrl }],
+    })
+    assert.equal(exactAgain.version, '3.3.2-sp1')
+    assert.equal(exactAgain.exact, true)
+    assert.equal(exactAgain.changed, false)
+    assert.equal(exactAgain.upToDate, true)
+
     // A series with no remote match fails clearly instead of silently pulling nothing.
     await assert.rejects(
       pullLatestThirdPartyJar({
