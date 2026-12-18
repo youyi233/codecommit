@@ -645,6 +645,23 @@ export function apply(ctx, config = {}) {
     }))
   })
 
+  route('/thirdparty-jars', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.thirdPartyJars({
+      workspace: body.workspace,
+      upDepth: body.upDepth,
+    }))
+  })
+
+  route('/thirdparty-jars/pack', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.packThirdParty({
+      workspace: body.workspace,
+      items: body.items,
+      directory: body.directory,
+    }))
+  })
+
   route('/definition', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.findDefinition({

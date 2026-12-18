@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.62.0] - 2026-12-18
+
+### Added
+
+- **新增「三方jar包」tab**：顶部导航新增工作区依赖检测页签。
+  - 后端 `lib/third-party-jars.js` 扫描工作区所有 `pom.xml`，解析 `properties`、父 POM 与
+    `dependencyManagement` 版本，跳过 `test` 依赖和工作区内部模块，聚合每个三方依赖被哪些项目使用。
+  - 从配置的本地 Maven 仓库 / 工作区各级 `settings.xml` / `~/.m2/repository` 枚举每个依赖已缓存
+    的版本，区分声明版本与本地额外版本；不可用的版本标记为未缓存。
+  - 前端支持搜索依赖 / groupId / 项目 / 版本，下拉选择版本，单行打包或勾选多个一键打包为
+    `桌面/三方jar包_YYYYMMDD-HHmm.zip`（zip 内平铺 `artifactId-version.jar`，同名加 group 前缀，
+    同分钟重复不覆盖）；缺失版本跳过并提示，结果可打开所在位置。
+  - 新增路由 `POST /thirdparty-jars`、`POST /thirdparty-jars/pack`；新增
+    `test/third-party-jars.test.js` 覆盖依赖解析、版本聚合、zip 打包、缺失与非法坐标校验。
+
 ## [1.61.1] - 2026-12-17
 
 ### Fixed

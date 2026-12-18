@@ -529,6 +529,18 @@ window.__ModuleLoader__.load({
       return new Intl.NumberFormat('zh-CN').format(Number(value) || 0)
     }
 
+    function formatBytes(value) {
+      let number = Number(value) || 0
+      if (number < 1024) return `${number} B`
+      const units = ['KB', 'MB', 'GB']
+      let unit = -1
+      do {
+        number /= 1024
+        unit += 1
+      } while (number >= 1024 && unit < units.length - 1)
+      return `${number >= 10 ? number.toFixed(0) : number.toFixed(1)} ${units[unit]}`
+    }
+
     /** Local-date string (`YYYY-MM-DD`) for today minus the given months. */
     function monthsAgo(months) {
       const now = new Date()
@@ -1362,6 +1374,7 @@ window.__ModuleLoader__.load({
     const viewerDrafts = new Map()
     const viewerScrolls = new Map()
     const filesRuntime = { key: '' }
+    const thirdRuntime = { key: '' }
     const configRuntime = { key: '' }
     const changesRuntime = { filterKey: '', repoKey: '', collapseKey: '' }
     const conflictsRuntime = { draftPath: null, draftReady: false }
@@ -1416,6 +1429,410 @@ window.__ModuleLoader__.load({
       if (!sync?.pending) return ''
       const seconds = Math.max(1, Math.round((sync.delayMs || 30_000) / 1000))
       return `${seconds} 秒后自动同步到 Git`
+    }
+
+    function ThirdPartyJarsPane({ workspace, showToast }) {
+      const [data, setData] = useRemembered('third.data', null)
+      const [loading, setLoading] = useRemembered('third.loading', true)
+      const [error, setError] = useRemembered('third.error', '')
+      const [query, setQuery] = useRemembered('third.query', '')
+      const [selected, setSelected] = useRemembered('third.selected', () => new Set())
+      const [chosenVersions, setChosenVersions] = useRemembered('third.versions', () => ({}))
+      const [packing, setPacking] = useRemembered('third.packing', '')
+      const [note, setNote] = useRemembered('third.note', null)
+      const [reloadTick, setReloadTick] = useState(0)
+      const firstLoad = useRef(true)
+
+      useEffect(() => {
+        if (!workspace) {
+          setData(null)
+          setLoading(false)
+          setError('')
+          return undefined
+        }
+        const changed = thirdRuntime.key !== workspace
+        if (changed) {
+          thirdRuntime.key = workspace
+          setData(null)
+          setSelected(new Set())
+          setChosenVersions({})
+          setQuery('')
+          setNote(null)
+          setError('')
+        } else if (firstLoad.current) {
+          // Coming back to the tab or remounting after a plugin switch keeps
+          // the detected list, search and ticks until 重新检测 is clicked.
+          firstLoad.current = false
+          if (rememberedState.get('third.data')) {
+            // A refresh interrupted by the unmount left `loading` stuck; the
+            // old result is still valid, so settle back to idle.
+            if (rememberedState.get('third.loading')) setLoading(false)
+            return undefined
+          }
+        }
+        firstLoad.current = false
+        let active = true
+        setLoading(true)
+        setError('')
+        api('/thirdparty-jars', { workspace })
+          .then(result => {
+            if (!active) return
+            setData(result)
+            setError('')
+          })
+          .catch(scanError => {
+            if (!active) return
+            setError(scanError.message)
+          })
+          .finally(() => { if (active) setLoading(false) })
+        return () => { active = false }
+      }, [workspace, reloadTick])
+
+      const dependencies = data?.dependencies || []
+
+      useEffect(() => {
+        if (!data) return
+        const valid = new Map((data.dependencies || []).map(dep => [
+          dep.id,
+          new Set((dep.versions || []).map(item => item.version)),
+        ]))
+        setChosenVersions(current => {
+          const next = {}
+          let changed = false
+          for (const dep of data.dependencies || []) {
+            const keep = valid.get(dep.id)?.has(current[dep.id]) ? current[dep.id] : dep.defaultVersion
+            next[dep.id] = keep
+            if (keep !== current[dep.id]) changed = true
+          }
+          if (Object.keys(next).length !== Object.keys(current).length) changed = true
+          return changed ? next : current
+        })
+        setSelected(current => {
+          const next = new Set()
+          let changed = false
+          for (const id of current) {
+            if (valid.has(id)) next.add(id)
+            else changed = true
+          }
+          return changed ? next : current
+        })
+      }, [data])
+
+      const keyword = query.trim().toLowerCase()
+      const filtered = useMemo(() => {
+        if (!keyword) return dependencies
+        return dependencies.filter(dep => [
+          dep.artifactId,
+          dep.groupId,
+          ...(dep.repos || []),
+          ...(dep.scopes || []),
+          ...(dep.versions || []).map(item => item.version),
+        ].some(value => String(value || '').toLowerCase().includes(keyword)))
+      }, [dependencies, keyword])
+      const filteredSelectable = useMemo(() => new Set(filtered.map(dep => dep.id)), [filtered])
+      const allFilteredSelected = filtered.length > 0 && filtered.every(dep => selected.has(dep.id))
+      const someFilteredSelected = filtered.some(dep => selected.has(dep.id))
+
+      function chosenVersion(dep) {
+        const picked = chosenVersions[dep.id]
+        if (picked && dep.versions.some(item => item.version === picked)) return picked
+        return dep.defaultVersion || dep.versions[0]?.version || ''
+      }
+
+      function versionInfo(dep) {
+        const version = chosenVersion(dep)
+        return dep.versions.find(item => item.version === version) || null
+      }
+
+      function toggleDep(id) {
+        setSelected(current => {
+          const next = new Set(current)
+          if (next.has(id)) next.delete(id)
+          else next.add(id)
+          return next
+        })
+      }
+
+      function toggleAllFiltered() {
+        setSelected(current => {
+          const next = new Set(current)
+          if (allFilteredSelected) {
+            for (const id of filteredSelectable) next.delete(id)
+          } else {
+            for (const id of filteredSelectable) next.add(id)
+          }
+          return next
+        })
+      }
+
+      function clearSelection() {
+        setSelected(new Set())
+      }
+
+      async function pack(list, label) {
+        if (list.length === 0 || packing) return
+        const items = list.map(dep => ({
+          groupId: dep.groupId,
+          artifactId: dep.artifactId,
+          version: chosenVersion(dep),
+        }))
+        if (items.some(item => !item.version)) {
+          setNote({ tone: 'error', text: '有依赖没有可打包的版本，请先选择版本。' })
+          return
+        }
+        setPacking(label)
+        setNote({ tone: 'ok', text: `正在打包 ${formatCount(items.length)} 个 jar…` })
+        try {
+          const result = await api('/thirdparty-jars/pack', {
+            workspace,
+            items,
+          })
+          setNote({
+            tone: 'ok',
+            text: `已打包 ${formatCount(result.count)} 个 jar（${formatBytes(result.bytes)}）到 ${result.directory}\\${result.fileName}`
+              + (result.missingCount ? `（${result.missingCount} 个版本本地没有 jar，已跳过）` : ''),
+            path: result.path,
+          })
+          showToast?.(`已打包 ${formatCount(result.count)} 个 jar 到桌面`, 'success')
+        } catch (packError) {
+          setNote({ tone: 'error', text: `打包失败：${packError.message}` })
+          showToast?.(`打包失败：${packError.message}`, 'error')
+        } finally {
+          setPacking('')
+        }
+      }
+
+      async function openFolder(path) {
+        try {
+          const result = await api('/reveal', { path })
+          if (!result?.opened) setNote({ tone: 'error', text: result?.reason || '打开文件夹失败' })
+        } catch (openError) {
+          setNote({ tone: 'error', text: openError.message })
+        }
+      }
+
+      const selectedDeps = dependencies.filter(dep => selected.has(dep.id))
+      const selectedRows = selectedDeps.map(dep => ({ dep, info: versionInfo(dep) }))
+      const selectedReady = selectedRows.filter(row => row.info?.installed)
+      const selectedBytes = selectedReady.reduce((sum, row) => sum + (row.info?.size || 0), 0)
+      const selectedMissing = selectedRows.length - selectedReady.length
+      const scannedAt = data?.scannedAt ? new Date(data.scannedAt) : null
+      const scannedText = scannedAt && !Number.isNaN(scannedAt.getTime())
+        ? `${String(scannedAt.getMonth() + 1).padStart(2, '0')}-${String(scannedAt.getDate()).padStart(2, '0')} ${String(scannedAt.getHours()).padStart(2, '0')}:${String(scannedAt.getMinutes()).padStart(2, '0')}`
+        : ''
+
+      function stat(label, value, tone) {
+        return h('div', { className: 'cc-third-stat', 'data-tone': tone || 'neutral' },
+          h('strong', null, formatCount(value)),
+          h('span', null, label))
+      }
+
+      function renderRow(dep) {
+        const checked = selected.has(dep.id)
+        const info = versionInfo(dep)
+        const picked = chosenVersion(dep)
+        const installed = Boolean(info?.installed)
+        const rowLabel = `third:${dep.id}`
+        return h('div', {
+          key: dep.id,
+          className: 'cc-third-row' + (checked ? ' is-checked' : ''),
+        },
+        h('label', { className: 'cc-third-check', title: checked ? '取消勾选' : '勾选以打包' },
+          h('input', {
+            type: 'checkbox',
+            checked,
+            onChange: () => toggleDep(dep.id),
+            'aria-label': `勾选 ${dep.artifactId}`,
+          })),
+        h('span', { className: 'cc-third-icon' }, h(Icon, { name: 'package', size: 16 })),
+        h('div', { className: 'cc-third-main' },
+          h('div', { className: 'cc-third-title' },
+            h('strong', { title: dep.id }, dep.artifactId),
+            (dep.scopes || []).filter(scope => scope !== 'compile').map(scope => (
+              h('span', { key: scope, className: 'cc-third-tag' }, scope)
+            ))),
+          h('div', { className: 'cc-third-coords', title: dep.groupId }, dep.groupId),
+          h('div', { className: 'cc-third-repos' },
+            (dep.repos || []).slice(0, 3).map(repo => (
+              h('span', { key: repo, className: 'cc-third-repo', title: `被 ${repo} 使用` }, repo)
+            )),
+            (dep.repos || []).length > 3
+              ? h('span', { className: 'cc-third-more', title: dep.repos.join('\n') }, `+${dep.repos.length - 3}`)
+              : null,
+            dep.declaredVersions.length
+              ? h('span', { className: 'cc-third-declared', title: 'pom.xml 声明的版本' }, `声明 ${dep.declaredVersions.join(' / ')}`)
+              : h('span', { className: 'cc-third-declared is-muted' }, '未声明版本'))),
+        h('div', { className: 'cc-third-version' },
+          h('select', {
+            className: 'cc-third-select',
+            value: picked,
+            onChange: event => setChosenVersions(current => ({ ...current, [dep.id]: event.target.value })),
+            'aria-label': `${dep.artifactId} 版本`,
+            title: '选择要打包的版本',
+            disabled: packing === 'selected' || packing === `single:${dep.id}`,
+          }, dep.versions.map(item => h('option', { key: item.version, value: item.version },
+            `${item.version}${item.declared ? ' · 声明' : ''}${item.installed ? ' · 本地' : ' · 未缓存'}`)))),
+        h('div', { className: 'cc-third-status' },
+          installed
+            ? h('span', { className: 'cc-third-state is-ok', title: `${formatBytes(info?.size || 0)} · 本地 Maven 仓库已有` }, '本地')
+            : h('span', { className: 'cc-third-state is-missing', title: '本地 Maven 仓库没有这个版本的 jar' }, '未缓存')),
+        h('button', {
+          type: 'button',
+          className: 'cc-btn cc-btn-default cc-btn-sm',
+          disabled: Boolean(packing) || !installed,
+          title: installed ? '只把这个 jar 打包到桌面' : '本地 Maven 仓库没有这个版本的 jar',
+          onClick: () => { void pack([dep], `single:${dep.id}`) },
+        }, packing === `single:${dep.id}` ? '打包中…' : '打包'))
+      }
+
+      return h('div', { className: 'cc-third-page' },
+        h('div', { className: 'cc-third-head' },
+          h('div', null,
+            h('span', { className: 'cc-third-kicker' }, '项目依赖检测'),
+            h('h2', null, '三方 JAR 包'),
+            h('p', { className: 'cc-third-intro' },
+              workspace
+                ? `扫描 ${shortPath(workspace)} 里的所有 pom.xml，列出项目需要支撑的三方依赖与本地 Maven 仓库可用版本；搜索后勾选，选择版本一键打成 zip 放到桌面。`
+                : '选择一个工作区后开始检测项目依赖。')),
+          h('div', { className: 'cc-third-head-actions' },
+            data
+              ? h('span', { className: 'cc-third-meta', title: `检测时间 ${data.scannedAt || ''}` },
+                `POM ${formatCount(data.pomCount)} · 仓库 ${formatCount(data.repoCount)}${scannedText ? ` · ${scannedText}` : ''}`)
+              : null,
+            h(Button, {
+              size: 'sm',
+              icon: 'refresh',
+              onClick: () => setReloadTick(tick => tick + 1),
+              disabled: !workspace || Boolean(loading),
+              title: '重新读取工作区的 pom.xml 和本地 Maven 仓库',
+            }, loading ? '检测中…' : '重新检测'))),
+        !workspace
+          ? h(Empty, { icon: 'package', title: '没有选择工作区', children: '先在右上角选择工作区，再检测三方 jar 包。' })
+          : !data && loading
+            ? h('div', { className: 'cc-center' }, h(Spinner, { label: '正在检测项目依赖…' }))
+            : !data && error
+              ? h('div', { className: 'cc-center' },
+                h(Empty, { icon: 'alert', title: '检测失败', children: error }),
+                h(Button, { size: 'sm', icon: 'refresh', onClick: () => setReloadTick(tick => tick + 1) }, '重试'))
+              : data
+                ? h(React.Fragment, null,
+                  error
+                    ? h('div', { className: 'cc-search-note is-error', role: 'alert' },
+                      h(Icon, { name: 'alert', size: 14 }),
+                      h('span', null, error))
+                    : null,
+                  data.warnings?.length
+                    ? h('div', { className: 'cc-search-note cc-third-warn' },
+                      h(Icon, { name: 'alert', size: 14 }),
+                      h('span', null, data.warnings.slice(0, 2).join(' ')))
+                    : null,
+                  h('div', { className: 'cc-third-stats' },
+                    stat('三方依赖', data.dependencyCount, 'accent'),
+                    stat('本地可用', data.installedCount, 'ok'),
+                    stat('POM 文件', data.pomCount),
+                    stat('检测仓库', data.repoCount),
+                    stat('内部模块已忽略', data.internalArtifactCount)),
+                  h('div', { className: 'cc-third-toolbar' },
+                    h('label', { className: 'cc-search cc-third-search' },
+                      h(Icon, { name: 'search', size: 15 }),
+                      h('input', {
+                        value: query,
+                        onChange: event => setQuery(event.target.value),
+                        placeholder: '搜索依赖名、groupId、项目或版本…',
+                        'aria-label': '搜索三方 jar 包',
+                        spellCheck: false,
+                      }),
+                      query
+                        ? h('button', {
+                          type: 'button',
+                          className: 'cc-search-clear',
+                          onClick: () => setQuery(''),
+                          'aria-label': '清空搜索',
+                        }, h(Icon, { name: 'close', size: 13 }))
+                        : null),
+                    h('label', { className: 'cc-third-pickall' },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: allFilteredSelected,
+                        ref: element => {
+                          if (element) element.indeterminate = !allFilteredSelected && someFilteredSelected
+                        },
+                        onChange: toggleAllFiltered,
+                        disabled: filtered.length === 0,
+                        'aria-label': '全选三方 jar 包',
+                      }),
+                      h('span', null, keyword
+                        ? `全选筛选结果（${formatCount(filtered.length)}）`
+                        : `全选（${formatCount(dependencies.length)}）`)),
+                    selected.size > 0
+                      ? h('button', {
+                        type: 'button',
+                        className: 'cc-path-toggle',
+                        onClick: clearSelection,
+                        disabled: Boolean(packing),
+                      }, '清空勾选')
+                      : null),
+                  note
+                    ? h('div', {
+                      className: 'cc-search-note cc-third-note' + (note.tone === 'error' ? ' is-error' : ''),
+                      role: 'status',
+                    },
+                    h(Icon, { name: note.tone === 'error' ? 'alert' : 'check', size: 14 }),
+                    h('span', null, note.text),
+                    note.path
+                      ? h('button', {
+                        type: 'button',
+                        className: 'cc-path-toggle',
+                        onClick: () => { void openFolder(note.path) },
+                      }, '打开所在位置')
+                      : null)
+                    : null,
+                  filtered.length === 0
+                    ? h(Empty, {
+                      icon: keyword ? 'search' : 'package',
+                      title: keyword ? '没有匹配的依赖' : '没有检测到三方依赖',
+                    }, keyword
+                      ? '换个关键词试试。'
+                      : data.pomCount === 0
+                        ? '工作区里没有找到 pom.xml。'
+                        : 'pom.xml 里没有直接声明的三方依赖。')
+                    : h('div', { className: 'cc-third-list' },
+                      h('div', { className: 'cc-third-listhead' },
+                        h('span', null, ''),
+                        h('span', null, ''),
+                        h('span', null, `依赖坐标（${formatCount(filtered.length)}）`),
+                        h('span', null, '版本'),
+                        h('span', null, '状态'),
+                        h('span', null, '操作')),
+                      filtered.map(renderRow)),
+                  h('div', { className: 'cc-third-packbar' },
+                    h('div', { className: 'cc-third-packinfo' },
+                      h('strong', null, selected.size > 0
+                        ? `已选 ${formatCount(selected.size)} 个依赖`
+                        : '勾选依赖后打包'),
+                      h('span', null, selected.size > 0
+                        ? (selectedMissing > 0
+                          ? `${selectedReady.length} 个本地可用（${formatBytes(selectedBytes)}），${selectedMissing} 个版本未缓存`
+                          : `全部本地可用，共 ${formatBytes(selectedBytes)}`)
+                        : '选择版本后一键打成 zip 放到桌面，zip 内按 artifactId-version.jar 平铺')),
+                    h('div', { className: 'cc-third-packactions' },
+                      selected.size > 0
+                        ? h('button', {
+                          type: 'button',
+                          className: 'cc-path-toggle',
+                          onClick: clearSelection,
+                          disabled: Boolean(packing),
+                        }, '清空勾选')
+                        : null,
+                      h(Button, {
+                        tone: 'primary',
+                        icon: 'download',
+                        disabled: selected.size === 0 || Boolean(packing),
+                        onClick: () => { void pack(selectedDeps, 'selected') },
+                      }, packing === 'selected'
+                        ? '打包中…'
+                        : `打包到桌面${selected.size > 0 ? `（${formatCount(selected.size)}）` : ''}`))))
+                : null)
     }
 
     function Panel() {
@@ -2865,6 +3282,14 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button',
                 role: 'tab',
+                'aria-selected': view === 'thirdparty',
+                className: 'cc-view-tab' + (view === 'thirdparty' ? ' is-active' : ''),
+                onClick: () => setView('thirdparty'),
+                title: '检测项目依赖的三方 jar 包，可选择版本打包到桌面',
+              }, h(Icon, { name: 'package', size: 14 }), '三方jar包'),
+              h('button', {
+                type: 'button',
+                role: 'tab',
                 'aria-selected': view === 'settings',
                 className: 'cc-view-tab' + (view === 'settings' ? ' is-active' : ''),
                 onClick: () => setView('settings'),
@@ -3071,6 +3496,8 @@ window.__ModuleLoader__.load({
                   scanRoot: scan?.scanRoot || '',
                   upDepthApplied: scan?.upDepth ?? 0,
                 })
+                : view === 'thirdparty'
+                  ? h(ThirdPartyJarsPane, { workspace, showToast })
                 : view === 'settings'
                   ? h(ConfigPane, {
                     workspace,
@@ -11373,6 +11800,63 @@ window.__ModuleLoader__.load({
       .cc-storage-test.is-ok { border-color: color-mix(in srgb, var(--cc-ok) 35%, var(--cc-line)); background: var(--cc-ok-soft); color: var(--cc-ok); }
       .cc-storage-test.is-bad { border-color: color-mix(in srgb, var(--cc-danger) 35%, var(--cc-line)); background: var(--cc-danger-soft); color: var(--cc-danger); }
       .cc-storage-last { color: var(--cc-muted); font-size: 10.5px; line-height: 1.5; overflow-wrap: anywhere; }
+      .cc-third-page { width: 100%; max-width: 1180px; margin: 0 auto; padding: 18px 24px 34px; display: flex; flex-direction: column; gap: 12px; }
+      .cc-third-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+      .cc-third-head-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+      .cc-third-kicker { display: inline-block; color: var(--cc-accent); font-size: 10px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+      .cc-third-head h2 { margin: 4px 0 0; font-size: 22px; line-height: 1.25; letter-spacing: -.01em; }
+      .cc-third-intro { margin: 4px 0 0; max-width: 760px; color: var(--cc-muted); font-size: 11.8px; line-height: 1.55; }
+      .cc-third-meta { color: var(--cc-muted); font-size: 11px; }
+      .cc-third-stats { display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap; }
+      .cc-third-stat { display: flex; align-items: baseline; gap: 6px; padding: 7px 11px; border: 1px solid var(--cc-line); border-radius: 9px; background: var(--cc-raised); white-space: nowrap; }
+      .cc-third-stat strong { font-size: 16px; line-height: 1; font-weight: 700; }
+      .cc-third-stat span { font-size: 11px; color: var(--cc-muted); }
+      .cc-third-stat[data-tone=accent] strong { color: var(--cc-accent); }
+      .cc-third-stat[data-tone=ok] strong { color: var(--cc-ok); }
+      .cc-third-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      .cc-third-search { flex: 1 1 260px; max-width: 460px; height: 32px; }
+      .cc-third-pickall { display: inline-flex; align-items: center; gap: 6px; color: var(--cc-muted); font-size: 11.5px; cursor: pointer; user-select: none; }
+      .cc-third-pickall input { width: 14px; height: 14px; margin: 0; accent-color: var(--cc-accent); cursor: pointer; }
+      .cc-third-note { margin: 0; align-items: center; }
+      .cc-third-warn { margin: 0; background: var(--cc-warn-soft); }
+      .cc-third-list { border: 1px solid var(--cc-line); border-radius: 11px; background: var(--cc-raised); overflow: hidden; }
+      .cc-third-listhead, .cc-third-row { display: grid; grid-template-columns: 18px 26px minmax(0, 1fr) 215px 64px 66px; align-items: center; gap: 8px; padding: 0 12px; }
+      .cc-third-listhead { min-height: 30px; background: var(--cc-sunken); border-bottom: 1px solid var(--cc-line); color: var(--cc-faint); font-size: 10.5px; font-weight: 650; }
+      .cc-third-row { min-height: 58px; padding-top: 7px; padding-bottom: 7px; border-bottom: 1px solid var(--cc-line); }
+      .cc-third-row:last-child { border-bottom: 0; }
+      .cc-third-row:hover { background: color-mix(in srgb, var(--cc-ink) 3%, transparent); }
+      .cc-third-row.is-checked { background: color-mix(in srgb, var(--cc-accent) 5.5%, transparent); }
+      .cc-third-check { display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+      .cc-third-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--cc-accent); cursor: pointer; }
+      .cc-third-icon { width: 26px; height: 26px; border-radius: 7px; background: var(--cc-accent-soft); color: var(--cc-accent); display: inline-flex; align-items: center; justify-content: center; }
+      .cc-third-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+      .cc-third-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+      .cc-third-title strong { font-size: 12.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-third-tag { flex: none; font-size: 9.5px; font-weight: 700; color: var(--cc-warn); background: var(--cc-warn-soft); border-radius: 4px; padding: 1px 5px; }
+      .cc-third-coords { color: var(--cc-muted); font: 10.5px/1.35 Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-third-repos { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
+      .cc-third-repo, .cc-third-more { font-size: 10px; color: var(--cc-faint); background: var(--cc-sunken); border: 1px solid var(--cc-line); border-radius: 4px; padding: 1px 5px; white-space: nowrap; }
+      .cc-third-declared { color: var(--cc-info); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+      .cc-third-declared.is-muted { color: var(--cc-faint); }
+      .cc-third-version { min-width: 0; }
+      .cc-third-select { width: 100%; height: 27px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); color: var(--cc-ink); font-size: 11.5px; padding: 0 6px; outline: none; color-scheme: light dark; }
+      .cc-third-select:focus-visible { border-color: var(--cc-accent); box-shadow: 0 0 0 2px var(--cc-accent-soft); }
+      .cc-third-status { display: flex; justify-content: flex-start; }
+      .cc-third-state { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 10px; font-weight: 700; white-space: nowrap; }
+      .cc-third-state.is-ok { color: var(--cc-ok); background: var(--cc-ok-soft); }
+      .cc-third-state.is-missing { color: var(--cc-warn); background: var(--cc-warn-soft); }
+      .cc-third-packbar { position: sticky; bottom: 10px; z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 10px 13px; border: 1px solid var(--cc-line); border-radius: 11px; background: var(--cc-raised); box-shadow: 0 8px 26px rgba(15,23,42,.10); }
+      .cc-third-packinfo { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      .cc-third-packinfo strong { font-size: 12.5px; }
+      .cc-third-packinfo span { color: var(--cc-muted); font-size: 11px; line-height: 1.4; }
+      .cc-third-packactions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      @media (max-width: 760px) {
+        .cc-third-listhead { display: none; }
+        .cc-third-row { grid-template-columns: 18px 26px minmax(0, 1fr) 64px; row-gap: 7px; }
+        .cc-third-version { grid-column: 3 / 5; }
+        .cc-third-status { grid-column: 3; }
+        .cc-third-row > .cc-btn { grid-column: 4; }
+      }
       .cc-branch-card { width: min(560px, 94%); }
       .cc-batch-branch-card { width: min(680px, 94%); }
       .cc-batch-branch-list { display: flex; flex-direction: column; gap: 1px; max-height: 40vh; overflow: auto; border: 1px solid var(--cc-line); border-radius: 8px; }
