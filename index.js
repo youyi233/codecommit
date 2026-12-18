@@ -684,7 +684,20 @@ export function apply(ctx, config = {}) {
       groupId: body.groupId,
       artifactId: body.artifactId,
       version: body.version,
+      series: body.series,
+      global: body.global === true,
       preferLatest: body.preferLatest,
+    }))
+  })
+
+  route('/thirdparty-jars/versions', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.thirdPartyVersions({
+      workspace: body.workspace,
+      upDepth: body.upDepth,
+      groupId: body.groupId,
+      artifactId: body.artifactId,
+      series: body.series,
     }))
   })
 

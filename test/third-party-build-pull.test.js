@@ -8,6 +8,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
   checkRequirement,
+  fetchRemoteVersions,
+  matchesVersionSeries,
   parseBuildDate,
   parseMavenMetadata,
   pullLatestThirdPartyJar,
@@ -17,6 +19,7 @@ import {
   saveThirdPartyRequirement,
   scanThirdPartyJars,
   thirdPartyJarInternals,
+  versionSeriesOf,
 } from '../lib/third-party-jars.js'
 
 const { writeStoredZip } = thirdPartyJarInternals
@@ -380,6 +383,171 @@ test('re-pulls a jar for a rebuilt same version and upgrades to a newer remote v
     })
     assert.equal(stayed.version, '3.3.2-sp1')
     assert.equal(stayed.upgraded, false)
+  } finally {
+    server.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('version series helpers match a version line without bleeding into other lines', () => {
+  assert.equal(versionSeriesOf('3.3.2-sp1'), '3.3.2')
+  assert.equal(versionSeriesOf('10.1.1-SNAPSHOT'), '10.1.1')
+  assert.equal(versionSeriesOf('v2.0.0-RELEASE'), '2.0.0')
+  assert.equal(versionSeriesOf('custom-build'), 'custom-build')
+
+  assert.equal(matchesVersionSeries('3.3.2-sp1', '3.3.2'), true)
+  assert.equal(matchesVersionSeries('3.3.2-sp2', '3.3.2'), true)
+  assert.equal(matchesVersionSeries('3.3.2-sp10', '3.3.2'), true)
+  assert.equal(matchesVersionSeries('3.3.2', '3.3.2'), true)
+  assert.equal(matchesVersionSeries('3.3.20-sp1', '3.3.2'), false)
+  assert.equal(matchesVersionSeries('3.3.2-sp1', '3.3'), true)
+  assert.equal(matchesVersionSeries('3.3.9', '3.3'), true)
+  assert.equal(matchesVersionSeries('3.30.1', '3.3'), false)
+  assert.equal(matchesVersionSeries('3.3.2-sp1', '3.3.2-sp1'), true)
+  assert.equal(matchesVersionSeries('3.3.2-sp10', '3.3.2-sp1'), false)
+  assert.equal(matchesVersionSeries('10.1.1-SNAPSHOT', '3.3.2'), false)
+  assert.equal(matchesVersionSeries('anything', ''), true)
+  assert.equal(matchesVersionSeries('anything', '  '), true)
+})
+
+test('pulls the newest jar inside a version series and can switch to global latest', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-jar-series-'))
+  const m2 = join(root, 'm2')
+  const groupId = 'com.epoint.sso'
+  const artifactId = 'epoint-sso-authenticator'
+  const basePath = `/maven/com/epoint/sso/${artifactId}`
+  const routes = new Map()
+  const server = createServer((request, response) => {
+    const file = routes.get(request.url)
+    if (!file) {
+      response.writeHead(404)
+      response.end('not found')
+      return
+    }
+    response.writeHead(200, { 'Content-Type': 'application/octet-stream' })
+    response.end(file)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address()
+  const repoUrl = `http://127.0.0.1:${port}/maven/`
+  const publish = async (version, builtAt) => {
+    const jar = await buildJar(root, {
+      'META-INF/MANIFEST.MF': `Manifest-Version: 1.0\r\nBuild-Time: ${builtAt}\r\n`,
+      'com/epoint/sso/Marker.txt': `built at ${builtAt}`,
+    })
+    routes.set(`${basePath}/${version}/${artifactId}-${version}.jar`, jar.buffer)
+    routes.set(`${basePath}/${version}/${artifactId}-${version}.jar.sha1`, sha1(jar.buffer))
+    routes.set(`${basePath}/${version}/${artifactId}-${version}.pom`, '<project></project>')
+  }
+  const localJar = version => join(m2, 'com', 'epoint', 'sso', artifactId, version, `${artifactId}-${version}.jar`)
+
+  try {
+    routes.set(`${basePath}/maven-metadata.xml`, '<metadata><versioning><latest>10.1.1-SNAPSHOT</latest><versions>'
+      + '<version>3.3.2-sp1</version><version>3.3.2-sp2</version><version>3.3.2-sp10</version>'
+      + '<version>10.1.1-SNAPSHOT</version>'
+      + '</versions></versioning></metadata>')
+    await publish('3.3.2-sp1', '2026-10-12 11:23:12.000')
+    await publish('3.3.2-sp2', '2026-10-15 08:00:00.000')
+    await publish('3.3.2-sp10', '2026-10-20 08:00:00.000')
+    await publish('10.1.1-SNAPSHOT', '2026-11-19 09:23:16.219')
+
+    const listing = await fetchRemoteVersions({
+      groupId,
+      artifactId,
+      series: '3.3.2',
+      repositories: [{ url: repoUrl }],
+    })
+    assert.equal(listing.total, 4)
+    assert.equal(listing.latest, '10.1.1-SNAPSHOT')
+    assert.equal(listing.series, '3.3.2')
+    assert.equal(listing.matchedCount, 3)
+    assert.equal(listing.matchLatest, '3.3.2-sp10')
+    assert.deepEqual(listing.matched, ['3.3.2-sp10', '3.3.2-sp2', '3.3.2-sp1'])
+    assert.deepEqual(listing.repositories, [repoUrl])
+
+    const everything = await fetchRemoteVersions({
+      groupId,
+      artifactId,
+      series: '',
+      repositories: [{ url: repoUrl }],
+    })
+    assert.equal(everything.series, '')
+    assert.equal(everything.matchedCount, 4)
+    assert.equal(everything.matchLatest, '10.1.1-SNAPSHOT')
+
+    // Requested 3.3.2-sp1 stays inside the 3.3.2 series: sp10 wins, not 10.1.1-SNAPSHOT.
+    const scoped = await pullLatestThirdPartyJar({
+      groupId,
+      artifactId,
+      version: '3.3.2-sp1',
+      roots: [m2],
+      repositories: [{ url: repoUrl }],
+    })
+    assert.equal(scoped.requestedVersion, '3.3.2-sp1')
+    assert.equal(scoped.version, '3.3.2-sp10')
+    assert.equal(scoped.upgraded, true)
+    assert.equal(scoped.series, '3.3.2')
+    assert.equal(scoped.seriesLatest, '3.3.2-sp10')
+    assert.equal(scoped.global, false)
+    assert.equal(scoped.remoteLatest, '10.1.1-SNAPSHOT')
+    assert.equal(scoped.builtAtText, '2026-10-20 08:00:00.000')
+    assert.ok((await readFile(localJar('3.3.2-sp10'))).length > 0)
+
+    // A narrower series picks the newest version under it (3.3.2-sp2 only).
+    const narrow = await pullLatestThirdPartyJar({
+      groupId,
+      artifactId,
+      version: '3.3.2-sp1',
+      series: '3.3.2-sp2',
+      roots: [m2],
+      repositories: [{ url: repoUrl }],
+    })
+    assert.equal(narrow.version, '3.3.2-sp2')
+    assert.equal(narrow.series, '3.3.2-sp2')
+    assert.equal(narrow.upgraded, true)
+    assert.equal(narrow.seriesLatest, '3.3.2-sp2')
+
+    // An explicit series can also reach another line, e.g. 10.1.1.
+    const snapshot = await pullLatestThirdPartyJar({
+      groupId,
+      artifactId,
+      version: '3.3.2-sp1',
+      series: '10.1.1',
+      roots: [m2],
+      repositories: [{ url: repoUrl }],
+    })
+    assert.equal(snapshot.version, '10.1.1-SNAPSHOT')
+    assert.equal(snapshot.series, '10.1.1')
+    assert.equal(snapshot.global, false)
+    assert.equal(snapshot.builtAtText, '2026-11-19 09:23:16.219')
+
+    // global: true ignores the version line and takes the newest remote version.
+    const globalPull = await pullLatestThirdPartyJar({
+      groupId,
+      artifactId,
+      version: '3.3.2-sp1',
+      global: true,
+      roots: [m2],
+      repositories: [{ url: repoUrl }],
+    })
+    assert.equal(globalPull.version, '10.1.1-SNAPSHOT')
+    assert.equal(globalPull.global, true)
+    assert.equal(globalPull.series, '')
+    assert.equal(globalPull.seriesLatest, '10.1.1-SNAPSHOT')
+
+    // A series with no remote match fails clearly instead of silently pulling nothing.
+    await assert.rejects(
+      pullLatestThirdPartyJar({
+        groupId,
+        artifactId,
+        version: '3.3.2-sp1',
+        series: '9.9.9',
+        roots: [m2],
+        repositories: [{ url: repoUrl }],
+      }),
+      error => error.code === 'THIRDPARTY_REMOTE_SERIES_NOT_FOUND',
+    )
   } finally {
     server.close()
     await rm(root, { recursive: true, force: true })

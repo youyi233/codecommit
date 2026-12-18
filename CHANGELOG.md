@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.65.0] - 2026-12-18
+
+### Added
+
+- **三方 jar 包支持按版本线拉取最新包**：
+  - `lib/third-party-jars.js` 新增 `versionSeriesOf`、`normalizeVersionSeries`、`matchesVersionSeries`
+    与 `fetchRemoteVersions`：版本线按数字系列匹配（`3.3.2` 匹配 `3.3.2-sp1 / 3.3.2-sp2`，不匹配
+    `3.3.20`；`3.3.2-sp1` 不匹配 `3.3.2-sp10`；空版本线匹配全部），`fetchRemoteVersions` 返回远程版本
+    总数、全局最新、匹配列表与匹配内最新版本。
+  - `pullLatestThirdPartyJar` 新增 `series` / `global` 选项：带 `series` 时只在该版本线内取最新版本（无匹配
+    报 `THIRDPARTY_REMOTE_SERIES_NOT_FOUND`）；只传 `version` 时默认留在该版本的系列内升级
+    （`3.3.2-sp1 → 3.3.2-sp10`，不再跳到 `10.1.1-SNAPSHOT`）；`global: true` 才取全局最新。返回值补充
+    `series`、`seriesLatest`、`global`。
+  - `compareVersions` 的版本 token 拆分为字母/数字（`sp10 → sp, 10`），修正 `sp10` 被排到 `sp2` 之前的问题。
+  - 前端 **拉取最新** 改为弹窗：可编辑版本线（默认当前版本的数字系列）、快捷切换当前系列 / 全局最新、
+    勾选忽略版本线，弹窗先预览远程版本（总数、全局最新、版本线匹配数与匹配列表、最新标记），确认后拉取；
+    路由新增 `POST /thirdparty-jars/versions`，`POST /thirdparty-jars/pull` 透传 `series` / `global`；服务层
+    新增 `thirdPartyVersions`。
+  - `test/third-party-build-pull.test.js` 新增 2 项测试：版本线匹配边界、远程版本列表与按版本线 / 指定
+    系列 / `global` 拉取及无匹配报错。
+
 ## [1.64.0] - 2026-12-18
 
 ### Added

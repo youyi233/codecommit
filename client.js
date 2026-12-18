@@ -550,6 +550,13 @@ window.__ModuleLoader__.load({
         + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`
     }
 
+    /** Numeric version series of a version: `3.3.2-sp1` → `3.3.2`. */
+    function versionSeriesOf(version) {
+      const text = String(version || '').trim()
+      const match = /^v?(\d+(?:\.\d+)*)/i.exec(text)
+      return match ? match[1] : text
+    }
+
     /** Local-date string (`YYYY-MM-DD`) for today minus the given months. */
     function monthsAgo(months) {
       const now = new Date()
@@ -1450,6 +1457,7 @@ window.__ModuleLoader__.load({
       const [packing, setPacking] = useRemembered('third.packing', '')
       const [pulling, setPulling] = useRemembered('third.pulling', '')
       const [reqEdit, setReqEdit] = useRemembered('third.reqEdit', null)
+      const [pullEdit, setPullEdit] = useRemembered('third.pullEdit', null)
       const [note, setNote] = useRemembered('third.note', null)
       const [reloadTick, setReloadTick] = useState(0)
       const firstLoad = useRef(true)
@@ -1472,6 +1480,7 @@ window.__ModuleLoader__.load({
           setError('')
           setPulling('')
           setReqEdit(null)
+          setPullEdit(null)
         } else if (firstLoad.current) {
           // Coming back to the tab or remounting after a plugin switch keeps
           // the detected list, search and ticks until 重新检测 is clicked.
@@ -1483,6 +1492,9 @@ window.__ModuleLoader__.load({
             if (rememberedState.get('third.pulling')) setPulling('')
             const pendingReq = rememberedState.get('third.reqEdit')
             if (pendingReq?.saving) setReqEdit({ ...pendingReq, saving: false })
+            const pendingPull = rememberedState.get('third.pullEdit')
+            if (pendingPull?.pulling) setPullEdit({ ...pendingPull, pulling: false })
+            if (pendingPull?.previewLoading) setPullEdit({ ...pendingPull, previewLoading: false, pulling: false })
             return undefined
           }
         }
@@ -1586,13 +1598,54 @@ window.__ModuleLoader__.load({
       }
 
       useEffect(() => {
-        if (!reqEdit) return undefined
+        if (!reqEdit && !pullEdit) return undefined
         const onKey = event => {
-          if (event.key === 'Escape' && !reqEdit.saving) setReqEdit(null)
+          if (event.key !== 'Escape') return
+          if (reqEdit && !reqEdit.saving) setReqEdit(null)
+          if (pullEdit && !pullEdit.pulling) setPullEdit(null)
         }
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
-      }, [Boolean(reqEdit), reqEdit?.saving])
+      }, [Boolean(reqEdit), reqEdit?.saving, Boolean(pullEdit), pullEdit?.pulling])
+
+      // Remote version preview inside the pull dialog: re-queried (debounced)
+      // whenever the version series or the global switch changes.
+      const pullSeriesKey = pullEdit && !pullEdit.global ? String(pullEdit.series || '').trim() : ''
+      const pullDialogKey = pullEdit ? `${pullEdit.depId}|${pullSeriesKey}|${pullEdit.global ? '1' : '0'}` : ''
+      useEffect(() => {
+        if (!pullEdit || !workspace) return undefined
+        const { depId, groupId, artifactId } = pullEdit
+        let active = true
+        setPullEdit(current => (current ? { ...current, previewLoading: true, previewError: '' } : current))
+        const timer = setTimeout(() => {
+          api('/thirdparty-jars/versions', {
+            workspace,
+            groupId,
+            artifactId,
+            series: pullSeriesKey,
+          })
+            .then(result => {
+              if (!active) return
+              setPullEdit(current => (current ? {
+                ...current,
+                preview: result,
+                previewLoading: false,
+                previewError: '',
+                error: '',
+              } : current))
+            })
+            .catch(previewError => {
+              if (!active) return
+              setPullEdit(current => (current ? {
+                ...current,
+                preview: null,
+                previewLoading: false,
+                previewError: previewError.message,
+              } : current))
+            })
+        }, 250)
+        return () => { active = false; clearTimeout(timer) }
+      }, [pullDialogKey, workspace])
 
       function openRequirement(dep) {
         const rule = dep.requirement
@@ -1653,39 +1706,72 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function pullLatest(dep) {
+      function openPull(dep) {
         if (pulling || packing) return
         const version = chosenVersion(dep)
-        setPulling(dep.id)
-        setNote({ tone: 'ok', text: `正在从远程仓库拉取 ${dep.artifactId} 的最新 jar…` })
+        const series = versionSeriesOf(version)
+        setPullEdit({
+          depId: dep.id,
+          groupId: dep.groupId,
+          artifactId: dep.artifactId,
+          currentVersion: version,
+          currentSeries: series,
+          series,
+          global: false,
+          preview: null,
+          previewLoading: true,
+          previewError: '',
+          pulling: false,
+          error: '',
+        })
+      }
+
+      function updatePullEdit(patch) {
+        setPullEdit(current => (current ? { ...current, ...patch, error: '' } : current))
+      }
+
+      async function runPull() {
+        if (!pullEdit || pullEdit.pulling || pulling || packing) return
+        const dep = dependencies.find(item => item.id === pullEdit.depId)
+        const seriesText = String(pullEdit.series || '').trim()
+        const globalMode = pullEdit.global || !seriesText
+        const version = dep ? chosenVersion(dep) : pullEdit.currentVersion
+        setPullEdit(current => (current ? { ...current, pulling: true, error: '' } : current))
+        setPulling(pullEdit.depId)
+        setNote({ tone: 'ok', text: `正在从远程仓库拉取 ${pullEdit.artifactId} 的最新 jar…` })
         try {
           const result = await api('/thirdparty-jars/pull', {
             workspace,
-            groupId: dep.groupId,
-            artifactId: dep.artifactId,
+            groupId: pullEdit.groupId,
+            artifactId: pullEdit.artifactId,
             version,
+            series: globalMode ? '' : seriesText,
+            global: globalMode,
           })
           const buildText = result.builtAtText || (result.builtAt != null ? formatBuildTime(result.builtAt) : '')
+          const scopeText = globalMode ? '全局最新' : `${result.series || seriesText} 系列最新`
           const head = result.upToDate
-            ? `${dep.artifactId}:${result.version} 已是最新（与远程 sha1 一致）`
+            ? `${result.artifactId}:${result.version} 已是最新（与远程 sha1 一致）`
             : result.upgraded
-              ? `已更新 ${dep.artifactId}：${result.requestedVersion || '本地版本'} → ${result.version}`
-              : `已重新拉取 ${dep.artifactId}:${result.version}`
+              ? `已更新 ${result.artifactId}：${result.requestedVersion || '本地版本'} → ${result.version}（${scopeText}）`
+              : `已重新拉取 ${result.artifactId}:${result.version}（${scopeText}）`
           const parts = [head]
           parts.push(buildText ? `构建时间 ${buildText}${result.buildSource ? `（${result.buildSource}）` : ''}` : '未识别到构建时间')
           if (result.warnings?.length) parts.push(result.warnings[0])
           setNote({ tone: 'ok', text: parts.join(' · '), path: result.path })
           showToast?.(
             result.upToDate
-              ? `${dep.artifactId}:${result.version} 已是最新`
-              : `已拉取 ${dep.artifactId}:${result.version}${buildText ? `（构建 ${buildText}）` : ''}`,
+              ? `${result.artifactId}:${result.version} 已是最新`
+              : `已拉取 ${result.artifactId}:${result.version}${buildText ? `（构建 ${buildText}）` : ''}`,
             'success',
           )
-          setChosenVersions(current => ({ ...current, [dep.id]: result.version }))
+          setPullEdit(null)
+          if (dep) setChosenVersions(current => ({ ...current, [dep.id]: result.version }))
           setReloadTick(tick => tick + 1)
         } catch (pullError) {
           setNote({ tone: 'error', text: `拉取失败：${pullError.message}` })
           showToast?.(`拉取失败：${pullError.message}`, 'error')
+          setPullEdit(current => (current ? { ...current, pulling: false, error: pullError.message } : current))
         } finally {
           setPulling('')
         }
@@ -1844,8 +1930,8 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: 'cc-btn cc-btn-default cc-btn-sm',
             disabled: busy,
-            title: '从远程 Maven 仓库重新拉取最新版本；同版本会重新下载并比对 sha1，获取最新构建',
-            onClick: () => { void pullLatest(dep) },
+            title: '从远程 Maven 仓库拉取最新 jar：可按版本线取最新（如 3.3.2 → 3.3.2-sp2），也可拉取全局最新；同版本重建会重新下载并比对 sha1',
+            onClick: () => openPull(dep),
           }, pulling === dep.id ? '拉取中…' : '拉取最新'),
           h('button', {
             type: 'button',
@@ -2074,6 +2160,138 @@ window.__ModuleLoader__.load({
                   disabled: reqEdit.saving,
                   onClick: () => { void saveRequirement() },
                 }, reqEdit.saving ? '保存中…' : '保存要求')))))
+          : null,
+        pullEdit
+          ? (() => {
+            const dep = dependencies.find(item => item.id === pullEdit.depId)
+            const localVersions = new Map((dep?.versions || []).map(item => [item.version, item]))
+            const seriesText = String(pullEdit.series || '').trim()
+            const globalMode = pullEdit.global || !seriesText
+            const preview = pullEdit.preview
+            const pullingThis = Boolean(pullEdit.pulling || pulling === pullEdit.depId)
+            const busy = pullingThis || Boolean(packing)
+            const matched = preview?.matched || []
+            const targetLatest = globalMode ? (preview?.latest || '') : (preview?.matchLatest || '')
+            const noMatch = Boolean(preview) && (globalMode ? preview.total === 0 : preview.matchedCount === 0)
+            const canPull = !busy && !pullEdit.previewLoading && Boolean(preview) && !noMatch && Boolean(targetLatest)
+            return h('div', {
+              className: 'cc-overlay',
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-label': '拉取最新 jar 包',
+              onClick: event => { if (event.target === event.currentTarget && !pullingThis) setPullEdit(null) },
+            },
+            h('div', { className: 'cc-overlay-card cc-pull-card' },
+              h('div', { className: 'cc-overlay-head' },
+                h('div', null,
+                  h('strong', null, '拉取最新 jar 包'),
+                  h('p', null, `${pullEdit.groupId}:${pullEdit.artifactId} · 当前版本 ${pullEdit.currentVersion || '未选择'}`)),
+                h('button', {
+                  type: 'button',
+                  className: 'cc-icon-btn',
+                  disabled: pullingThis,
+                  onClick: () => { if (!pullingThis) setPullEdit(null) },
+                  'aria-label': '关闭拉取最新弹窗',
+                }, h(Icon, { name: 'close', size: 17 }))),
+              h('div', { className: 'cc-req-body' },
+                h('label', { className: 'cc-req-field' },
+                  h('span', null, '版本线（取该版本线下最新的远程版本）'),
+                  h('input', {
+                    type: 'text',
+                    value: pullEdit.series,
+                    placeholder: '例如 3.3.2（匹配 3.3.2-sp1、3.3.2-sp2…）；留空表示全部版本',
+                    spellCheck: false,
+                    disabled: pullEdit.global || pullingThis,
+                    onChange: event => updatePullEdit({ series: event.target.value, global: false }),
+                  })),
+                h('div', { className: 'cc-pull-quick' },
+                  pullEdit.currentSeries
+                    ? h('button', {
+                      type: 'button',
+                      className: 'cc-pull-chip' + (!globalMode && seriesText === pullEdit.currentSeries ? ' is-active' : ''),
+                      disabled: busy,
+                      title: `只取 ${pullEdit.currentSeries} 系列下的最新版本`,
+                      onClick: () => updatePullEdit({ series: pullEdit.currentSeries, global: false }),
+                    }, `当前系列 ${pullEdit.currentSeries}`)
+                    : null,
+                  h('button', {
+                    type: 'button',
+                    className: 'cc-pull-chip' + (globalMode ? ' is-active' : ''),
+                    disabled: busy,
+                    title: '不限制版本线，直接取远程全部版本里最新的那个',
+                    onClick: () => updatePullEdit({ series: '', global: true }),
+                  }, '全局最新（不限版本线）')),
+                h('label', { className: 'cc-pull-check' },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: globalMode,
+                    disabled: busy,
+                    onChange: event => updatePullEdit(event.target.checked
+                      ? { global: true }
+                      : { global: false, series: pullEdit.currentSeries || seriesText }),
+                  }),
+                  h('span', null, '忽略版本线，拉取远程全局最新版本（如 3.3.2-sp1 → 10.1.1-SNAPSHOT）')),
+                h('div', { className: 'cc-pull-status' + (pullEdit.previewError ? ' is-error' : '') },
+                  preview
+                    ? (pullEdit.previewLoading
+                      ? '正在刷新远程版本…'
+                      : `远程共 ${formatCount(preview.total)} 个版本${preview.latest ? `，全局最新 ${preview.latest}` : ''}`
+                        + (globalMode
+                          ? ''
+                          : ` · 版本线 ${preview.series || seriesText} 匹配 ${formatCount(preview.matchedCount)} 个${preview.matchLatest ? `，最新 ${preview.matchLatest}` : ''}`))
+                    : pullEdit.previewLoading
+                      ? '正在查询远程 Maven 仓库版本…'
+                      : (pullEdit.previewError || '')),
+                pullEdit.previewError
+                  ? h('p', { className: 'cc-req-error', role: 'alert' }, pullEdit.previewError)
+                  : null,
+                noMatch && !pullEdit.previewLoading
+                  ? h('p', { className: 'cc-req-error', role: 'alert' },
+                    globalMode
+                      ? '远程仓库没有返回任何版本，请检查 settings.xml / pom.xml 的仓库与镜像配置。'
+                      : `远程仓库没有匹配版本线「${seriesText}」的版本，换一个版本线或勾选全局最新。`)
+                  : null,
+                matched.length > 0
+                  ? h('div', { className: 'cc-pull-versions' },
+                    matched.slice(0, 10).map((version, index) => {
+                      const local = localVersions.get(version)
+                      const tags = [
+                        index === 0 ? '最新' : '',
+                        version === pullEdit.currentVersion ? '当前' : '',
+                        local?.installed ? '本地' : (local ? '未缓存' : ''),
+                      ].filter(Boolean)
+                      return h('span', {
+                        key: version,
+                        className: 'cc-pull-ver' + (index === 0 ? ' is-latest' : ''),
+                        title: local?.builtAtText ? `本地构建时间 ${local.builtAtText}` : '本地 Maven 仓库没有这个版本',
+                      },
+                      h('span', null, version),
+                      tags.map(tag => h('em', { key: tag, className: 'cc-pull-tag' }, tag)))
+                    }),
+                    preview.matchedCount > matched.slice(0, 10).length
+                      ? h('span', { className: 'cc-pull-more' }, `+${formatCount(preview.matchedCount - 10)}`)
+                      : null)
+                  : null,
+                h('p', { className: 'cc-req-hint' },
+                  '取版本线内版本号最大的远程版本（如 3.3.2 → 3.3.2-sp2）；同一版本远程重新构建过会重新下载并比对 sha1，内容一致则不动本地文件。'),
+                pullEdit.error
+                  ? h('p', { className: 'cc-req-error', role: 'alert' }, pullEdit.error)
+                  : null),
+              h('div', { className: 'cc-maven-footer' },
+                h('span', { className: 'cc-muted' },
+                  targetLatest ? `将拉取：${targetLatest}` : '正在确定最新版本…'),
+                h('div', { className: 'cc-inline-actions' },
+                  h(Button, {
+                    disabled: busy,
+                    onClick: () => { if (!busy) setPullEdit(null) },
+                  }, '取消'),
+                  h(Button, {
+                    tone: 'primary',
+                    icon: 'download',
+                    disabled: !canPull,
+                    onClick: () => { void runPull() },
+                  }, pullingThis ? '拉取中…' : targetLatest ? `拉取 ${targetLatest}` : '拉取最新')))))
+          })()
           : null)
     }
 
@@ -12284,6 +12502,22 @@ window.__ModuleLoader__.load({
       .cc-req-field input:focus-visible { border-color: var(--cc-accent); box-shadow: 0 0 0 2px var(--cc-accent-soft); }
       .cc-req-hint { margin: 0; color: var(--cc-faint); font-size: 10.5px; line-height: 1.55; }
       .cc-req-error { margin: 0; padding: 7px 9px; border-radius: 7px; background: var(--cc-danger-soft); color: var(--cc-danger); font-size: 11px; line-height: 1.45; }
+      .cc-pull-card { width: min(600px, 94%); }
+      .cc-pull-quick { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .cc-pull-chip { appearance: none; border: 1px solid var(--cc-line); border-radius: 999px; background: var(--cc-surface); color: var(--cc-muted); font-size: 10.5px; line-height: 1.2; padding: 4px 9px; cursor: pointer; }
+      .cc-pull-chip:hover:not(:disabled) { color: var(--cc-ink); border-color: color-mix(in srgb, var(--cc-accent) 35%, var(--cc-line)); }
+      .cc-pull-chip.is-active { color: var(--cc-accent); border-color: color-mix(in srgb, var(--cc-accent) 45%, var(--cc-line)); background: var(--cc-accent-soft); font-weight: 600; }
+      .cc-pull-chip:disabled { opacity: .55; cursor: default; }
+      .cc-pull-check { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--cc-muted); cursor: pointer; }
+      .cc-pull-check input { margin: 0; }
+      .cc-pull-status { font-size: 11px; line-height: 1.5; color: var(--cc-muted); overflow-wrap: anywhere; }
+      .cc-pull-status.is-error { color: var(--cc-danger); }
+      .cc-pull-versions { display: flex; flex-wrap: wrap; gap: 6px; max-height: 132px; overflow: auto; padding: 8px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); }
+      .cc-pull-ver { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--cc-line); border-radius: 999px; background: var(--cc-raised); color: var(--cc-ink); font: 10.5px/1.3 Consolas, "Cascadia Code", monospace; }
+      .cc-pull-ver.is-latest { border-color: color-mix(in srgb, var(--cc-accent) 45%, var(--cc-line)); background: var(--cc-accent-soft); color: var(--cc-accent); font-weight: 600; }
+      .cc-pull-tag { font-style: normal; font-size: 9.5px; padding: 1px 4px; border-radius: 4px; background: color-mix(in srgb, var(--cc-muted) 14%, transparent); color: var(--cc-muted); font-family: inherit; }
+      .cc-pull-ver.is-latest .cc-pull-tag { background: color-mix(in srgb, var(--cc-accent) 16%, transparent); color: var(--cc-accent); }
+      .cc-pull-more { font-size: 10.5px; color: var(--cc-faint); align-self: center; }
       @media (max-width: 760px) {
         .cc-third-listhead { display: none; }
         .cc-third-row { grid-template-columns: 18px 26px minmax(0, 1fr) 64px; row-gap: 7px; }
