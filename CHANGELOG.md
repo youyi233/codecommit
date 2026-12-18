@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.67.0] - 2026-12-18
+
+### Changed
+
+- **三方 jar 打包默认输出到桌面上的「更新包」文件夹**：不再直接把
+  `三方jar包_年月日-时分.zip` 散落在桌面上，而是写到 `桌面/更新包/` 下（目录不存在会自动创建），
+  同分钟重复打包的 `-2` 后缀与同名加 group 前缀规则不变。`lib/third-party-jars.js` 新增导出
+  `resolveThirdPartyPackDirectory(directory)`（空值 → `~/Desktop/更新包`，相对路径仍相对用户目录），
+  `packThirdPartyJars` 用它解析输出目录。
+- 界面文案同步：底部按钮改为 **打包到更新包**，标题、悬停提示、介绍文字与 toast 均指向桌面「更新包」。
+- `test/third-party-jars.test.js` 增加默认目录解析测试。
+
 ## [1.66.0] - 2026-12-18
 
 ### Added

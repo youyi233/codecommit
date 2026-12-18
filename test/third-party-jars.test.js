@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { readZipEntry, readZipIndex } from '../lib/jar-source.js'
-import { packThirdPartyJars, scanThirdPartyJars } from '../lib/third-party-jars.js'
+import { packThirdPartyJars, resolveThirdPartyPackDirectory, scanThirdPartyJars } from '../lib/third-party-jars.js'
 
 const PARENT = `<project>
   <modelVersion>4.0.0</modelVersion>
@@ -164,6 +164,16 @@ test('scans POM dependencies, resolves managed/property versions and local repo 
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('defaults the pack output directory to Desktop/更新包 instead of Desktop', () => {
+  const updateDir = join(homedir(), 'Desktop', '更新包')
+  assert.equal(resolveThirdPartyPackDirectory(), updateDir)
+  assert.equal(resolveThirdPartyPackDirectory('   '), updateDir)
+  assert.equal(resolveThirdPartyPackDirectory(''), updateDir)
+  assert.equal(resolveThirdPartyPackDirectory('更新包'), join(homedir(), '更新包'))
+  const absolute = join(homedir(), 'other')
+  assert.equal(resolveThirdPartyPackDirectory(absolute), absolute)
 })
 
 test('packs chosen jar versions into a desktop zip and reports missing ones', async () => {

@@ -1814,7 +1814,7 @@ window.__ModuleLoader__.load({
               + (result.missingCount ? `（${result.missingCount} 个版本本地没有 jar，已跳过）` : ''),
             path: result.path,
           })
-          showToast?.(`已打包 ${formatCount(result.count)} 个 jar 到桌面`, 'success')
+          showToast?.(`已打包 ${formatCount(result.count)} 个 jar 到桌面\\更新包`, 'success')
         } catch (packError) {
           setNote({ tone: 'error', text: `打包失败：${packError.message}` })
           showToast?.(`打包失败：${packError.message}`, 'error')
@@ -1950,7 +1950,7 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: 'cc-btn cc-btn-default cc-btn-sm',
             disabled: busy || !installed,
-            title: installed ? '只把这个 jar 打包到桌面' : '本地 Maven 仓库没有这个版本的 jar',
+            title: installed ? '只把这个 jar 打包到桌面\\更新包' : '本地 Maven 仓库没有这个版本的 jar',
             onClick: () => { void pack([dep], `single:${dep.id}`) },
           }, packing === `single:${dep.id}` ? '打包中…' : '打包')))
       }
@@ -1962,7 +1962,7 @@ window.__ModuleLoader__.load({
             h('h2', null, '三方 JAR 包'),
             h('p', { className: 'cc-third-intro' },
               workspace
-                ? `扫描 ${shortPath(workspace)} 里的所有 pom.xml，列出项目需要支撑的三方依赖与本地 Maven 仓库可用版本；搜索后勾选，选择版本一键打成 zip 放到桌面。`
+                ? `扫描 ${shortPath(workspace)} 里的所有 pom.xml，列出项目需要支撑的三方依赖与本地 Maven 仓库可用版本；搜索后勾选，选择版本一键打成 zip 放到桌面\\更新包。`
                 : '选择一个工作区后开始检测项目依赖。')),
           h('div', { className: 'cc-third-head-actions' },
             data
@@ -2090,7 +2090,7 @@ window.__ModuleLoader__.load({
                         ? (selectedMissing > 0
                           ? `${selectedReady.length} 个本地可用（${formatBytes(selectedBytes)}），${selectedMissing} 个版本未缓存`
                           : `全部本地可用，共 ${formatBytes(selectedBytes)}`)
-                        : '选择版本后一键打成 zip 放到桌面，zip 内按 artifactId-version.jar 平铺')),
+                        : '选择版本后一键打成 zip 放到桌面\\更新包，zip 内按 artifactId-version.jar 平铺')),
                     h('div', { className: 'cc-third-packactions' },
                       selected.size > 0
                         ? h('button', {
@@ -2107,7 +2107,7 @@ window.__ModuleLoader__.load({
                         onClick: () => { void pack(selectedDeps, 'selected') },
                       }, packing === 'selected'
                         ? '打包中…'
-                        : `打包到桌面${selected.size > 0 ? `（${formatCount(selected.size)}）` : ''}`))))
+                        : `打包到更新包${selected.size > 0 ? `（${formatCount(selected.size)}）` : ''}`))))
                 : null,
         reqEdit
           ? h('div', {
@@ -3794,7 +3794,7 @@ window.__ModuleLoader__.load({
                 'aria-selected': view === 'thirdparty',
                 className: 'cc-view-tab' + (view === 'thirdparty' ? ' is-active' : ''),
                 onClick: () => setView('thirdparty'),
-                title: '检测项目依赖的三方 jar 包，可选择版本打包到桌面',
+                title: '检测项目依赖的三方 jar 包，可选择版本打包到桌面\\更新包',
               }, h(Icon, { name: 'package', size: 14 }), '三方jar包'),
               h('button', {
                 type: 'button',
