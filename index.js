@@ -326,6 +326,20 @@ export function apply(ctx, config = {}) {
     return json(await service.undoLastCommit({ repo: body.repo }))
   })
 
+  route('/commit-rollback/plan', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.rollbackPlan({ repo: body.repo, hash: body.hash }))
+  })
+
+  route('/commit-rollback', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.rollbackCommit({
+      repo: body.repo,
+      hash: body.hash,
+      action: body.action,
+    }))
+  })
+
   route('/push', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.push({ repo: body.repo, remote: body.remote }))

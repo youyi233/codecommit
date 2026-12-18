@@ -3670,7 +3670,12 @@ window.__ModuleLoader__.load({
                     for (const block of conflictState?.data?.blocks || []) next[block.index] = { choice, text: '' }
                     setChoices(next)
                   },
-                }) : tab === 'history' ? h(HistoryPane, { repo })
+                }) : tab === 'history' ? h(HistoryPane, {
+                  repo,
+                  showToast,
+                  onRefresh: refreshAfterAction,
+                  onConflicts: () => setTab('conflicts'),
+                })
                   : h(FilesPane, {
                     repo,
                     refreshTick: scanTick,
@@ -5893,7 +5898,7 @@ window.__ModuleLoader__.load({
 
     const HISTORY_PAGE = 80
 
-    function HistoryPane({ repo }) {
+    function HistoryPane({ repo, showToast, onRefresh, onConflicts }) {
       const [data, setData] = useRemembered('history.data', null)
       const [commits, setCommits] = useRemembered('history.commits', [])
       const [selected, setSelected] = useRemembered('history.selected', null)
@@ -5907,7 +5912,21 @@ window.__ModuleLoader__.load({
       const [search, setSearch] = useRemembered('history.search', '')
       const [branch, setBranch] = useRemembered('history.branch', '')
       const [branchOptions, setBranchOptions] = useRemembered('history.branchOptions', [])
+      const [rollback, setRollback] = useState(null)
       const seq = useRef(0)
+      const rollbackSeq = useRef(0)
+
+      useEffect(() => {
+        if (!rollback) return undefined
+        const onKey = event => {
+          if (event.key !== 'Escape') return
+          if (rollback.busy) return
+          rollbackSeq.current += 1
+          setRollback(null)
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [rollback])
 
       // Typing in the search box must not fire one `git log` per keystroke;
       // a short settle time keeps it one query per word. The search runs in
@@ -6034,7 +6053,66 @@ window.__ModuleLoader__.load({
         })
         : commits
 
-      return h('div', { className: 'cc-history' },
+      function openRollback(commit, event) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (repo.kind !== 'git') return
+        setSelected(commit)
+        const seqId = ++rollbackSeq.current
+        setRollback({ commit, loading: true, plan: null, action: '', error: '', busy: false })
+        api('/commit-rollback/plan', { repo: repo.path, hash: commit.hash })
+          .then(plan => {
+            if (seqId !== rollbackSeq.current) return
+            setRollback(current => (
+              current && current.commit.hash === commit.hash
+                ? { ...current, loading: false, plan, action: plan.recommended || '' }
+                : current
+            ))
+          })
+          .catch(planError => {
+            if (seqId !== rollbackSeq.current) return
+            setRollback(current => (
+              current && current.commit.hash === commit.hash
+                ? { ...current, loading: false, error: planError.message }
+                : current
+            ))
+          })
+      }
+
+      function closeRollback() {
+        if (rollback?.busy) return
+        rollbackSeq.current += 1
+        setRollback(null)
+      }
+
+      async function runRollback() {
+        if (!rollback?.plan || rollback.busy || !rollback.action) return
+        const option = rollback.plan.actions.find(item => item.action === rollback.action)
+        if (!option?.available) return
+        setRollback(current => (current ? { ...current, busy: true, error: '' } : current))
+        try {
+          const result = await api('/commit-rollback', {
+            repo: repo.path,
+            hash: rollback.plan.commit.hash,
+            action: rollback.action,
+          })
+          setRollback(null)
+          showToast?.(result.message || `${option.shortLabel || '回滚'}完成。`, result.conflicted ? 'error' : 'success')
+          await onRefresh?.()
+          if (result.conflicted) onConflicts?.()
+          else await loadHistory()
+        } catch (rollbackError) {
+          setRollback(current => (current ? { ...current, busy: false, error: rollbackError.message } : current))
+        }
+      }
+
+      const rollbackPlan = rollback?.plan || null
+      const rollbackOption = rollbackPlan?.actions.find(item => item.action === rollback.action) || null
+      const rollbackCommitLabel = rollback
+        ? `${rollback.commit.shortHash || rollback.commit.hash} · ${rollback.commit.subject || '无说明'}`
+        : ''
+
+      return h(React.Fragment, null, h('div', { className: 'cc-history' },
         h('div', { className: 'cc-history-list' },
           h('div', { className: 'cc-history-list-head' },
             h('div', null,
@@ -6073,7 +6151,9 @@ window.__ModuleLoader__.load({
                       type: 'button',
                       key: commit.hash,
                       className: 'cc-commit-row' + (selected?.hash === commit.hash ? ' is-active' : ''),
+                      title: repo.kind === 'git' ? '点击查看详情，右键可以回滚这次提交' : '点击查看详情',
                       onClick: () => setSelected(commit),
+                      onContextMenu: event => openRollback(commit, event),
                     },
                     h('span', { className: 'cc-commit-subject' }, commit.subject || `r${commit.hash}`),
                     h('span', { className: 'cc-commit-meta' },
@@ -6121,7 +6201,92 @@ window.__ModuleLoader__.load({
                     rightLabel: '本次提交',
                     emptyText: '这次提交没有文本改动。',
                     compact: true,
-                  }))) : null))
+                  }))) : null)),
+        rollback ? h('div', {
+          className: 'cc-overlay',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': '回滚提交',
+          onContextMenu: event => { event.preventDefault(); event.stopPropagation() },
+        },
+        h('div', { className: 'cc-overlay-card cc-rollback-card' },
+          h('div', { className: 'cc-overlay-head' },
+            h('div', null,
+              h('strong', null, '回滚提交'),
+              h('p', null, rollbackCommitLabel)),
+            h('button', {
+              type: 'button',
+              className: 'cc-icon-btn',
+              onClick: closeRollback,
+              disabled: Boolean(rollback.busy),
+              'aria-label': '关闭回滚对话框',
+            }, h(Icon, { name: 'close', size: 17 }))),
+          rollback.loading
+            ? h('div', { className: 'cc-center' }, h(Spinner, { label: '正在检查提交和仓库状态…' }))
+            : rollback.error && !rollbackPlan
+              ? h('div', { className: 'cc-rollback-body' },
+                h('div', { className: 'cc-banner cc-banner-error' }, h(Icon, { name: 'alert', size: 15 }), h('span', null, rollback.error)),
+                h('div', { className: 'cc-confirm-actions' },
+                  h(Button, { onClick: closeRollback }, '关闭')))
+              : rollbackPlan ? h('div', { className: 'cc-rollback-body' },
+                h('div', { className: 'cc-rollback-summary' },
+                  h('span', { className: 'cc-muted' },
+                    `${rollbackPlan.branch || '当前分支'} · 之后还有 ${formatCount(rollbackPlan.afterCount || 0)} 个提交${rollbackPlan.pushed || rollbackPlan.headPushed ? ' · 已在远程' : ''}`),
+                  !rollbackPlan.clean || rollbackPlan.untrackedCount > 0
+                    ? h('span', { className: 'cc-rollback-tag is-dirty' }, `工作区有 ${formatCount(rollbackPlan.dirtyCount)} 处未提交改动`)
+                    : h('span', { className: 'cc-rollback-tag is-clean' }, '工作区干净')),
+                h('div', { className: 'cc-rollback-options', role: 'radiogroup', 'aria-label': '选择回滚方式' },
+                  rollbackPlan.actions.map(option => h('label', {
+                    key: option.action,
+                    className: 'cc-rollback-option'
+                      + (rollback.action === option.action ? ' is-active' : '')
+                      + (option.available ? '' : ' is-disabled')
+                      + (option.danger ? ' is-danger' : ''),
+                  },
+                  h('input', {
+                    type: 'radio',
+                    name: 'cc-rollback-action',
+                    value: option.action,
+                    checked: rollback.action === option.action,
+                    disabled: !option.available || Boolean(rollback.busy),
+                    onChange: () => setRollback(current => (current ? { ...current, action: option.action, error: '' } : current)),
+                  }),
+                  h('div', { className: 'cc-rollback-option-main' },
+                    h('strong', null,
+                      option.label,
+                      option.available && option.action === rollbackPlan.recommended
+                        ? h('span', { className: 'cc-rollback-recommend' }, '推荐')
+                        : null),
+                    h('p', null, option.available ? option.description : option.reason))))),
+                rollbackOption?.danger
+                  ? h('div', { className: 'cc-rollback-warning' },
+                    h(Icon, { name: 'alert', size: 14 }),
+                    h('div', null,
+                      h('strong', null, `将丢弃 ${rollbackPlan.branch || '当前分支'} 在此提交之后的 ${formatCount(rollbackPlan.afterCount || 0)} 个提交。`),
+                      h('span', null, '回滚前会自动创建一个 codecommit-backup-时间 备份分支，并先暂存未提交的改动（含未跟踪文件），之后可以在分支列表里找回原状态。'),
+                      (rollbackPlan.pushed || rollbackPlan.headPushed)
+                        ? h('span', null, '相关提交已经存在于远程分支：本次只回滚本地，不会强推；需要同步远端时请确认后再手动处理。')
+                        : null))
+                  : rollbackOption?.action === 'revert'
+                    ? h('div', { className: 'cc-rollback-note' }, '不会改写已有历史，适合已经推送到远程的提交；遇到冲突会切到「解决冲突」页继续处理。')
+                    : rollbackOption?.action === 'reset-soft'
+                      ? h('div', { className: 'cc-rollback-note' }, `之后的 ${formatCount(rollbackPlan.afterCount || 0)} 个提交会变成暂存区里的改动，代码不会丢，可以重新检查后再提交。`)
+                      : rollbackOption?.action === 'undo'
+                        ? h('div', { className: 'cc-rollback-note' }, '只撤销最新一次提交，所有改动保留在工作区，不会丢代码。')
+                        : null,
+                rollback.error
+                  ? h('div', { className: 'cc-banner cc-banner-error', role: 'alert' },
+                    h(Icon, { name: 'alert', size: 15 }), h('span', null, rollback.error))
+                  : null,
+                h('div', { className: 'cc-confirm-actions' },
+                  h(Button, { onClick: closeRollback, disabled: Boolean(rollback.busy) }, '取消'),
+                  h(Button, {
+                    tone: rollbackOption?.danger ? 'danger' : 'primary',
+                    disabled: Boolean(rollback.busy) || !rollbackOption?.available,
+                    title: rollbackOption?.available ? undefined : '请选择可用的回滚方式',
+                    onClick: () => { void runRollback() },
+                  }, rollback.busy ? '处理中…' : rollbackOption?.danger ? '确认回滚并丢弃提交' : `确认${rollbackOption?.shortLabel || '回滚'}`)))
+              : null)) : null)
     }
 
     function CompareDialog({ repo, onClose, onDone, onToast, onSyncState }) {
@@ -12505,6 +12670,29 @@ window.__ModuleLoader__.load({
       .cc-confirm-card { width: min(420px, 94%); }
       .cc-confirm-body { margin: 0; padding: 15px; font-size: 12.5px; line-height: 1.6; color: var(--cc-faint); }
       .cc-confirm-actions { display: flex; justify-content: flex-end; gap: 7px; padding: 0 15px 15px; }
+      .cc-rollback-card { width: min(620px, 94%); }
+      .cc-rollback-body { padding: 0 15px 13px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+      .cc-rollback-body > .cc-confirm-actions { padding: 0; }
+      .cc-rollback-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
+      .cc-rollback-tag { font-size: 10px; font-weight: 700; border-radius: 999px; padding: 2px 7px; }
+      .cc-rollback-tag.is-clean { color: var(--cc-ok); background: var(--cc-ok-soft); }
+      .cc-rollback-tag.is-dirty { color: var(--cc-warn); background: var(--cc-warn-soft); }
+      .cc-rollback-options { display: flex; flex-direction: column; gap: 6px; }
+      .cc-rollback-option { display: flex; align-items: flex-start; gap: 8px; padding: 9px 10px; border: 1px solid var(--cc-line); border-radius: 9px; background: var(--cc-surface); cursor: pointer; }
+      .cc-rollback-option:hover:not(.is-disabled) { border-color: color-mix(in srgb, var(--cc-accent) 40%, var(--cc-line)); }
+      .cc-rollback-option.is-active { border-color: var(--cc-accent); background: var(--cc-accent-soft); }
+      .cc-rollback-option.is-active.is-danger { border-color: color-mix(in srgb, var(--cc-danger) 55%, var(--cc-line)); background: var(--cc-danger-soft); }
+      .cc-rollback-option.is-disabled { opacity: .58; cursor: not-allowed; background: var(--cc-sunken); }
+      .cc-rollback-option input { margin: 2px 0 0; accent-color: var(--cc-accent); flex: none; }
+      .cc-rollback-option-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+      .cc-rollback-option-main strong { font-size: 12px; display: flex; align-items: center; gap: 6px; }
+      .cc-rollback-option.is-danger .cc-rollback-option-main strong { color: var(--cc-danger); }
+      .cc-rollback-option-main p { margin: 0; color: var(--cc-muted); font-size: 11px; line-height: 1.5; }
+      .cc-rollback-recommend { font-size: 9.5px; font-weight: 700; color: var(--cc-accent); background: var(--cc-accent-soft); border-radius: 4px; padding: 1px 5px; }
+      .cc-rollback-warning { display: flex; align-items: flex-start; gap: 7px; padding: 9px 10px; border: 1px solid color-mix(in srgb, var(--cc-danger) 35%, var(--cc-line)); border-radius: 8px; background: var(--cc-danger-soft); color: var(--cc-danger); font-size: 11px; line-height: 1.55; }
+      .cc-rollback-warning > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+      .cc-rollback-warning strong { font-size: 11.5px; }
+      .cc-rollback-note { padding: 8px 10px; border-radius: 8px; background: var(--cc-sunken); color: var(--cc-muted); font-size: 11px; line-height: 1.55; }
       .cc-diverged-card { width: min(580px, 94%); }
       .cc-diverged-body { padding: 13px 15px; display: flex; flex-direction: column; gap: 11px; overflow: auto; flex: 1 1 auto; min-height: 0; }
       .cc-diverged-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }

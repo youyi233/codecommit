@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.63.0] - 2026-12-18
+
+### Added
+
+- **提交记录右键回滚**：在「提交记录」里右键任意提交，弹出「回滚提交」对话框，会先检查仓库状态，给出可用的回滚方式与不可用原因：
+  - **撤销改动（新建反向提交）**：`git revert`，不改写历史，适合已推送的提交；冲突时进入冲突页继续处理。
+  - **撤销此次提交（改动保留到工作区）**：仅未推送的最新提交可用，`git reset --mixed HEAD~1`，改动留在工作区。
+  - **回滚到此提交（之后改动保留在工作区）**：`git reset --soft <hash>`，之后提交的改动变成暂存区改动；要求工作区无未提交的跟踪文件改动。
+  - **回滚到此提交（丢弃之后的提交）**：`git reset --hard <hash>`，执行前自动创建 `codecommit-backup-<时间>` 备份分支，并先 `git stash --include-untracked` 保留未提交改动；只回滚本地不强推。
+  - 安全限制：提交不在当前分支、存在进行中的变基/合并/优选/回滚、合并提交无法 revert、根提交无法撤销、最新提交已推送时不能改写历史，都会禁用对应选项并给出提示。
+  - 新增 `lib/git.js` 的 `gitCommitRollbackPlan` / `gitRollbackCommit`，服务层 `rollbackPlan` / `rollbackCommit`，路由 `POST /commit-rollback/plan`、`POST /commit-rollback`。
+  - 新增 `test/git-rollback.test.js` 6 项测试覆盖四种回滚方式、冲突处理、备份分支/自动暂存、跨分支与已推送限制及服务层调用。
+
 ## [1.62.0] - 2026-12-18
 
 ### Added
