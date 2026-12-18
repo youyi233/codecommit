@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.68.0] - 2026-12-18
+
+### Added
+
+- **三方 JAR 包新增「已选清单」侧栏**：勾选依赖后，列表右侧会出现一份已选小清单，逐项显示
+  `artifactId` 与所选版本，每项带 **去除** 按钮可单独移除；未缓存的版本以警示色标出，头部显示已选数量与体积。
+- 搜索/过滤只影响下方依赖列表，已选清单不受影响：换个关键词继续勾选时，之前勾的依赖仍留在清单里；
+  底部 **打包到更新包** 始终只打包这份已选清单的内容。
+- 清空勾选、切换工作区或重新检测后已选清单自动同步；窄屏（≤1080px）下清单折到列表上方显示。
+- 纯前端改动（`client.js`），刷新/重开窗口即可生效。
+
 ## [1.67.0] - 2026-12-18
 
 ### Changed

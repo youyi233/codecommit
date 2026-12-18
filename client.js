@@ -1832,6 +1832,37 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // 已选清单：搜索过滤只影响下面的列表，勾选结果始终留在这里，
+      // 打包也直接以这份清单为准，切换关键词不会丢选择。
+      function renderSelectedTray() {
+        if (selectedRows.length === 0) return null
+        return h('aside', { className: 'cc-third-tray', 'aria-label': '已选清单' },
+          h('div', { className: 'cc-third-tray-head' },
+            h('strong', null, `已选清单（${formatCount(selectedRows.length)}）`),
+            h('span', null, selectedMissing > 0 ? `${selectedMissing} 个未缓存` : formatBytes(selectedBytes))),
+          h('div', { className: 'cc-third-tray-list' },
+            selectedRows.map(row => {
+              const version = chosenVersion(row.dep)
+              const installed = Boolean(row.info?.installed)
+              return h('div', {
+                key: row.dep.id,
+                className: 'cc-third-tray-item' + (installed ? '' : ' is-missing'),
+                title: `${row.dep.groupId}:${row.dep.artifactId}:${version}`,
+              },
+              h('div', { className: 'cc-third-tray-main' },
+                h('strong', null, row.dep.artifactId),
+                h('span', null, version)),
+              h('button', {
+                type: 'button',
+                className: 'cc-third-tray-remove',
+                disabled: Boolean(packing),
+                title: `从已选清单去除 ${row.dep.artifactId}`,
+                'aria-label': `去除 ${row.dep.artifactId}`,
+                onClick: () => toggleDep(row.dep.id),
+              }, '去除'))
+            })))
+      }
+
       const selectedDeps = dependencies.filter(dep => selected.has(dep.id))
       const selectedRows = selectedDeps.map(dep => ({ dep, info: versionInfo(dep) }))
       const selectedReady = selectedRows.filter(row => row.info?.installed)
@@ -2008,6 +2039,8 @@ window.__ModuleLoader__.load({
                     data.requirementUnmetCount > 0
                       ? stat('要求未满足', data.requirementUnmetCount, 'bad')
                       : null),
+                  h('div', { className: 'cc-third-body' + (selected.size > 0 ? ' has-pick' : '') },
+                    h('div', { className: 'cc-third-main' },
                   h('div', { className: 'cc-third-toolbar' },
                     h('label', { className: 'cc-search cc-third-search' },
                       h(Icon, { name: 'search', size: 15 }),
@@ -2080,7 +2113,8 @@ window.__ModuleLoader__.load({
                         h('span', null, '版本'),
                         h('span', null, '状态'),
                         h('span', null, '操作')),
-                      filtered.map(renderRow)),
+                      filtered.map(renderRow))),
+                    renderSelectedTray()),
                   h('div', { className: 'cc-third-packbar' },
                     h('div', { className: 'cc-third-packinfo' },
                       h('strong', null, selected.size > 0
@@ -12488,6 +12522,23 @@ window.__ModuleLoader__.load({
       .cc-third-stat[data-tone=accent] strong { color: var(--cc-accent); }
       .cc-third-stat[data-tone=ok] strong { color: var(--cc-ok); }
       .cc-third-stat[data-tone=bad] strong { color: var(--cc-danger); }
+      .cc-third-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+      .cc-third-body.has-pick { grid-template-columns: minmax(0, 1fr) 232px; }
+      .cc-third-main { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+      .cc-third-tray { position: sticky; top: 12px; align-self: start; display: flex; flex-direction: column; max-height: min(340px, calc(100vh - 180px)); border: 1px solid var(--cc-line); border-radius: 11px; background: var(--cc-raised); overflow: hidden; box-shadow: 0 4px 16px rgba(15,23,42,.06); }
+      .cc-third-tray-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--cc-line); background: var(--cc-sunken); }
+      .cc-third-tray-head strong { font-size: 11.5px; font-weight: 650; white-space: nowrap; }
+      .cc-third-tray-head span { color: var(--cc-muted); font-size: 10px; white-space: nowrap; }
+      .cc-third-tray-list { display: flex; flex-direction: column; gap: 2px; padding: 4px; overflow-y: auto; }
+      .cc-third-tray-item { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 7px; }
+      .cc-third-tray-item:hover { background: color-mix(in srgb, var(--cc-ink) 4%, transparent); }
+      .cc-third-tray-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+      .cc-third-tray-main strong { font-size: 11.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-third-tray-main span { font: 10px/1.4 Consolas, "Cascadia Code", monospace; color: var(--cc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-third-tray-item.is-missing .cc-third-tray-main span { color: var(--cc-warn); }
+      .cc-third-tray-remove { flex: none; border: 1px solid var(--cc-line); background: transparent; color: var(--cc-muted); border-radius: 5px; padding: 1px 6px; font-size: 10px; line-height: 1.5; cursor: pointer; white-space: nowrap; }
+      .cc-third-tray-remove:hover:not(:disabled) { color: var(--cc-danger); border-color: color-mix(in srgb, var(--cc-danger) 40%, var(--cc-line)); background: var(--cc-danger-soft); }
+      .cc-third-tray-remove:disabled { opacity: .5; cursor: not-allowed; }
       .cc-third-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
       .cc-third-search { flex: 1 1 260px; max-width: 460px; height: 32px; }
       .cc-third-pickall { display: inline-flex; align-items: center; gap: 6px; color: var(--cc-muted); font-size: 11.5px; cursor: pointer; user-select: none; }
@@ -12571,6 +12622,10 @@ window.__ModuleLoader__.load({
       .cc-pull-ver.is-latest .cc-pull-tag { background: color-mix(in srgb, var(--cc-accent) 16%, transparent); color: var(--cc-accent); }
       .cc-pull-tag-pick { background: var(--cc-accent) !important; color: #fff !important; }
       .cc-pull-more { font-size: 10.5px; color: var(--cc-faint); align-self: center; }
+      @media (max-width: 1080px) {
+        .cc-third-body.has-pick { grid-template-columns: minmax(0, 1fr); }
+        .cc-third-tray { position: static; order: -1; max-height: 210px; }
+      }
       @media (max-width: 760px) {
         .cc-third-listhead { display: none; }
         .cc-third-row { grid-template-columns: 18px 26px minmax(0, 1fr) 64px; row-gap: 7px; }
