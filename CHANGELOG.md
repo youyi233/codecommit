@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.64.0] - 2026-12-18
+
+### Added
+
+- **三方 jar 包支持识别构建时间、重新拉取最新 jar 与版本/构建时间要求检查**：
+  - 新增 `readJarBuildInfo`（`lib/third-party-jars.js`）：读取 jar 内 `META-INF/MANIFEST.MF` 的
+    `Build-Time` 等构建时间字段，依次回退 `build-info.properties`、`pom.properties` 生成时间注释、
+    jar 条目时间；支持 `yyyy-MM-dd HH:mm:ss.SSS`、ISO 8601（带时区）、Java `Date.toString()`、
+    时间戳与 `yyyyMMdd-HHmmss` 等格式，`jar-source.js` 的 zip 索引补充条目时间字段。
+  - 扫描结果中每个已缓存版本附带构建时间、来源、Git 提交与分支；页面在版本下拉框下方显示构建时间。
+  - 新增 `pullLatestThirdPartyJar`、`resolveRemoteRepositories`、`parseMavenSettings`、
+    `parsePomRepositories`：从 settings.xml / pom.xml 收集远程仓库并应用镜像、读取明文账号密码或 URL
+    凭据，无配置时回退 Maven Central；查询 `maven-metadata.xml` 自动升级到最新版本，同版本重新下载并
+    校验 `.sha1`，远程重新构建过则覆盖本地 jar 与 pom，否则返回「已是最新」。
+  - 新增依赖要求规则（`~/.dsh-codecommit/third-party-requirements.json`）：可为依赖设置最低版本和
+    最早构建时间（如 `epoint-sso-authenticator` 版本 ≥ `3.3.2-sp1` 且构建时间不早于
+    `2026-10-12 11:23:12`）；列出「满足 / 不满足 / 未缓存」徽标、不满足原因和顶部统计，「设置要求」
+    弹窗可保存或删除规则。
+  - 前端三方 jar 页面每行新增 **拉取最新**、**设置要求** 按钮和构建时间显示；路由新增
+    `POST /thirdparty-jars/pull`、`POST /thirdparty-jars/requirements`；服务层新增 `pullThirdParty`、
+    `thirdPartyRequirements`。
+  - 新增 `test/third-party-build-pull.test.js` 6 项测试：时间格式解析、jar 构建时间识别与回退、要求
+    合规检查、规则保存/删除/校验、远程仓库与镜像解析、同版本重新构建覆盖与升级到新版本。
+
 ## [1.63.0] - 2026-12-18
 
 ### Added

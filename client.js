@@ -541,6 +541,15 @@ window.__ModuleLoader__.load({
       return `${number >= 10 ? number.toFixed(0) : number.toFixed(1)} ${units[unit]}`
     }
 
+    /** Local `YYYY-MM-DD HH:mm:ss.SSS` text for a build timestamp. */
+    function formatBuildTime(ms) {
+      if (!Number.isFinite(ms)) return ''
+      const date = new Date(ms)
+      const pad = (value, width = 2) => String(value).padStart(width, '0')
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+        + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`
+    }
+
     /** Local-date string (`YYYY-MM-DD`) for today minus the given months. */
     function monthsAgo(months) {
       const now = new Date()
@@ -1439,6 +1448,8 @@ window.__ModuleLoader__.load({
       const [selected, setSelected] = useRemembered('third.selected', () => new Set())
       const [chosenVersions, setChosenVersions] = useRemembered('third.versions', () => ({}))
       const [packing, setPacking] = useRemembered('third.packing', '')
+      const [pulling, setPulling] = useRemembered('third.pulling', '')
+      const [reqEdit, setReqEdit] = useRemembered('third.reqEdit', null)
       const [note, setNote] = useRemembered('third.note', null)
       const [reloadTick, setReloadTick] = useState(0)
       const firstLoad = useRef(true)
@@ -1459,6 +1470,8 @@ window.__ModuleLoader__.load({
           setQuery('')
           setNote(null)
           setError('')
+          setPulling('')
+          setReqEdit(null)
         } else if (firstLoad.current) {
           // Coming back to the tab or remounting after a plugin switch keeps
           // the detected list, search and ticks until 重新检测 is clicked.
@@ -1467,6 +1480,9 @@ window.__ModuleLoader__.load({
             // A refresh interrupted by the unmount left `loading` stuck; the
             // old result is still valid, so settle back to idle.
             if (rememberedState.get('third.loading')) setLoading(false)
+            if (rememberedState.get('third.pulling')) setPulling('')
+            const pendingReq = rememberedState.get('third.reqEdit')
+            if (pendingReq?.saving) setReqEdit({ ...pendingReq, saving: false })
             return undefined
           }
         }
@@ -1569,8 +1585,114 @@ window.__ModuleLoader__.load({
         setSelected(new Set())
       }
 
+      useEffect(() => {
+        if (!reqEdit) return undefined
+        const onKey = event => {
+          if (event.key === 'Escape' && !reqEdit.saving) setReqEdit(null)
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [Boolean(reqEdit), reqEdit?.saving])
+
+      function openRequirement(dep) {
+        const rule = dep.requirement
+        setReqEdit({
+          groupId: dep.groupId,
+          artifactId: dep.artifactId,
+          minVersion: rule?.minVersion || '',
+          minBuiltAt: rule?.minBuiltAt || '',
+          saving: false,
+          error: '',
+        })
+      }
+
+      function updateReqEdit(patch) {
+        setReqEdit(current => (current ? { ...current, ...patch } : current))
+      }
+
+      async function saveRequirement() {
+        if (!reqEdit || reqEdit.saving) return
+        const minVersion = reqEdit.minVersion.trim()
+        const minBuiltAt = reqEdit.minBuiltAt.trim()
+        if (!minVersion && !minBuiltAt) {
+          updateReqEdit({ error: '请至少填写最低版本或最早构建时间中的一个。' })
+          return
+        }
+        updateReqEdit({ saving: true, error: '' })
+        try {
+          await api('/thirdparty-jars/requirements', {
+            groupId: reqEdit.groupId,
+            artifactId: reqEdit.artifactId,
+            minVersion,
+            minBuiltAt,
+          })
+          const label = reqEdit.artifactId
+          setReqEdit(null)
+          setReloadTick(tick => tick + 1)
+          showToast?.(`已保存 ${label} 的依赖要求`, 'success')
+        } catch (saveError) {
+          updateReqEdit({ saving: false, error: saveError.message })
+        }
+      }
+
+      async function removeRequirement() {
+        if (!reqEdit || reqEdit.saving) return
+        updateReqEdit({ saving: true, error: '' })
+        try {
+          await api('/thirdparty-jars/requirements', {
+            groupId: reqEdit.groupId,
+            artifactId: reqEdit.artifactId,
+            remove: true,
+          })
+          const label = reqEdit.artifactId
+          setReqEdit(null)
+          setReloadTick(tick => tick + 1)
+          showToast?.(`已删除 ${label} 的依赖要求`, 'success')
+        } catch (removeError) {
+          updateReqEdit({ saving: false, error: removeError.message })
+        }
+      }
+
+      async function pullLatest(dep) {
+        if (pulling || packing) return
+        const version = chosenVersion(dep)
+        setPulling(dep.id)
+        setNote({ tone: 'ok', text: `正在从远程仓库拉取 ${dep.artifactId} 的最新 jar…` })
+        try {
+          const result = await api('/thirdparty-jars/pull', {
+            workspace,
+            groupId: dep.groupId,
+            artifactId: dep.artifactId,
+            version,
+          })
+          const buildText = result.builtAtText || (result.builtAt != null ? formatBuildTime(result.builtAt) : '')
+          const head = result.upToDate
+            ? `${dep.artifactId}:${result.version} 已是最新（与远程 sha1 一致）`
+            : result.upgraded
+              ? `已更新 ${dep.artifactId}：${result.requestedVersion || '本地版本'} → ${result.version}`
+              : `已重新拉取 ${dep.artifactId}:${result.version}`
+          const parts = [head]
+          parts.push(buildText ? `构建时间 ${buildText}${result.buildSource ? `（${result.buildSource}）` : ''}` : '未识别到构建时间')
+          if (result.warnings?.length) parts.push(result.warnings[0])
+          setNote({ tone: 'ok', text: parts.join(' · '), path: result.path })
+          showToast?.(
+            result.upToDate
+              ? `${dep.artifactId}:${result.version} 已是最新`
+              : `已拉取 ${dep.artifactId}:${result.version}${buildText ? `（构建 ${buildText}）` : ''}`,
+            'success',
+          )
+          setChosenVersions(current => ({ ...current, [dep.id]: result.version }))
+          setReloadTick(tick => tick + 1)
+        } catch (pullError) {
+          setNote({ tone: 'error', text: `拉取失败：${pullError.message}` })
+          showToast?.(`拉取失败：${pullError.message}`, 'error')
+        } finally {
+          setPulling('')
+        }
+      }
+
       async function pack(list, label) {
-        if (list.length === 0 || packing) return
+        if (list.length === 0 || packing || pulling) return
         const items = list.map(dep => ({
           groupId: dep.groupId,
           artifactId: dep.artifactId,
@@ -1632,10 +1754,20 @@ window.__ModuleLoader__.load({
         const info = versionInfo(dep)
         const picked = chosenVersion(dep)
         const installed = Boolean(info?.installed)
-        const rowLabel = `third:${dep.id}`
+        const busy = Boolean(packing) || Boolean(pulling)
+        const buildText = info?.builtAtText
+          || (info?.builtAt != null ? formatBuildTime(info.builtAt) : '')
+        const buildTitle = [
+          '构建时间读取 jar 内的构建信息',
+          info?.buildSource ? `来源：${info.buildSource}` : '',
+          info?.buildCommit ? `Git：${info.buildCommit}${info.buildBranch ? ` (${info.buildBranch})` : ''}` : '',
+        ].filter(Boolean).join(' · ')
+        const req = dep.requirement
+        const comp = info?.compliance || null
+        const unmet = Boolean(req && installed && comp && !comp.ok)
         return h('div', {
           key: dep.id,
-          className: 'cc-third-row' + (checked ? ' is-checked' : ''),
+          className: 'cc-third-row' + (checked ? ' is-checked' : '') + (unmet ? ' is-unmet' : ''),
         },
         h('label', { className: 'cc-third-check', title: checked ? '取消勾选' : '勾选以打包' },
           h('input', {
@@ -1650,7 +1782,14 @@ window.__ModuleLoader__.load({
             h('strong', { title: dep.id }, dep.artifactId),
             (dep.scopes || []).filter(scope => scope !== 'compile').map(scope => (
               h('span', { key: scope, className: 'cc-third-tag' }, scope)
-            ))),
+            )),
+            h('button', {
+              type: 'button',
+              className: 'cc-third-reqbtn' + (req ? ' is-set' : '') + (unmet ? ' is-bad' : ''),
+              disabled: busy,
+              title: req ? '修改这条依赖的版本/构建时间要求' : '为这条依赖设置最低版本/最早构建时间要求',
+              onClick: () => openRequirement(dep),
+            }, req ? '要求' : '设置要求')),
           h('div', { className: 'cc-third-coords', title: dep.groupId }, dep.groupId),
           h('div', { className: 'cc-third-repos' },
             (dep.repos || []).slice(0, 3).map(repo => (
@@ -1661,7 +1800,23 @@ window.__ModuleLoader__.load({
               : null,
             dep.declaredVersions.length
               ? h('span', { className: 'cc-third-declared', title: 'pom.xml 声明的版本' }, `声明 ${dep.declaredVersions.join(' / ')}`)
-              : h('span', { className: 'cc-third-declared is-muted' }, '未声明版本'))),
+              : h('span', { className: 'cc-third-declared is-muted' }, '未声明版本')),
+          req
+            ? h('div', { className: 'cc-third-reqline' },
+              h('span', { className: 'cc-third-reqtext' },
+                `要求 ${[
+                  req.minVersion ? `版本 ≥ ${req.minVersion}` : '',
+                  req.minBuiltAtText || req.minBuiltAt ? `构建 ≥ ${req.minBuiltAtText || req.minBuiltAt}` : '',
+                ].filter(Boolean).join(' · ')}`),
+              installed
+                ? (comp?.ok
+                  ? h('span', { className: 'cc-third-reqbadge is-ok' }, '满足')
+                  : h('span', { className: 'cc-third-reqbadge is-bad', title: (comp?.reasons || []).join('；') }, '不满足'))
+                : h('span', { className: 'cc-third-reqbadge is-muted' }, '未缓存'))
+            : null,
+          req && installed && comp && !comp.ok && comp.reasons?.length
+            ? h('div', { className: 'cc-third-reqwhy', title: comp.reasons.join('；') }, comp.reasons.join('；'))
+            : null),
         h('div', { className: 'cc-third-version' },
           h('select', {
             className: 'cc-third-select',
@@ -1669,20 +1824,36 @@ window.__ModuleLoader__.load({
             onChange: event => setChosenVersions(current => ({ ...current, [dep.id]: event.target.value })),
             'aria-label': `${dep.artifactId} 版本`,
             title: '选择要打包的版本',
-            disabled: packing === 'selected' || packing === `single:${dep.id}`,
+            disabled: busy || packing === `single:${dep.id}`,
           }, dep.versions.map(item => h('option', { key: item.version, value: item.version },
-            `${item.version}${item.declared ? ' · 声明' : ''}${item.installed ? ' · 本地' : ' · 未缓存'}`)))),
+            `${item.version}${item.declared ? ' · 声明' : ''}${item.installed ? ' · 本地' : ' · 未缓存'}`))),
+          installed
+            ? h('div', {
+              className: 'cc-third-build' + (buildText ? '' : ' is-unknown'),
+              title: buildTitle,
+            },
+            h('span', null, '构建'),
+            h('strong', null, buildText || '未识别到构建时间'))
+            : null),
         h('div', { className: 'cc-third-status' },
           installed
             ? h('span', { className: 'cc-third-state is-ok', title: `${formatBytes(info?.size || 0)} · 本地 Maven 仓库已有` }, '本地')
             : h('span', { className: 'cc-third-state is-missing', title: '本地 Maven 仓库没有这个版本的 jar' }, '未缓存')),
-        h('button', {
-          type: 'button',
-          className: 'cc-btn cc-btn-default cc-btn-sm',
-          disabled: Boolean(packing) || !installed,
-          title: installed ? '只把这个 jar 打包到桌面' : '本地 Maven 仓库没有这个版本的 jar',
-          onClick: () => { void pack([dep], `single:${dep.id}`) },
-        }, packing === `single:${dep.id}` ? '打包中…' : '打包'))
+        h('div', { className: 'cc-third-actions' },
+          h('button', {
+            type: 'button',
+            className: 'cc-btn cc-btn-default cc-btn-sm',
+            disabled: busy,
+            title: '从远程 Maven 仓库重新拉取最新版本；同版本会重新下载并比对 sha1，获取最新构建',
+            onClick: () => { void pullLatest(dep) },
+          }, pulling === dep.id ? '拉取中…' : '拉取最新'),
+          h('button', {
+            type: 'button',
+            className: 'cc-btn cc-btn-default cc-btn-sm',
+            disabled: busy || !installed,
+            title: installed ? '只把这个 jar 打包到桌面' : '本地 Maven 仓库没有这个版本的 jar',
+            onClick: () => { void pack([dep], `single:${dep.id}`) },
+          }, packing === `single:${dep.id}` ? '打包中…' : '打包')))
       }
 
       return h('div', { className: 'cc-third-page' },
@@ -1731,7 +1902,13 @@ window.__ModuleLoader__.load({
                     stat('本地可用', data.installedCount, 'ok'),
                     stat('POM 文件', data.pomCount),
                     stat('检测仓库', data.repoCount),
-                    stat('内部模块已忽略', data.internalArtifactCount)),
+                    stat('内部模块已忽略', data.internalArtifactCount),
+                    data.requirementCount
+                      ? stat('依赖要求', data.requirementCount, data.requirementUnmetCount ? 'bad' : 'accent')
+                      : null,
+                    data.requirementUnmetCount > 0
+                      ? stat('要求未满足', data.requirementUnmetCount, 'bad')
+                      : null),
                   h('div', { className: 'cc-third-toolbar' },
                     h('label', { className: 'cc-search cc-third-search' },
                       h(Icon, { name: 'search', size: 15 }),
@@ -1827,12 +2004,77 @@ window.__ModuleLoader__.load({
                       h(Button, {
                         tone: 'primary',
                         icon: 'download',
-                        disabled: selected.size === 0 || Boolean(packing),
+                        disabled: selected.size === 0 || Boolean(packing) || Boolean(pulling),
                         onClick: () => { void pack(selectedDeps, 'selected') },
                       }, packing === 'selected'
                         ? '打包中…'
                         : `打包到桌面${selected.size > 0 ? `（${formatCount(selected.size)}）` : ''}`))))
-                : null)
+                : null,
+        reqEdit
+          ? h('div', {
+            className: 'cc-overlay',
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-label': '设置依赖要求',
+            onClick: event => { if (event.target === event.currentTarget && !reqEdit.saving) setReqEdit(null) },
+          },
+          h('div', { className: 'cc-overlay-card cc-req-card' },
+            h('div', { className: 'cc-overlay-head' },
+              h('div', null,
+                h('strong', null, '设置依赖要求'),
+                h('p', null, `${reqEdit.groupId}:${reqEdit.artifactId} · 版本必须 ≥ 最低版本，构建时间不早于最早构建时间`)),
+              h('button', {
+                type: 'button',
+                className: 'cc-icon-btn',
+                disabled: reqEdit.saving,
+                onClick: () => { if (!reqEdit.saving) setReqEdit(null) },
+                'aria-label': '关闭依赖要求设置',
+              }, h(Icon, { name: 'close', size: 17 }))),
+            h('div', { className: 'cc-req-body' },
+              h('label', { className: 'cc-req-field' },
+                h('span', null, '最低版本（≥）'),
+                h('input', {
+                  type: 'text',
+                  value: reqEdit.minVersion,
+                  placeholder: '例如 3.3.2-sp1；留空表示不限版本',
+                  spellCheck: false,
+                  onChange: event => updateReqEdit({ minVersion: event.target.value, error: '' }),
+                })),
+              h('label', { className: 'cc-req-field' },
+                h('span', null, '最早构建时间（不早于）'),
+                h('input', {
+                  type: 'text',
+                  value: reqEdit.minBuiltAt,
+                  placeholder: '例如 2026-10-12 11:23:12；留空表示不限构建时间',
+                  spellCheck: false,
+                  onChange: event => updateReqEdit({ minBuiltAt: event.target.value, error: '' }),
+                })),
+              h('p', { className: 'cc-req-hint' },
+                '构建时间优先读取 jar 内 MANIFEST.MF 的 Build-Time，其次 build-info.properties、pom.properties、jar 条目时间；比较按本机本地时间。'),
+              reqEdit.error
+                ? h('p', { className: 'cc-req-error', role: 'alert' }, reqEdit.error)
+                : null),
+            h('div', { className: 'cc-maven-footer' },
+              h('span', { className: 'cc-muted' }, '要求保存在本机 ~/.dsh-codecommit/third-party-requirements.json'),
+              h('div', { className: 'cc-inline-actions' },
+                dependencies.some(dep => dep.id === `${reqEdit.groupId}:${reqEdit.artifactId}` && dep.requirement)
+                  ? h('button', {
+                    type: 'button',
+                    className: 'cc-btn cc-btn-default',
+                    disabled: reqEdit.saving,
+                    onClick: () => { void removeRequirement() },
+                  }, '删除要求')
+                  : null,
+                h(Button, {
+                  disabled: reqEdit.saving,
+                  onClick: () => { if (!reqEdit.saving) setReqEdit(null) },
+                }, '取消'),
+                h(Button, {
+                  tone: 'primary',
+                  disabled: reqEdit.saving,
+                  onClick: () => { void saveRequirement() },
+                }, reqEdit.saving ? '保存中…' : '保存要求')))))
+          : null)
     }
 
     function Panel() {
@@ -11978,6 +12220,7 @@ window.__ModuleLoader__.load({
       .cc-third-stat span { font-size: 11px; color: var(--cc-muted); }
       .cc-third-stat[data-tone=accent] strong { color: var(--cc-accent); }
       .cc-third-stat[data-tone=ok] strong { color: var(--cc-ok); }
+      .cc-third-stat[data-tone=bad] strong { color: var(--cc-danger); }
       .cc-third-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
       .cc-third-search { flex: 1 1 260px; max-width: 460px; height: 32px; }
       .cc-third-pickall { display: inline-flex; align-items: center; gap: 6px; color: var(--cc-muted); font-size: 11.5px; cursor: pointer; user-select: none; }
@@ -11985,7 +12228,7 @@ window.__ModuleLoader__.load({
       .cc-third-note { margin: 0; align-items: center; }
       .cc-third-warn { margin: 0; background: var(--cc-warn-soft); }
       .cc-third-list { border: 1px solid var(--cc-line); border-radius: 11px; background: var(--cc-raised); overflow: hidden; }
-      .cc-third-listhead, .cc-third-row { display: grid; grid-template-columns: 18px 26px minmax(0, 1fr) 215px 64px 66px; align-items: center; gap: 8px; padding: 0 12px; }
+      .cc-third-listhead, .cc-third-row { display: grid; grid-template-columns: 18px 26px minmax(0, 1fr) 215px 64px 134px; align-items: center; gap: 8px; padding: 0 12px; }
       .cc-third-listhead { min-height: 30px; background: var(--cc-sunken); border-bottom: 1px solid var(--cc-line); color: var(--cc-faint); font-size: 10.5px; font-weight: 650; }
       .cc-third-row { min-height: 58px; padding-top: 7px; padding-bottom: 7px; border-bottom: 1px solid var(--cc-line); }
       .cc-third-row:last-child { border-bottom: 0; }
@@ -11996,17 +12239,36 @@ window.__ModuleLoader__.load({
       .cc-third-icon { width: 26px; height: 26px; border-radius: 7px; background: var(--cc-accent-soft); color: var(--cc-accent); display: inline-flex; align-items: center; justify-content: center; }
       .cc-third-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
       .cc-third-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
-      .cc-third-title strong { font-size: 12.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-third-title strong { font-size: 12.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+      .cc-third-reqbtn { margin-left: auto; flex: none; border: 1px solid var(--cc-line); background: transparent; color: var(--cc-faint); border-radius: 5px; padding: 1px 5px; font-size: 9.5px; line-height: 1.45; cursor: pointer; white-space: nowrap; }
+      .cc-third-reqbtn:hover:not(:disabled) { color: var(--cc-accent); border-color: color-mix(in srgb, var(--cc-accent) 40%, var(--cc-line)); }
+      .cc-third-reqbtn.is-set { color: var(--cc-accent); border-color: color-mix(in srgb, var(--cc-accent) 35%, var(--cc-line)); background: var(--cc-accent-soft); }
+      .cc-third-reqbtn.is-bad { color: var(--cc-danger); border-color: color-mix(in srgb, var(--cc-danger) 40%, var(--cc-line)); background: var(--cc-danger-soft); }
+      .cc-third-reqbtn:disabled { opacity: .5; cursor: not-allowed; }
       .cc-third-tag { flex: none; font-size: 9.5px; font-weight: 700; color: var(--cc-warn); background: var(--cc-warn-soft); border-radius: 4px; padding: 1px 5px; }
       .cc-third-coords { color: var(--cc-muted); font: 10.5px/1.35 Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .cc-third-repos { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-width: 0; }
       .cc-third-repo, .cc-third-more { font-size: 10px; color: var(--cc-faint); background: var(--cc-sunken); border: 1px solid var(--cc-line); border-radius: 4px; padding: 1px 5px; white-space: nowrap; }
       .cc-third-declared { color: var(--cc-info); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
       .cc-third-declared.is-muted { color: var(--cc-faint); }
-      .cc-third-version { min-width: 0; }
+      .cc-third-reqline { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 10px; line-height: 1.45; }
+      .cc-third-reqtext { color: var(--cc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+      .cc-third-reqbadge { flex: none; font-size: 9.5px; font-weight: 700; border-radius: 999px; padding: 1px 6px; white-space: nowrap; }
+      .cc-third-reqbadge.is-ok { color: var(--cc-ok); background: var(--cc-ok-soft); }
+      .cc-third-reqbadge.is-bad { color: var(--cc-danger); background: var(--cc-danger-soft); }
+      .cc-third-reqbadge.is-muted { color: var(--cc-faint); background: var(--cc-sunken); }
+      .cc-third-reqwhy { font-size: 10px; line-height: 1.45; color: var(--cc-danger); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-third-row.is-unmet { background: color-mix(in srgb, var(--cc-danger) 4%, transparent); }
+      .cc-third-row.is-unmet:hover { background: color-mix(in srgb, var(--cc-danger) 6%, transparent); }
+      .cc-third-version { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+      .cc-third-build { display: flex; align-items: baseline; gap: 4px; min-width: 0; padding: 0 2px; font-size: 9.5px; line-height: 1.4; color: var(--cc-faint); white-space: nowrap; overflow: hidden; }
+      .cc-third-build strong { font: 600 9.5px/1.4 Consolas, "Cascadia Code", monospace; color: var(--cc-muted); overflow: hidden; text-overflow: ellipsis; }
+      .cc-third-build.is-unknown strong { color: var(--cc-faint); font-family: inherit; font-weight: 500; }
       .cc-third-select { width: 100%; height: 27px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); color: var(--cc-ink); font-size: 11.5px; padding: 0 6px; outline: none; color-scheme: light dark; }
       .cc-third-select:focus-visible { border-color: var(--cc-accent); box-shadow: 0 0 0 2px var(--cc-accent-soft); }
       .cc-third-status { display: flex; justify-content: flex-start; }
+      .cc-third-actions { display: flex; align-items: center; justify-content: flex-end; gap: 5px; min-width: 0; }
+      .cc-third-actions .cc-btn { padding-left: 8px; padding-right: 8px; white-space: nowrap; flex: none; }
       .cc-third-state { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 10px; font-weight: 700; white-space: nowrap; }
       .cc-third-state.is-ok { color: var(--cc-ok); background: var(--cc-ok-soft); }
       .cc-third-state.is-missing { color: var(--cc-warn); background: var(--cc-warn-soft); }
@@ -12015,12 +12277,19 @@ window.__ModuleLoader__.load({
       .cc-third-packinfo strong { font-size: 12.5px; }
       .cc-third-packinfo span { color: var(--cc-muted); font-size: 11px; line-height: 1.4; }
       .cc-third-packactions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      .cc-req-card { width: min(560px, 94%); }
+      .cc-req-body { padding: 13px 15px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+      .cc-req-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--cc-muted); }
+      .cc-req-field input { height: 30px; padding: 0 9px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); color: var(--cc-ink); font: 11.5px/1.4 Consolas, "Cascadia Code", monospace; outline: none; }
+      .cc-req-field input:focus-visible { border-color: var(--cc-accent); box-shadow: 0 0 0 2px var(--cc-accent-soft); }
+      .cc-req-hint { margin: 0; color: var(--cc-faint); font-size: 10.5px; line-height: 1.55; }
+      .cc-req-error { margin: 0; padding: 7px 9px; border-radius: 7px; background: var(--cc-danger-soft); color: var(--cc-danger); font-size: 11px; line-height: 1.45; }
       @media (max-width: 760px) {
         .cc-third-listhead { display: none; }
         .cc-third-row { grid-template-columns: 18px 26px minmax(0, 1fr) 64px; row-gap: 7px; }
         .cc-third-version { grid-column: 3 / 5; }
-        .cc-third-status { grid-column: 3; }
-        .cc-third-row > .cc-btn { grid-column: 4; }
+        .cc-third-status { grid-column: 4; }
+        .cc-third-actions { grid-column: 3 / 5; justify-content: flex-start; }
       }
       .cc-branch-card { width: min(560px, 94%); }
       .cc-batch-branch-card { width: min(680px, 94%); }

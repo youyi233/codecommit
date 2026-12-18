@@ -134,7 +134,7 @@ async function fixture() {
 test('scans POM dependencies, resolves managed/property versions and local repo versions', async () => {
   const { root, workspace, m2, repos } = await fixture()
   try {
-    const result = await scanThirdPartyJars({ workspace, repos, roots: [m2] })
+    const result = await scanThirdPartyJars({ workspace, repos, roots: [m2], requirements: [] })
     assert.equal(result.pomCount, 4)
     assert.equal(result.dependencyCount, 3)
     const byId = new Map(result.dependencies.map(item => [item.id, item]))

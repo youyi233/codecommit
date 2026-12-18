@@ -676,6 +676,30 @@ export function apply(ctx, config = {}) {
     }))
   })
 
+  route('/thirdparty-jars/pull', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.pullThirdParty({
+      workspace: body.workspace,
+      upDepth: body.upDepth,
+      groupId: body.groupId,
+      artifactId: body.artifactId,
+      version: body.version,
+      preferLatest: body.preferLatest,
+    }))
+  })
+
+  route('/thirdparty-jars/requirements', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.thirdPartyRequirements({
+      groupId: body.groupId,
+      artifactId: body.artifactId,
+      minVersion: body.minVersion,
+      minBuiltAt: body.minBuiltAt,
+      note: body.note,
+      remove: body.remove === true,
+    }))
+  })
+
   route('/definition', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.findDefinition({
