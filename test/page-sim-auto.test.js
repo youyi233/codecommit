@@ -96,6 +96,29 @@ test('searches workspace pages by keyword and carries auto-derived fields', asyn
   }
 })
 
+test('skips backup folders and ranks deployable META-INF/resources pages first', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-pagesim-auto-backup-'))
+  try {
+    await makeProject(root)
+    const backup = join(root, 'cherry_backup_20261021', 'resources-orderstat')
+    await mkdir(backup, { recursive: true })
+    await writeFile(join(backup, 'order_stat_cgr_account.html'), '<html><head><title>查看账号统计明细</title></head><body></body></html>', 'utf8')
+    const loose = join(root, 'docs')
+    await mkdir(loose, { recursive: true })
+    await writeFile(join(loose, 'guide.html'), '<html><head><title>手册</title></head><body></body></html>', 'utf8')
+
+    const all = await searchPageSimPages({ workspace: root, query: '' })
+    assert.equal(all.pages.some(page => /cherry_backup/i.test(page.relativePath)), false)
+    assert.equal(all.total, 4)
+    const firstUnready = all.pages.findIndex(page => !page.ready)
+    assert.ok(firstUnready > 0)
+    assert.equal(all.pages.slice(firstUnready).every(page => !page.ready), true)
+    assert.equal(all.pages[0].ready, true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('searches beyond 1600 HTML files in a large workspace instead of truncating early', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-pagesim-auto-many-'))
   try {

@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.71.1] - 2026-12-21
+
+### Fixed
+
+- **页面模拟：搜索结果全是备份目录页面、选中后显示「URL 前缀 未识别」且按钮是灰的**：
+  - 搜索会扫进 `cherry_backup_*`、`backup_old`、`*_bak` 等备份目录，且浅层备份页排在深度较深的真实模块页前面；
+    现在遍历时直接跳过备份目录，并给 `META-INF/resources` 下的可部署页面加排序权重。
+  - 结果列表只显示能一键启动的页面（`ready`），文档、静态页等无法推导访问路径的页面隐藏并提示数量；
+    自动选中优先落到可启动页面。
+  - 自动配置卡片把「URL 前缀 未识别」改成直接显示可访问的「访问路径」，不可启动时用一句人话说明原因。
+
 ## [1.71.0] - 2026-12-21
 
 ### Changed

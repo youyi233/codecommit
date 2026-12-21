@@ -2479,7 +2479,8 @@ window.__ModuleLoader__.load({
         })
         setSelectedPath(current => {
           if (current && pages.some(page => page.absPath === current)) return current
-          return pages[0]?.absPath || ''
+          const firstReady = pages.find(page => page.ready)
+          return firstReady?.absPath || pages[0]?.absPath || ''
         })
       }
 
@@ -2593,6 +2594,11 @@ window.__ModuleLoader__.load({
                 : query
                   ? `没有找到包含「${query}」的页面，换个关键词或直接搜文件名试试。`
                   : '当前工作区里没有找到可模拟的 HTML 页面。',
+            })
+          } else if (!(result.pages || []).some(page => page.ready)) {
+            setNotice({
+              tone: 'error',
+              text: `搜到 ${(result.pages || []).length} 个页面，但都不在 META-INF/resources 这类可访问目录下（可能是文档、静态页或备份），没法一键模拟。换个关键词，或确认页面在模块的 resources 目录里。`,
             })
           } else {
             setNotice(null)
@@ -2722,6 +2728,11 @@ window.__ModuleLoader__.load({
       }
 
       const pages = runtime.pages || []
+      // Pages outside deployable roots (docs, loose static pages, backups) have
+      // no URL prefix and cannot be started with one click; hide them from the
+      // picker so the list only contains startable pages.
+      const visibleResults = (results || []).filter(page => page.ready)
+      const hiddenResultCount = (results || []).length - visibleResults.length
       const selected = (results || []).find(page => page.absPath === selectedPath) || null
       const activePage = pages.find(page => page.file === pageFile) || null
       const basePath = runtime.basePath || form.basePath.trim() || ''
@@ -2825,12 +2836,15 @@ window.__ModuleLoader__.load({
             searchMeta
               ? `范围：${searchMeta.scope} · 共 ${formatCount(searchMeta.total)} 个页面${searchMeta.truncated && searchMeta.total > results.length ? `（显示前 ${results.length} 个）` : ''}${searchMeta.scanTruncated ? ` · 已扫描 ${formatCount(searchMeta.scannedFiles)} 个 HTML，目录较大可能未覆盖全部` : ''}`
               : (workspace ? `当前工作区：${shortPath(workspace)} · 输入关键词后回车即可搜索` : '打开一个工作区后即可搜索页面')),
-          results.length > 0
+          visibleResults.length > 0
             ? h('div', { className: 'cc-sim-results', role: 'listbox', 'aria-label': '页面搜索结果' },
-              results.map(page => renderResult(page)))
+              visibleResults.map(page => renderResult(page)))
             : (searching
               ? h('div', { className: 'cc-sim-searchhint' }, '正在搜索页面…')
               : null)),
+        hiddenResultCount > 0 && visibleResults.length > 0
+          ? h('div', { className: 'cc-sim-searchhint' }, `另有 ${hiddenResultCount} 个页面不在可模拟目录（文档/静态页/备份），已隐藏。`)
+          : null,
         selected
           ? h('section', { className: 'cc-sim-plan', 'aria-label': '自动配置摘要' },
             h('div', { className: 'cc-sim-planinfo' },
@@ -2838,11 +2852,13 @@ window.__ModuleLoader__.load({
                 h(Icon, { name: 'sparkle', size: 14 }),
                 '参数已自动识别，无需手填'),
               h('strong', { className: 'cc-sim-plantitle' }, selected.title || selected.fileName),
-              h('div', { className: 'cc-sim-planmeta' },
-                h('span', null, '目录 ', h('code', null, shortPath(selected.pagesDir))),
-                h('span', null, 'URL 前缀 ', h('code', null, selected.basePath || '未识别')),
-                h('span', null, '接口 ', h('code', null, selected.actions?.length ? selected.actions.join(' / ') : '未检测到')),
-                h('span', null, selected.reuseMock ? '复用已有模拟数据' : '自动生成空模拟数据'))),
+              selected.ready
+                ? h('div', { className: 'cc-sim-planmeta' },
+                  h('span', null, '访问路径 ', h('code', null, `${selected.basePath}/${selected.file || selected.fileName}`)),
+                  h('span', null, '接口 ', h('code', null, selected.actions?.length ? selected.actions.join(' / ') : '未检测到')),
+                  h('span', null, selected.reuseMock ? '复用已有模拟数据' : '自动生成模拟数据（表格先为空）'))
+                : h('div', { className: 'cc-sim-planmeta' },
+                  h('span', null, '这个页面不在可模拟目录里（找不到访问路径），无法一键启动；换一个页面，或在下方「高级设置」里手动填 URL 前缀。'))),
             h(Button, {
               tone: 'primary',
               disabled: Boolean(busy) || searching || !selected.ready,
