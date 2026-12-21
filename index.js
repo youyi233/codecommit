@@ -687,6 +687,16 @@ export function apply(ctx, config = {}) {
       series: body.series,
       global: body.global === true,
       preferLatest: body.preferLatest,
+      fileName: body.fileName,
+    }))
+  })
+
+  route('/thirdparty-jars/search', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.thirdPartySearch({
+      workspace: body.workspace,
+      upDepth: body.upDepth,
+      query: body.query,
     }))
   })
 

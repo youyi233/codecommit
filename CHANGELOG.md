@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.73.0] - 2026-12-21
+
+### Added
+
+- **三方 JAR 包：本地搜索不到时自动到远程仓库里找**：
+  - 搜索关键词在当前 POM 依赖列表里没有匹配（≥ 2 个字符）时，自动在 `settings.xml` / `pom.xml`
+    配置的远程仓库里按名称搜索（Nexus 3 `service/rest/v1/search?name=*关键词*`，兼容 Nexus 2
+    `service/local/lucene/search` 与 Maven Central `search.maven.org`），防抖 350ms，也可点
+    「重新搜索远程」强制刷新。
+  - 远程结果直接列出 `groupId:artifactId`、可用版本、来源仓库和本地是否已缓存；每行可 **拉取**
+    （下载到本地 Maven 仓库）和 **打包**（拉到桌面 `更新包`）。支持用 `groupId:artifactId` 坐标
+    直接查远程 `maven-metadata.xml`，账号 401/403、仓库不支持搜索等情况会明确提示。
+  - 远程只发布了带 classifier 的 jar（如 `scanner-service:1.1.1` 只有 `-all.jar`）时，搜索结果与
+    拉取都会识别并保存为本地标准文件名 `scanner-service-1.1.1.jar`；未指定文件名时标准 jar 404
+    也会自动回退尝试 `-all.jar`，并提示实际下载的文件名。
+  - 新增 `/thirdparty-jars/search` 接口、`searchRemoteThirdPartyDependencies` 与
+    `pullLatestThirdPartyJar` 的 `fileName` 参数；新增对应回归测试。实测 `scanner-service`
+    在 Nexus 找到 `com.epoint:scanner-service`（1.0.0 / 1.1.0 / 1.1.1），拉取 1.1.1 `-all.jar`
+    成功并按标准名落盘。
+
 ## [1.72.1] - 2026-12-21
 
 ### Fixed

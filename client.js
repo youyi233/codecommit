@@ -1461,8 +1461,14 @@ window.__ModuleLoader__.load({
       const [reqEdit, setReqEdit] = useRemembered('third.reqEdit', null)
       const [pullEdit, setPullEdit] = useRemembered('third.pullEdit', null)
       const [note, setNote] = useRemembered('third.note', null)
+      const [remote, setRemote] = useRemembered('third.remote', null)
+      const [remoteLoading, setRemoteLoading] = useRemembered('third.remoteLoading', false)
+      const [remoteError, setRemoteError] = useRemembered('third.remoteError', '')
+      const [remoteChosen, setRemoteChosen] = useRemembered('third.remoteChosen', () => ({}))
       const [reloadTick, setReloadTick] = useState(0)
       const firstLoad = useRef(true)
+      const remoteSeq = useRef(0)
+      const remoteCache = useRef(new Map())
 
       useEffect(() => {
         if (!workspace) {
@@ -1483,6 +1489,12 @@ window.__ModuleLoader__.load({
           setPulling('')
           setReqEdit(null)
           setPullEdit(null)
+          setRemote(null)
+          setRemoteLoading(false)
+          setRemoteError('')
+          setRemoteChosen({})
+          remoteSeq.current += 1
+          remoteCache.current.clear()
         } else if (firstLoad.current) {
           // Coming back to the tab or remounting after a plugin switch keeps
           // the detected list, search and ticks until 重新检测 is clicked.
@@ -1492,6 +1504,7 @@ window.__ModuleLoader__.load({
             // old result is still valid, so settle back to idle.
             if (rememberedState.get('third.loading')) setLoading(false)
             if (rememberedState.get('third.pulling')) setPulling('')
+            if (rememberedState.get('third.remoteLoading')) setRemoteLoading(false)
             const pendingReq = rememberedState.get('third.reqEdit')
             if (pendingReq?.saving) setReqEdit({ ...pendingReq, saving: false })
             const pendingPull = rememberedState.get('third.pullEdit')
@@ -1562,6 +1575,68 @@ window.__ModuleLoader__.load({
       const filteredSelectable = useMemo(() => new Set(filtered.map(dep => dep.id)), [filtered])
       const allFilteredSelected = filtered.length > 0 && filtered.every(dep => selected.has(dep.id))
       const someFilteredSelected = filtered.some(dep => selected.has(dep.id))
+
+      const remoteEligible = keyword.length >= 2
+      const currentRemote = remote && String(remote.query || '').toLowerCase() === keyword ? remote : null
+      const remoteMatches = currentRemote?.matches || []
+
+      async function runRemoteSearch(rawQuery, force = false) {
+        const raw = String(rawQuery ?? query).trim()
+        const key = raw.toLowerCase()
+        if (!workspace || key.length < 2) return
+        if (!force) {
+          const cached = remoteCache.current.get(key)
+          if (cached) {
+            remoteSeq.current += 1
+            setRemote(cached)
+            setRemoteError('')
+            setRemoteLoading(false)
+            return
+          }
+        }
+        const seq = ++remoteSeq.current
+        setRemoteLoading(true)
+        setRemoteError('')
+        try {
+          const result = await api('/thirdparty-jars/search', { workspace, query: raw })
+          if (seq !== remoteSeq.current) return
+          remoteCache.current.set(key, result)
+          setRemote(result)
+          setRemoteChosen(current => {
+            const next = { ...current }
+            for (const match of result.matches || []) {
+              if (!(match.versions || []).some(item => item.version === next[match.id])) {
+                next[match.id] = match.defaultVersion || match.versions?.[0]?.version || ''
+              }
+            }
+            return next
+          })
+        } catch (searchError) {
+          if (seq !== remoteSeq.current) return
+          setRemote(null)
+          setRemoteError(searchError.message)
+        } finally {
+          if (seq === remoteSeq.current) setRemoteLoading(false)
+        }
+      }
+
+      // Local POM scan had no match: automatically look the keyword up in the
+      // configured remote repositories (Nexus / Maven Central) after a short
+      // debounce, so a dependency missing from pom.xml can still be found,
+      // pulled into the local repository and packed.
+      useEffect(() => {
+        if (!workspace || !remoteEligible || filtered.length > 0) return undefined
+        if (currentRemote) return undefined
+        if (remoteCache.current.has(keyword)) {
+          setRemote(remoteCache.current.get(keyword))
+          setRemoteError('')
+          setRemoteLoading(false)
+          return undefined
+        }
+        if (remoteError) setRemoteError('')
+        const timer = setTimeout(() => { void runRemoteSearch(keyword, false) }, 350)
+        return () => clearTimeout(timer)
+      }, [workspace, keyword, remoteEligible, filtered.length, reloadTick])
 
       function chosenVersion(dep) {
         const picked = chosenVersions[dep.id]
@@ -1792,12 +1867,12 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function pack(list, label) {
+      async function pack(list, label, versionOverride) {
         if (list.length === 0 || packing || pulling) return
         const items = list.map(dep => ({
           groupId: dep.groupId,
           artifactId: dep.artifactId,
-          version: chosenVersion(dep),
+          version: versionOverride?.[dep.id] || chosenVersion(dep),
         }))
         if (items.some(item => !item.version)) {
           setNote({ tone: 'error', text: '有依赖没有可打包的版本，请先选择版本。' })
@@ -1822,6 +1897,61 @@ window.__ModuleLoader__.load({
           showToast?.(`打包失败：${packError.message}`, 'error')
         } finally {
           setPacking('')
+        }
+      }
+
+      async function pullRemote(match, info) {
+        if (!match || !info || packing || pulling) return
+        const label = `remote:${match.id}`
+        setPulling(label)
+        setNote({ tone: 'ok', text: `正在从远程仓库拉取 ${match.artifactId}:${info.version}…` })
+        try {
+          const result = await api('/thirdparty-jars/pull', {
+            workspace,
+            groupId: match.groupId,
+            artifactId: match.artifactId,
+            version: info.version,
+            preferLatest: false,
+            fileName: info.jarFile || '',
+          })
+          const buildText = result.builtAtText || (result.builtAt != null ? formatBuildTime(result.builtAt) : '')
+          const parts = [result.upToDate
+            ? `${result.artifactId}:${result.version} 本地已是最新（与远程 sha1 一致）`
+            : `已拉取到本地 Maven 仓库：${result.groupId || match.groupId}:${result.artifactId}:${result.version}`]
+          parts.push(buildText ? `构建时间 ${buildText}${result.buildSource ? `（${result.buildSource}）` : ''}` : '未识别到构建时间')
+          if (result.warnings?.length) parts.push(result.warnings[0])
+          setNote({ tone: 'ok', text: parts.join(' · '), path: result.path })
+          showToast?.(
+            `已拉取 ${result.artifactId}:${result.version}${buildText ? `（构建 ${buildText}）` : ''}`,
+            'success',
+          )
+          setRemote(current => {
+            if (!current) return current
+            const updated = {
+              ...current,
+              matches: (current.matches || []).map(item => {
+                if (item.id !== match.id) return item
+                const installedVersions = [...new Set([...(item.installedVersions || []), info.version])]
+                return {
+                  ...item,
+                  installed: true,
+                  installedVersions,
+                  versions: (item.versions || []).map(versionItem => (
+                    versionItem.version === info.version
+                      ? { ...versionItem, installed: true }
+                      : versionItem
+                  )),
+                }
+              }),
+            }
+            remoteCache.current.set(String(current.query || '').toLowerCase(), updated)
+            return updated
+          })
+        } catch (pullError) {
+          setNote({ tone: 'error', text: `拉取失败：${pullError.message}` })
+          showToast?.(`拉取失败：${pullError.message}`, 'error')
+        } finally {
+          setPulling('')
         }
       }
 
@@ -1988,6 +2118,106 @@ window.__ModuleLoader__.load({
           }, packing === `single:${dep.id}` ? '打包中…' : '打包')))
       }
 
+      function renderRemotePanel() {
+        const busy = Boolean(packing) || Boolean(pulling)
+        const warnings = currentRemote?.warnings || []
+        const matchedCount = remoteMatches.length
+        return h('div', { className: 'cc-third-remote' },
+          h('div', { className: 'cc-third-remote-head' },
+            h('div', null,
+              h('strong', null, matchedCount > 0
+                ? `本地没有匹配，远程仓库找到 ${formatCount(currentRemote.total || matchedCount)} 个构件`
+                : (remoteLoading ? `正在远程仓库搜索「${query.trim()}」…` : `远程仓库搜索「${query.trim()}」`)),
+              h('span', null, currentRemote?.repositories?.length
+                ? `已搜索：${currentRemote.repositories.join('、')}`
+                : (remoteLoading ? '正在请求 settings.xml / pom.xml 里配置的远程仓库' : '搜索范围：settings.xml / pom.xml 里配置的远程仓库'))),
+            h('button', {
+              type: 'button',
+              className: 'cc-btn cc-btn-default cc-btn-sm',
+              disabled: remoteLoading,
+              onClick: () => { void runRemoteSearch(query, true) },
+            }, remoteLoading ? '搜索中…' : '重新搜索远程')),
+          remoteError
+            ? h('div', { className: 'cc-search-note is-error', role: 'alert' },
+              h(Icon, { name: 'alert', size: 14 }),
+              h('span', null, `远程搜索失败：${remoteError}`))
+            : null,
+          warnings.length
+            ? h('div', { className: 'cc-search-note cc-third-warn' },
+              h(Icon, { name: 'alert', size: 14 }),
+              h('span', null, warnings.slice(0, 2).join(' ')))
+            : null,
+          remoteLoading && matchedCount === 0
+            ? h('div', { className: 'cc-third-remote-empty' }, '正在远程仓库里找…')
+            : null,
+          !remoteLoading && !remoteError && currentRemote && matchedCount === 0
+            ? h('div', { className: 'cc-third-remote-empty' },
+              h('span', null, '远程仓库也没有找到匹配的依赖。'),
+              h('span', null, '可以换完整 artifactId、groupId，或用 groupId:artifactId 坐标直接查。'))
+            : null,
+          matchedCount > 0
+            ? h('div', { className: 'cc-third-list cc-third-remote-list' },
+              h('div', { className: 'cc-third-listhead' },
+                h('span', null, ''),
+                h('span', null, ''),
+                h('span', null, `远程依赖（${formatCount(matchedCount)}${currentRemote?.truncated ? '，仅显示前 ' + formatCount(matchedCount) + ' 个' : ''}）`),
+                h('span', null, '版本'),
+                h('span', null, '状态'),
+                h('span', null, '操作')),
+              remoteMatches.map(match => {
+                const picked = remoteChosen[match.id]
+                const info = (match.versions || []).find(item => item.version === picked)
+                  || match.versions?.[0]
+                  || null
+                const installed = Boolean(info?.installed)
+                return h('div', { key: match.id, className: 'cc-third-row' },
+                  h('span', null),
+                  h('span', { className: 'cc-third-icon' }, h(Icon, { name: 'package', size: 16 })),
+                  h('div', { className: 'cc-third-main' },
+                    h('div', { className: 'cc-third-title' },
+                      h('strong', { title: match.id }, match.artifactId)),
+                    h('div', { className: 'cc-third-coords', title: match.groupId }, match.groupId),
+                    h('div', { className: 'cc-third-repos' },
+                      (match.sources || []).slice(0, 2).map(source => (
+                        h('span', { key: source, className: 'cc-third-repo', title: `来自 ${source}` }, source)
+                      )),
+                      info?.jarFile && info.jarFile !== `${match.artifactId}-${info.version}.jar`
+                        ? h('span', { className: 'cc-third-repo', title: `远程 jar 文件：${info.jarFile}` }, `jar：${info.classifier || info.jarFile}`)
+                        : null)),
+                  h('div', { className: 'cc-third-version' },
+                    h('select', {
+                      className: 'cc-third-select',
+                      value: info?.version || '',
+                      disabled: busy,
+                      'aria-label': `${match.artifactId} 远程版本`,
+                      onChange: event => setRemoteChosen(current => ({ ...current, [match.id]: event.target.value })),
+                    }, (match.versions || []).map(item => h('option', { key: item.version, value: item.version },
+                      `${item.version}${item.classifier ? ` · ${item.classifier}` : ''}${item.installed ? ' · 本地' : ' · 未缓存'}`)))),
+                  h('div', { className: 'cc-third-status' },
+                    installed
+                      ? h('span', { className: 'cc-third-state is-ok', title: '本地 Maven 仓库已有' }, '本地')
+                      : h('span', { className: 'cc-third-state is-missing', title: '本地 Maven 仓库还没有这个版本' }, '未缓存')),
+                  h('div', { className: 'cc-third-actions' },
+                    h('button', {
+                      type: 'button',
+                      className: 'cc-btn cc-btn-default cc-btn-sm',
+                      disabled: busy || !info,
+                      title: info
+                        ? `从远程仓库拉取 ${match.groupId}:${match.artifactId}:${info.version}${info.jarFile ? `（${info.jarFile}）` : ''}`
+                        : '没有可拉取的版本',
+                      onClick: () => { void pullRemote(match, info) },
+                    }, pulling === `remote:${match.id}` ? '拉取中…' : '拉取'),
+                    h('button', {
+                      type: 'button',
+                      className: 'cc-btn cc-btn-default cc-btn-sm',
+                      disabled: busy || !installed || !info,
+                      title: installed ? '只把这个 jar 打包到桌面\\更新包' : '先拉取到本地 Maven 仓库',
+                      onClick: () => { void pack([match], `remote:${match.id}`, info ? { [match.id]: info.version } : {}) },
+                    }, packing === `remote:${match.id}` ? '打包中…' : '打包')))
+              }))
+            : null)
+      }
+
       return h('div', { className: 'cc-third-page' },
         h('div', { className: 'cc-third-head' },
           h('div', null,
@@ -2005,7 +2235,14 @@ window.__ModuleLoader__.load({
             h(Button, {
               size: 'sm',
               icon: 'refresh',
-              onClick: () => setReloadTick(tick => tick + 1),
+              onClick: () => {
+                remoteCache.current.clear()
+                remoteSeq.current += 1
+                setRemote(null)
+                setRemoteError('')
+                setRemoteChosen({})
+                setReloadTick(tick => tick + 1)
+              },
               disabled: !workspace || Boolean(loading),
               title: '重新读取工作区的 pom.xml 和本地 Maven 仓库',
             }, loading ? '检测中…' : '重新检测'))),
@@ -2099,14 +2336,22 @@ window.__ModuleLoader__.load({
                       : null)
                     : null,
                   filtered.length === 0
-                    ? h(Empty, {
-                      icon: keyword ? 'search' : 'package',
-                      title: keyword ? '没有匹配的依赖' : '没有检测到三方依赖',
-                    }, keyword
-                      ? '换个关键词试试。'
-                      : data.pomCount === 0
-                        ? '工作区里没有找到 pom.xml。'
-                        : 'pom.xml 里没有直接声明的三方依赖。')
+                    ? h('div', { className: 'cc-third-empty' },
+                      remoteMatches.length === 0
+                        ? h(Empty, {
+                          icon: keyword ? 'search' : 'package',
+                          title: keyword ? '没有匹配的依赖' : '没有检测到三方依赖',
+                        }, keyword
+                          ? (remoteLoading
+                            ? '本地依赖列表里没有，正在远程仓库里找…'
+                            : (remoteEligible
+                              ? '本地依赖列表里没有匹配，已同时搜索远程仓库；也可以换关键词或改用 groupId:artifactId 坐标。'
+                              : '换个关键词试试（输入至少 2 个字符可同时搜索远程仓库）。'))
+                          : data.pomCount === 0
+                            ? '工作区里没有找到 pom.xml。'
+                            : 'pom.xml 里没有直接声明的三方依赖。')
+                        : null,
+                      keyword && remoteEligible ? renderRemotePanel() : null)
                     : h('div', { className: 'cc-third-list' },
                       h('div', { className: 'cc-third-listhead' },
                         h('span', null, ''),
@@ -13272,6 +13517,16 @@ window.__ModuleLoader__.load({
       .cc-third-packinfo strong { font-size: 12.5px; }
       .cc-third-packinfo span { color: var(--cc-muted); font-size: 11px; line-height: 1.4; }
       .cc-third-packactions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      .cc-third-empty { display: flex; flex-direction: column; gap: 10px; }
+      .cc-third-remote { border: 1px solid var(--cc-line); border-radius: 11px; background: var(--cc-raised); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+      .cc-third-remote-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+      .cc-third-remote-head > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      .cc-third-remote-head strong { font-size: 12px; line-height: 1.4; }
+      .cc-third-remote-head span { color: var(--cc-muted); font-size: 10.5px; line-height: 1.5; overflow-wrap: anywhere; }
+      .cc-third-remote-empty { display: flex; flex-direction: column; gap: 3px; padding: 8px 4px; color: var(--cc-muted); font-size: 11px; line-height: 1.5; }
+      .cc-third-remote-list { background: var(--cc-surface); }
+      .cc-third-remote-list .cc-third-repo { max-width: 210px; overflow: hidden; text-overflow: ellipsis; }
+      .cc-third-remote .cc-search-note { margin: 0; }
       .cc-req-card { width: min(560px, 94%); }
       .cc-req-body { padding: 13px 15px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
       .cc-req-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--cc-muted); }

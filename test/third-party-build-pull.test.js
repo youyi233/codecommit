@@ -18,6 +18,7 @@ import {
   resolveRemoteRepositories,
   saveThirdPartyRequirement,
   scanThirdPartyJars,
+  searchRemoteThirdPartyDependencies,
   thirdPartyJarInternals,
   versionSeriesOf,
 } from '../lib/third-party-jars.js'
@@ -663,6 +664,141 @@ test('falls back to the coordinate declared by the local POM when the declared g
         return true
       },
     )
+  } finally {
+    server.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('searches remote Nexus by artifact name and pulls classifier jars into canonical local paths', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-third-search-'))
+  const m2 = join(root, 'm2')
+  const jar = await buildJar(root, {
+    'META-INF/MANIFEST.MF': 'Manifest-Version: 1.0\r\nBuild-Time: 2026-09-11 17:26:18.000\r\n',
+    'com/epoint/scanner/Marker.txt': 'scanner build',
+  })
+  const routes = new Map()
+  const basic = `Basic ${Buffer.from('user:pass').toString('base64')}`
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1')
+    if (url.pathname === '/nexus/service/rest/v1/search') {
+      if (req.headers.authorization !== basic) {
+        res.writeHead(401)
+        res.end('unauthorized')
+        return
+      }
+      const name = url.searchParams.get('name') || ''
+      const items = name.includes('scanner-service')
+        ? ['1.0.0', '1.1.0', '1.1.1'].map(version => ({
+          repository: 'framerelase',
+          format: 'maven2',
+          group: 'com.epoint',
+          name: 'scanner-service',
+          version,
+          assets: [
+            { path: `com/epoint/scanner-service/${version}/scanner-service-${version}-sources.jar` },
+            { path: `com/epoint/scanner-service/${version}/scanner-service-${version}-all.jar` },
+            { path: `com/epoint/scanner-service/${version}/scanner-service-${version}.pom` },
+          ],
+        }))
+        : []
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ items, continuationToken: null }))
+      return
+    }
+    const file = routes.get(url.pathname)
+    if (!file) {
+      res.writeHead(404)
+      res.end('not found')
+      return
+    }
+    if (file.status) {
+      res.writeHead(file.status)
+      res.end(file.body || '')
+      return
+    }
+    res.writeHead(200, { 'Content-Type': file.type || 'application/octet-stream' })
+    res.end(file.body || '')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address()
+  const repoUrl = `http://127.0.0.1:${port}/nexus/content/groups/public/`
+  const base = '/nexus/content/groups/public/com/epoint/scanner-service'
+  const metadata = '<metadata><versioning><versions>'
+    + ['1.0.0', '1.1.0', '1.1.1'].map(version => `<version>${version}</version>`).join('')
+    + '</versions><release>1.1.1</release></versioning></metadata>'
+  routes.set(`${base}/maven-metadata.xml`, { type: 'application/xml', body: metadata })
+  routes.set(`${base}/1.1.1/scanner-service-1.1.1.jar`, { status: 404 })
+  routes.set(`${base}/1.1.1/scanner-service-1.1.1-all.jar`, { body: jar.buffer })
+  routes.set(`${base}/1.1.1/scanner-service-1.1.1-all.jar.sha1`, { body: sha1(jar.buffer) })
+  routes.set(`${base}/1.1.1/scanner-service-1.1.1.pom`, { body: '<project><groupId>com.epoint</groupId></project>' })
+  const repositories = [{ url: repoUrl, username: 'user', password: 'pass' }]
+
+  try {
+    // Version 1.0.0 is already cached locally as the canonical jar.
+    const localDir = join(m2, 'com', 'epoint', 'scanner-service', '1.0.0')
+    await mkdir(localDir, { recursive: true })
+    await writeFile(join(localDir, 'scanner-service-1.0.0.jar'), 'cached', 'utf8')
+
+    const found = await searchRemoteThirdPartyDependencies({ query: 'scanner-service', repositories, roots: [m2] })
+    assert.equal(found.total, 1)
+    assert.equal(found.matches[0].groupId, 'com.epoint')
+    assert.equal(found.matches[0].artifactId, 'scanner-service')
+    assert.deepEqual(found.matches[0].versions.map(item => item.version), ['1.1.1', '1.1.0', '1.0.0'])
+    assert.equal(found.matches[0].versions[0].jarFile, 'scanner-service-1.1.1-all.jar')
+    assert.equal(found.matches[0].versions[0].classifier, 'all')
+    assert.equal(found.matches[0].versions[2].installed, true)
+    assert.equal(found.matches[0].versions[0].installed, false)
+    assert.deepEqual(found.matches[0].sources, [repoUrl])
+    assert.deepEqual(found.warnings, [])
+
+    // Exact coordinate queries read maven-metadata.xml directly.
+    const byCoordinate = await searchRemoteThirdPartyDependencies({
+      query: 'com.epoint:scanner-service',
+      repositories,
+      roots: [m2],
+    })
+    assert.equal(byCoordinate.coordinate, 'com.epoint:scanner-service')
+    assert.equal(byCoordinate.matches[0].latestVersion, '1.1.1')
+
+    // Missing credentials surface the 401 warning instead of pretending there is no match.
+    const unauthorized = await searchRemoteThirdPartyDependencies({
+      query: 'scanner-service',
+      repositories: [{ url: repoUrl }],
+      roots: [m2],
+    })
+    assert.equal(unauthorized.matches.length, 0)
+    assert.match(unauthorized.warnings.join(' '), /401/)
+
+    // Pulling with the remote `-all` classifier jar name stores it under the canonical local name.
+    const pulled = await pullLatestThirdPartyJar({
+      groupId: 'com.epoint',
+      artifactId: 'scanner-service',
+      version: '1.1.1',
+      preferLatest: false,
+      fileName: 'scanner-service-1.1.1-all.jar',
+      roots: [m2],
+      repositories,
+    })
+    const canonical = join(m2, 'com', 'epoint', 'scanner-service', '1.1.1', 'scanner-service-1.1.1.jar')
+    assert.equal(pulled.path, canonical)
+    assert.equal(sha1(await readFile(canonical)), sha1(jar.buffer))
+    assert.match(pulled.warnings.join(' '), /scanner-service-1\.1\.1-all\.jar/)
+
+    // Even without a fileName hint, a 404 on the canonical jar falls back to `-all`.
+    await rm(canonical)
+    const fallback = await pullLatestThirdPartyJar({
+      groupId: 'com.epoint',
+      artifactId: 'scanner-service',
+      version: '1.1.1',
+      preferLatest: false,
+      roots: [m2],
+      repositories,
+    })
+    assert.equal(fallback.changed, true)
+    assert.equal(sha1(await readFile(canonical)), sha1(jar.buffer))
+    assert.match(fallback.warnings.join(' '), /-all\.jar/)
   } finally {
     server.close()
     await rm(root, { recursive: true, force: true })
