@@ -743,7 +743,7 @@ export function apply(ctx, config = {}) {
 
   route('/page-sim/quick-start', 'POST', async request => {
     const body = await readJson(request)
-    return json(await service.quickStartPageSim({ absPath: body.absPath }))
+    return json(await service.quickStartPageSim({ absPath: body.absPath, workspace: body.workspace }))
   })
 
   route('/page-sim/open', 'POST', async request => {

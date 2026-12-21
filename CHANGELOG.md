@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.73.1] - 2026-12-21
+
+### Fixed
+
+- **页面模拟：自动读取工作区 `epointframe.properties` 与所有模块 `META-INF/resources` 没生效/看不到**：
+  - `/page-sim/quick-start` 路由漏传 `workspace`，导致一键启动只扫页面附近目录：拿不到
+    `epointframe.properties`（`routePrefixes` 为空、页面前缀没剥离）也扫不到其他模块的资源目录。
+    现已把工作区传给服务端，自动解析前缀顺序（`projectPagePath` / `productPagePath`，多份配置优先
+    `malltpframe`）并扫描全部模块 `META-INF/resources`。
+  - `/page-sim/search` 新增工作区级 `routes` 检测结果（`routePrefixes` / `routeSource` /
+    `resourcesCount` / `resourcesDirs`），搜索结果下方直接显示「已自动读取 …：路由前缀顺序 … ·
+    N 个模块资源目录」。
+  - 一键启动提示里显示识别到的前缀顺序、模块资源目录数量和来源文件；配置新增 `routeSource` 字段。
+  - 高级设置新增可查看/编辑的「路由前缀顺序」「模块资源目录（每行一个）」「本地页面资源目录
+    （assetsDir）」「框架静态资源目录（frameworkDir）」；已保存的旧配置在打开时会自动补齐这些字段。
+
 ## [1.73.0] - 2026-12-21
 
 ### Added

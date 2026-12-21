@@ -2660,6 +2660,7 @@ window.__ModuleLoader__.load({
         frameworkDir: '',
         routePrefixes: [],
         resourcesDirs: [],
+        routeSource: '',
         gridId: 'datagrid',
         mockText: '',
       }))
@@ -2705,6 +2706,7 @@ window.__ModuleLoader__.load({
           frameworkDir: config.frameworkDir || '',
           routePrefixes: Array.isArray(config.routePrefixes) ? config.routePrefixes : [],
           resourcesDirs: Array.isArray(config.resourcesDirs) ? config.resourcesDirs : [],
+          routeSource: config.routeSource || '',
           gridId: config.gridId || 'datagrid',
           mockText: config.mock ? JSON.stringify(config.mock, null, 2) : '',
         }))
@@ -2735,6 +2737,7 @@ window.__ModuleLoader__.load({
           truncated: Boolean(result?.truncated),
           scanTruncated: Boolean(result?.scanTruncated),
           scannedFiles: result?.scannedFiles ?? 0,
+          routes: result?.routes || null,
         })
         setSelectedPath(current => {
           if (current && pages.some(page => page.absPath === current)) return current
@@ -2767,6 +2770,25 @@ window.__ModuleLoader__.load({
           applyStatus(result)
           const config = result.config || {}
           if (!rememberedState.get('sim.formLoaded')) syncFormFromConfig(config)
+          else setForm(current => {
+            // Fill route/resource fields that were saved by a previous run (for
+            // example before workspace auto-detection existed) without
+            // overwriting anything the user already typed.
+            const next = { ...current }
+            let changed = false
+            if (!current.assetsDir && config.assetsDir) { next.assetsDir = config.assetsDir; changed = true }
+            if (!current.frameworkDir && config.frameworkDir) { next.frameworkDir = config.frameworkDir; changed = true }
+            if ((!Array.isArray(current.routePrefixes) || current.routePrefixes.length === 0) && Array.isArray(config.routePrefixes) && config.routePrefixes.length > 0) {
+              next.routePrefixes = config.routePrefixes
+              changed = true
+            }
+            if ((!Array.isArray(current.resourcesDirs) || current.resourcesDirs.length === 0) && Array.isArray(config.resourcesDirs) && config.resourcesDirs.length > 0) {
+              next.resourcesDirs = config.resourcesDirs
+              changed = true
+            }
+            if (!current.routeSource && config.routeSource) { next.routeSource = config.routeSource; changed = true }
+            return changed ? next : current
+          })
           if (shouldSearch) {
             const seq = ++searchSeq.current
             setSearching(true)
@@ -2831,6 +2853,7 @@ window.__ModuleLoader__.load({
           frameworkDir: String(form.frameworkDir || '').trim(),
           routePrefixes: Array.isArray(form.routePrefixes) ? form.routePrefixes : [],
           resourcesDirs: Array.isArray(form.resourcesDirs) ? form.resourcesDirs : [],
+          routeSource: String(form.routeSource || '').trim(),
           gridId: form.gridId.trim() || 'datagrid',
           mock: form.mockText,
         }
@@ -2892,7 +2915,12 @@ window.__ModuleLoader__.load({
           const origin = result.state?.origin || ''
           const basePath = result.config?.basePath || page.basePath || ''
           const reuseText = result.reusedMock ? ' · 复用已有模拟规则' : ' · 已自动生成模拟规则'
-          setNotice({ tone: 'ok', text: `已启动：${origin}${basePath}/${file}${reuseText}` })
+          const routeBits = []
+          if (result.config?.routePrefixes?.length) routeBits.push(`路由前缀顺序 ${result.config.routePrefixes.join(' → ')}`)
+          if (result.config?.resourcesDirs?.length) routeBits.push(`${result.config.resourcesDirs.length} 个模块资源目录`)
+          if (result.config?.routeSource) routeBits.push(`读自 ${shortPath(result.config.routeSource)}`)
+          const routeText = routeBits.length > 0 ? ` · ${routeBits.join(' · ')}` : ''
+          setNotice({ tone: 'ok', text: `已启动：${origin}${basePath}/${file}${reuseText}${routeText}` })
           showToast?.('模拟服务已启动', 'success')
         } catch (startError) {
           setNotice({ tone: 'error', text: `启动失败：${startError.message}` })
@@ -2992,6 +3020,19 @@ window.__ModuleLoader__.load({
       // Pages outside deployable roots (docs, loose static pages, backups) have
       // no URL prefix and cannot be started with one click; hide them from the
       // picker so the list only contains startable pages.
+      const detectedRoutes = searchMeta?.routes || null
+      const routeParts = []
+      if (detectedRoutes?.routeSource) {
+        routeParts.push(detectedRoutes.routePrefixes?.length
+          ? `路由前缀顺序 ${detectedRoutes.routePrefixes.join(' → ')}`
+          : '未配置 productPagePath / projectPagePath')
+      }
+      if (detectedRoutes?.resourcesCount) routeParts.push(`${detectedRoutes.resourcesCount} 个模块资源目录`)
+      const routeHint = detectedRoutes && routeParts.length > 0
+        ? (detectedRoutes.routeSource
+          ? `已自动读取 ${shortPath(detectedRoutes.routeSource)}：${routeParts.join(' · ')}`
+          : `工作区自动识别：${routeParts.join(' · ')}`)
+        : ''
       const visibleResults = (results || []).filter(page => page.ready)
       const hiddenResultCount = (results || []).length - visibleResults.length
       const selected = (results || []).find(page => page.absPath === selectedPath) || null
@@ -3097,6 +3138,11 @@ window.__ModuleLoader__.load({
             searchMeta
               ? `范围：${searchMeta.scope} · 共 ${formatCount(searchMeta.total)} 个页面${searchMeta.truncated && searchMeta.total > results.length ? `（显示前 ${results.length} 个）` : ''}${searchMeta.scanTruncated ? ` · 已扫描 ${formatCount(searchMeta.scannedFiles)} 个 HTML，目录较大可能未覆盖全部` : ''}`
               : (workspace ? `当前工作区：${shortPath(workspace)} · 输入关键词后回车即可搜索` : '打开一个工作区后即可搜索页面')),
+          routeHint
+            ? h('div', { className: 'cc-sim-routeinfo', title: detectedRoutes?.routeSource || '' },
+              h(Icon, { name: 'settings', size: 13 }),
+              routeHint)
+            : null,
           visibleResults.length > 0
             ? h('div', { className: 'cc-sim-results', role: 'listbox', 'aria-label': '页面搜索结果' },
               visibleResults.map(page => renderResult(page)))
@@ -3186,6 +3232,40 @@ window.__ModuleLoader__.load({
                 spellCheck: false,
                 placeholder: '{\n  "datasets": { "rows": [ { "id": "R1", "name": "示例" } ] },\n  "actions": { "demoListAction": { "list": "rows" } }\n}',
                 onChange: event => patchForm({ mockText: event.target.value }),
+              })),
+              field('路由前缀顺序（按 productPagePath / projectPagePath 顺序）', h('input', {
+                type: 'text',
+                value: (form.routePrefixes || []).join(', '),
+                placeholder: 'ztb, qy, szcg, mall',
+                spellCheck: false,
+                onChange: event => patchForm({
+                  routePrefixes: event.target.value.split(/[,\s;]+/).map(part => part.trim().replace(/^\/+|\/+$/g, '')).filter(Boolean),
+                }),
+              }), form.routeSource
+                ? `自动读自 ${shortPath(form.routeSource)}；访问不带前缀的资源时按此顺序匹配。`
+                : '一般不用填：一键模拟启动会自动读取工作区的 epointframe.properties。'),
+              field('模块资源目录（每行一个 META-INF/resources）', h('textarea', {
+                value: (form.resourcesDirs || []).join('\n'),
+                spellCheck: false,
+                style: { minHeight: '120px' },
+                placeholder: 'D:/项目/模块A/src/main/resources/META-INF/resources\nD:/项目/模块B/src/main/resources/META-INF/resources',
+                onChange: event => patchForm({
+                  resourcesDirs: event.target.value.split(/\r?\n/).map(part => part.trim()).filter(Boolean),
+                }),
+              }), '自动扫描工作区内所有模块的 META-INF/resources，按上面的前缀顺序查找页面和静态资源。'),
+              field('本地页面资源目录（assetsDir）', h('input', {
+                type: 'text',
+                value: form.assetsDir,
+                placeholder: '自动取页面所在模块的 META-INF/resources',
+                spellCheck: false,
+                onChange: event => patchForm({ assetsDir: event.target.value }),
+              })),
+              field('框架静态资源目录（frameworkDir）', h('input', {
+                type: 'text',
+                value: form.frameworkDir,
+                placeholder: '自动查找 Html/frame/fui 所在目录',
+                spellCheck: false,
+                onChange: event => patchForm({ frameworkDir: event.target.value }),
               }))),
             h('div', { className: 'cc-sim-side-actions' },
               h(Button, {
@@ -13593,6 +13673,8 @@ window.__ModuleLoader__.load({
       .cc-sim-searchinput { flex: 1; min-width: 0; height: 38px; border: 1px solid var(--cc-line); border-radius: 9px; background: var(--cc-surface); color: var(--cc-ink); padding: 0 12px; font-size: 13px; outline: none; }
       .cc-sim-searchinput:focus { border-color: var(--cc-accent); box-shadow: 0 0 0 3px var(--cc-accent-soft); }
       .cc-sim-searchhint { font-size: 11px; line-height: 1.5; color: var(--cc-muted); }
+      .cc-sim-routeinfo { display: flex; align-items: center; gap: 6px; font-size: 11px; line-height: 1.5; color: var(--cc-muted); padding: 5px 8px; border: 1px dashed var(--cc-line); border-radius: 7px; background: var(--cc-surface); }
+      .cc-sim-routeinfo .cc-icon { flex: none; color: var(--cc-accent); }
       .cc-sim-results { display: flex; flex-direction: column; gap: 5px; max-height: 250px; overflow: auto; padding-right: 2px; }
       .cc-sim-result { appearance: none; width: 100%; text-align: left; display: flex; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid var(--cc-line); border-radius: 9px; background: var(--cc-surface); color: var(--cc-ink); padding: 7px 10px; cursor: pointer; font: inherit; }
       .cc-sim-result:hover { border-color: color-mix(in srgb, var(--cc-accent) 40%, var(--cc-line)); background: var(--cc-accent-soft); }
@@ -13616,7 +13698,7 @@ window.__ModuleLoader__.load({
       .cc-sim-advtoggle:hover { color: var(--cc-ink); border-color: var(--cc-accent); }
       .cc-sim-advanced { border: 1px dashed var(--cc-line); border-radius: 12px; background: var(--cc-raised); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
       .cc-sim-advgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
-      .cc-sim-advgrid > *:nth-child(2), .cc-sim-advgrid > *:nth-child(3), .cc-sim-advgrid > *:nth-child(4), .cc-sim-advgrid > *:nth-child(7) { grid-column: 1 / -1; }
+      .cc-sim-advgrid > *:nth-child(2), .cc-sim-advgrid > *:nth-child(3), .cc-sim-advgrid > *:nth-child(4), .cc-sim-advgrid > *:nth-child(7), .cc-sim-advgrid > *:nth-child(n+8) { grid-column: 1 / -1; }
       .cc-sim-logs { border-top: 1px solid var(--cc-line); background: var(--cc-surface); max-height: 190px; overflow: auto; padding: 8px 10px; font: 10.5px/1.55 Consolas, "Cascadia Code", monospace; white-space: pre-wrap; color: var(--cc-muted); overflow-wrap: anywhere; }
       @media (max-width: 960px) {
         .cc-sim-layout { grid-template-columns: minmax(0, 1fr); }
