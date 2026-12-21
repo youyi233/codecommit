@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.70.0] - 2026-12-21
+
+### Changed
+
+- **页面模拟改成傻瓜式：搜索页面 → 一键模拟启动，自动填好全部参数**：
+  - 新增页面搜索与自动识别：`searchPageSimPages` 在工作区（或指定页面目录）里按文件名 / `<title>` /
+    路径关键词搜索 `.html`，跳过依赖与构建目录，返回页面标题、绝对路径、自动推导的 `pagesDir`、
+    `basePath`、`gridId`、接口列表和是否可复用已有 mock。
+  - 新增 `deriveBasePathForDir`（`META-INF/resources` → `/qytpframe_cs/...`、webapp/static 目录映射）、
+    `detectPageMeta`（读取 `<title>`、`epoint.initPage` 与 `/rest/...` 接口、datagrid id）和
+    `buildAutoPageConfig`（生成完整配置；页面位于已配置目录且已有 mock 数据时直接复用，否则自动生成空数据集规则）。
+  - 新增服务层 `searchPageSim` 与 `quickStartPageSim`：一键保存自动配置并启动服务，默认 `9099` 端口被占用时
+    自动顺延到下一个可用端口并回写；路由 `POST /page-sim/search`、`POST /page-sim/quick-start`。
+  - 前端 `PageSimPane` 重写为搜索框 + 结果列表 + 自动配置摘要卡 +「一键模拟启动」；原手动表单收进
+    「高级设置」折叠区默认隐藏；预览区保留页面切换、查询参数、刷新、新窗口打开、尺寸预设和请求日志。
+  - 新增 `test/page-sim-auto.test.js` 4 项：路径/HTML 自动识别、关键词搜索、复用与自动生成 mock、服务层
+    端口顺延一键启动并访问页面与 mock 接口。
+  - README 更新页面模拟章节与该功能一览描述。
+
 ## [1.69.0] - 2026-12-21
 
 ### Added

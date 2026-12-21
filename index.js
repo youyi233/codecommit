@@ -720,6 +720,22 @@ export function apply(ctx, config = {}) {
     return json(await service.scanPageSimPages({ pagesDir: body.pagesDir }))
   })
 
+  route('/page-sim/search', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.searchPageSim({
+      workspace: body.workspace,
+      pagesDir: body.pagesDir,
+      query: body.query,
+      limit: body.limit,
+      includeWorkspace: Boolean(body.includeWorkspace),
+    }))
+  })
+
+  route('/page-sim/quick-start', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.quickStartPageSim({ absPath: body.absPath }))
+  })
+
   route('/page-sim/open', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.openPageSim({ url: body.url }))

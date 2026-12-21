@@ -2388,16 +2388,16 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 本地页面模拟：真实 HTML 页面 + 本地 mock 接口 + 上游静态资源代理。
-     * The server itself lives in the plugin backend (`lib/page-sim.js`) so a
-     * window refresh keeps it running; this pane only edits the config and
-     * embeds the served page.
+     * 页面模拟（傻瓜式）：
+     *   搜页面 -> 点「一键模拟启动」。
+     * 页面目录、URL 前缀、datagrid、接口与 mock 规则由后端按页面路径自动
+     * 推导；端口被占用会自动顺延。原来的手动配置收进「高级设置」折叠区。
      */
     function PageSimPane({ workspace, showToast }) {
       const [form, setForm] = useRemembered('sim.form', () => ({
         name: '',
         port: '9099',
-        basePath: '/qytpframe_cs/qdcqjysdscpt/appraise',
+        basePath: '',
         pagesDir: '',
         upstream: '',
         gridId: 'datagrid',
@@ -2415,6 +2415,12 @@ window.__ModuleLoader__.load({
         requestCount: 0,
         cacheHits: 0,
       })
+      const [searchInput, setSearchInput] = useRemembered('sim.search', '')
+      const [searchMeta, setSearchMeta] = useRemembered('sim.searchMeta', null)
+      const [results, setResults] = useRemembered('sim.results', [])
+      const [selectedPath, setSelectedPath] = useRemembered('sim.selectedPath', '')
+      const [searching, setSearching] = useState(false)
+      const [advancedOpen, setAdvancedOpen] = useRemembered('sim.advancedOpen', false)
       const [pageFile, setPageFile] = useRemembered('sim.page', '')
       const [pageQuery, setPageQuery] = useRemembered('sim.query', '')
       const [queryDraft, setQueryDraft] = useState(() => rememberedValue('sim.query', ''))
@@ -2425,6 +2431,20 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState('')
       const [notice, setNotice] = useState(null)
       const logRef = useRef(null)
+      const searchSeq = useRef(0)
+
+      function syncFormFromConfig(config = {}) {
+        setForm(current => ({
+          ...current,
+          name: config.name || '',
+          port: String(config.port ?? 9099),
+          basePath: config.basePath || '',
+          pagesDir: config.pagesDir || '',
+          upstream: config.upstream || '',
+          gridId: config.gridId || 'datagrid',
+          mockText: config.mock ? JSON.stringify(config.mock, null, 2) : '',
+        }))
+      }
 
       function applyStatus(result) {
         const state = result?.state || {}
@@ -2441,25 +2461,40 @@ window.__ModuleLoader__.load({
         })
       }
 
+      function applySearchResult(result, scopeLabel) {
+        const pages = Array.isArray(result?.pages) ? result.pages : []
+        setResults(pages)
+        setSearchMeta({
+          query: result?.query || '',
+          scope: scopeLabel || '当前工作区',
+          total: result?.total ?? pages.length,
+          truncated: Boolean(result?.truncated),
+        })
+        setSelectedPath(current => {
+          if (current && pages.some(page => page.absPath === current)) return current
+          return pages[0]?.absPath || ''
+        })
+      }
+
       useEffect(() => {
         let active = true
         api('/page-sim/status', {}).then(result => {
           if (!active) return
           applyStatus(result)
-          if (!rememberedState.get('sim.formLoaded')) {
-            const config = result.config || {}
-            setForm(current => ({
-              ...current,
-              name: config.name || '',
-              port: String(config.port ?? 9099),
-              basePath: config.basePath || '',
-              pagesDir: config.pagesDir || '',
-              upstream: config.upstream || '',
-              gridId: config.gridId || 'datagrid',
-              mockText: config.mock ? JSON.stringify(config.mock, null, 2) : '',
-            }))
-            setFormLoaded(true)
+          const config = result.config || {}
+          if (!rememberedState.get('sim.formLoaded')) syncFormFromConfig(config)
+          const rememberedPages = rememberedState.get('sim.results')
+          if ((!Array.isArray(rememberedPages) || rememberedPages.length === 0) && config.pagesDir) {
+            const seq = ++searchSeq.current
+            setSearching(true)
+            api('/page-sim/search', { pagesDir: config.pagesDir, query: '' }).then(found => {
+              if (!active || seq !== searchSeq.current) return
+              applySearchResult(found, '当前项目页面目录')
+            }).catch(() => {}).finally(() => {
+              if (active && seq === searchSeq.current) setSearching(false)
+            })
           }
+          if (!rememberedState.get('sim.formLoaded')) setFormLoaded(true)
         }).catch(loadError => {
           if (active) setError(loadError.message)
         })
@@ -2481,7 +2516,11 @@ window.__ModuleLoader__.load({
         const pages = runtime.pages || []
         if (pages.length === 0) return
         if (!pages.some(page => page.file === pageFile)) {
-          setPageFile(pages[0].file)
+          const selectedBase = selectedPath ? selectedPath.split(/[\\/]/).pop() : ''
+          const matched = pages.find(page => page.file === selectedBase)
+            || pages.find(page => page.file.split('/').pop() === selectedBase)
+            || pages[0]
+          setPageFile(matched.file)
           setPageQuery('')
           setQueryDraft('')
         }
@@ -2508,19 +2547,71 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function runSearch(raw) {
+        const query = String(raw ?? searchInput ?? '').trim()
+        setSearchInput(query)
+        const seq = ++searchSeq.current
+        setSearching(true)
+        setError('')
+        try {
+          const result = await api('/page-sim/search', { workspace, query })
+          if (seq !== searchSeq.current) return
+          applySearchResult(result, query ? `当前工作区的搜索词「${query}」` : '当前工作区')
+          if ((result.pages || []).length === 0) {
+            setNotice({
+              tone: 'error',
+              text: query
+                ? `没有找到包含「${query}」的页面，换个关键词或直接搜文件名试试。`
+                : '当前工作区里没有找到可模拟的 HTML 页面。',
+            })
+          } else {
+            setNotice(null)
+          }
+        } catch (searchError) {
+          if (seq === searchSeq.current) {
+            setError(searchError.message)
+            setNotice({ tone: 'error', text: `搜索页面失败：${searchError.message}` })
+          }
+        } finally {
+          if (seq === searchSeq.current) setSearching(false)
+        }
+      }
+
+      async function quickStart(page) {
+        if (!page || busy || searching) return
+        setBusy('quick')
+        setError('')
+        setSelectedPath(page.absPath)
+        setNotice({ tone: 'ok', text: `正在自动识别并启动 ${page.title || page.fileName}…` })
+        try {
+          const result = await api('/page-sim/quick-start', { workspace, absPath: page.absPath })
+          applyStatus(result)
+          if (result.config) syncFormFromConfig(result.config)
+          const file = result.selected?.file || page.file || page.fileName
+          setPageFile(file)
+          setPageQuery('')
+          setQueryDraft('')
+          setFrameTick(tick => tick + 1)
+          const origin = result.state?.origin || ''
+          const basePath = result.config?.basePath || page.basePath || ''
+          const reuseText = result.reusedMock ? ' · 复用已有模拟规则' : ' · 已自动生成模拟规则'
+          setNotice({ tone: 'ok', text: `已启动：${origin}${basePath}/${file}${reuseText}` })
+          showToast?.('模拟服务已启动', 'success')
+        } catch (startError) {
+          setNotice({ tone: 'error', text: `启动失败：${startError.message}` })
+          showToast?.(`启动失败：${startError.message}`, 'error')
+        } finally {
+          setBusy('')
+        }
+      }
+
       async function saveConfig() {
         if (busy) return
         setBusy('save')
         setError('')
         try {
           const result = await api('/page-sim/save', { config: formConfig() })
-          const config = result.config || {}
-          patchForm({
-            port: String(config.port ?? form.port),
-            basePath: config.basePath ?? form.basePath,
-            gridId: config.gridId ?? form.gridId,
-            mockText: config.mock ? JSON.stringify(config.mock, null, 2) : form.mockText,
-          })
+          if (result.config) syncFormFromConfig(result.config)
           setNotice({ tone: 'ok', text: '配置已保存到 ~/.dsh-codecommit/page-sim.json。' })
           showToast?.('页面模拟配置已保存', 'success')
         } catch (saveError) {
@@ -2534,23 +2625,17 @@ window.__ModuleLoader__.load({
         if (busy) return
         setBusy('start')
         setError('')
-        setNotice({ tone: 'ok', text: '正在启动模拟服务…' })
+        setNotice({ tone: 'ok', text: '正在按高级设置启动模拟服务…' })
         try {
           const result = await api('/page-sim/start', { config: formConfig() })
           applyStatus(result)
-          const config = result.config || {}
-          patchForm({
-            port: String(config.port ?? form.port),
-            basePath: config.basePath ?? form.basePath,
-            gridId: config.gridId ?? form.gridId,
-            mockText: config.mock ? JSON.stringify(config.mock, null, 2) : form.mockText,
-          })
-          const origin = result.state?.origin || result.origin || ''
-          setNotice({ tone: 'ok', text: `模拟服务已启动：${origin}${config.basePath || ''}，可直接在右侧预览。` })
-          showToast?.('模拟服务已启动', 'success')
+          if (result.config) syncFormFromConfig(result.config)
           setFrameTick(tick => tick + 1)
+          const origin = result.state?.origin || ''
+          setNotice({ tone: 'ok', text: `模拟服务已启动：${origin}${result.config?.basePath || ''}，可直接在下方预览。` })
+          showToast?.('模拟服务已启动', 'success')
         } catch (startError) {
-          setNotice({ tone: 'error', text: startError.message })
+          setNotice({ tone: 'error', text: `启动失败：${startError.message}` })
           showToast?.(`启动失败：${startError.message}`, 'error')
         } finally {
           setBusy('')
@@ -2593,21 +2678,6 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const pages = runtime.pages || []
-      const activePage = pages.find(page => page.file === pageFile) || null
-      const basePath = runtime.basePath || form.basePath.trim() || ''
-      const queryClean = String(pageQuery || '').trim().replace(/^\?/, '')
-      const pageUrlPath = activePage
-        ? `${basePath}/${activePage.file.split('/').map(encodeURIComponent).join('/')}`
-        : ''
-      const frameUrl = runtime.running && runtime.origin && activePage
-        ? `${runtime.origin}${pageUrlPath}${queryClean ? `?${queryClean}` : ''}`
-        : ''
-      const viewportSpec = SIM_VIEWPORTS[viewport] || SIM_VIEWPORTS.auto
-      const iframeStyle = viewportSpec.width
-        ? { width: `${viewportSpec.width}px`, height: `${viewportSpec.height}px`, flex: 'none' }
-        : { width: '100%', height: 'max(460px, calc(100vh - 340px))' }
-
       function applyQuery() {
         const next = queryDraft.trim().replace(/^\?/, '')
         setPageQuery(next)
@@ -2621,13 +2691,59 @@ window.__ModuleLoader__.load({
         setFrameTick(tick => tick + 1)
       }
 
+      const pages = runtime.pages || []
+      const selected = (results || []).find(page => page.absPath === selectedPath) || null
+      const activePage = pages.find(page => page.file === pageFile) || null
+      const basePath = runtime.basePath || form.basePath.trim() || ''
+      const queryClean = String(pageQuery || '').trim().replace(/^\?/, '')
+      const pageUrlPath = activePage
+        ? `${basePath}/${activePage.file.split('/').map(encodeURIComponent).join('/')}`
+        : ''
+      const frameUrl = runtime.running && runtime.origin && activePage
+        ? `${runtime.origin}${pageUrlPath}${queryClean ? `?${queryClean}` : ''}`
+        : ''
+      const viewportSpec = SIM_VIEWPORTS[viewport] || SIM_VIEWPORTS.auto
+      const iframeStyle = viewportSpec.width
+        ? { width: `${viewportSpec.width}px`, height: `${viewportSpec.height}px`, flex: 'none' }
+        : { width: '100%', height: 'max(520px, calc(100vh - 300px))' }
+
+      function renderResult(page) {
+        const active = page.absPath === selectedPath
+        const tags = []
+        if (page.actions?.length) tags.push(h('span', { key: 'actions', className: 'cc-sim-tag' }, `${page.actions.length} 个接口`))
+        tags.push(h('span', {
+          key: 'mock',
+          className: page.reuseMock ? 'cc-sim-tag is-ok' : 'cc-sim-tag',
+        }, page.reuseMock ? '已有模拟数据' : '自动规则'))
+        if (!page.ready) tags.push(h('span', { key: 'adv', className: 'cc-sim-tag is-warn' }, '需高级设置'))
+        return h('button', {
+          key: page.absPath,
+          type: 'button',
+          role: 'option',
+          'aria-selected': active,
+          className: 'cc-sim-result' + (active ? ' is-active' : ''),
+          title: page.absPath,
+          onClick: () => setSelectedPath(page.absPath),
+        },
+        h('span', { className: 'cc-sim-result-main' },
+          h('strong', null, page.title || page.fileName),
+          h('span', { className: 'cc-sim-result-file' }, page.fileName),
+          h('span', { className: 'cc-sim-result-path' }, page.absPath)),
+        h('span', { className: 'cc-sim-result-tags' }, tags))
+      }
+
+      const field = (label, control, hint) => h('label', { className: 'cc-sim-field' },
+        h('span', null, label),
+        control,
+        hint ? h('span', { className: 'cc-sim-hint' }, hint) : null)
+
       return h('div', { className: 'cc-sim-page' },
         h('div', { className: 'cc-third-head' },
           h('div', null,
             h('span', { className: 'cc-third-kicker' }, '本地页面模拟'),
             h('h2', null, '页面模拟'),
             h('p', { className: 'cc-third-intro' },
-              '不启动 Java 后台：直接读本地真实 HTML 页面，按声明规则返回 mock 接口数据，框架静态资源从上游代理并缓存；改完页面文件点刷新即可看到效果。')),
+              '搜索一个页面，点「一键模拟启动」：系统自动识别页面目录、URL 前缀和接口，直接在这里预览真实页面，不需要手填参数。')),
           h('div', { className: 'cc-third-head-actions' },
             h('span', { className: 'cc-sim-badge' + (runtime.running ? ' is-on' : '') },
               h('i', { className: 'cc-sim-dot' }),
@@ -2638,12 +2754,7 @@ window.__ModuleLoader__.load({
                 disabled: Boolean(busy),
                 onClick: () => { void stopServer() },
               }, busy === 'stop' ? '停止中…' : '停止服务')
-              : h(Button, {
-                size: 'sm',
-                tone: 'primary',
-                disabled: Boolean(busy),
-                onClick: () => { void startServer() },
-              }, busy === 'start' ? '启动中…' : '启动模拟'))),
+              : null)),
         error
           ? h('div', { className: 'cc-banner cc-banner-error', role: 'alert' },
             h(Icon, { name: 'alert', size: 16 }),
@@ -2657,77 +2768,118 @@ window.__ModuleLoader__.load({
           h(Icon, { name: notice.tone === 'error' ? 'alert' : 'check', size: 14 }),
           h('span', null, notice.text))
           : null,
-        h('div', { className: 'cc-sim-layout' },
-          h('section', { className: 'cc-sim-side', 'aria-label': '模拟配置' },
-            h('label', { className: 'cc-sim-field' },
-              h('span', null, '配置名称（可选）'),
-              h('input', {
+        h('section', { className: 'cc-sim-searchcard', 'aria-label': '搜索页面' },
+          h('div', { className: 'cc-sim-searchrow' },
+            h('span', { className: 'cc-sim-searchicon' }, h(Icon, { name: 'search', size: 18 })),
+            h('input', {
+              className: 'cc-sim-searchinput',
+              type: 'search',
+              value: searchInput,
+              placeholder: '搜索页面，例如：评价回复、appraise、gys_appraise_list.html',
+              spellCheck: false,
+              'aria-label': '搜索页面',
+              onChange: event => setSearchInput(event.target.value),
+              onKeyDown: event => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void runSearch(searchInput)
+                }
+              },
+            }),
+            h(Button, {
+              tone: 'primary',
+              disabled: searching || Boolean(busy),
+              onClick: () => { void runSearch(searchInput) },
+            }, searching ? '搜索中…' : '搜索页面')),
+          h('div', { className: 'cc-sim-searchhint' },
+            searchMeta
+              ? `范围：${searchMeta.scope} · 共 ${formatCount(searchMeta.total)} 个页面${searchMeta.truncated && searchMeta.total > results.length ? `（显示前 ${results.length} 个）` : ''}`
+              : (workspace ? `当前工作区：${shortPath(workspace)} · 输入关键词后回车即可搜索` : '打开一个工作区后即可搜索页面')),
+          results.length > 0
+            ? h('div', { className: 'cc-sim-results', role: 'listbox', 'aria-label': '页面搜索结果' },
+              results.map(page => renderResult(page)))
+            : (searching
+              ? h('div', { className: 'cc-sim-searchhint' }, '正在搜索页面…')
+              : null)),
+        selected
+          ? h('section', { className: 'cc-sim-plan', 'aria-label': '自动配置摘要' },
+            h('div', { className: 'cc-sim-planinfo' },
+              h('div', { className: 'cc-sim-plankicker' },
+                h(Icon, { name: 'sparkle', size: 14 }),
+                '参数已自动识别，无需手填'),
+              h('strong', { className: 'cc-sim-plantitle' }, selected.title || selected.fileName),
+              h('div', { className: 'cc-sim-planmeta' },
+                h('span', null, '目录 ', h('code', null, shortPath(selected.pagesDir))),
+                h('span', null, 'URL 前缀 ', h('code', null, selected.basePath || '未识别')),
+                h('span', null, '接口 ', h('code', null, selected.actions?.length ? selected.actions.join(' / ') : '未检测到')),
+                h('span', null, selected.reuseMock ? '复用已有模拟数据' : '自动生成空模拟数据'))),
+            h(Button, {
+              tone: 'primary',
+              disabled: Boolean(busy) || searching || !selected.ready,
+              onClick: () => { void quickStart(selected) },
+            }, busy === 'quick' ? '启动中…' : (runtime.running ? '重新启动这个页面' : '一键模拟启动')))
+          : null,
+        h('div', { className: 'cc-sim-advbar' },
+          h('button', {
+            type: 'button',
+            className: 'cc-sim-advtoggle',
+            'aria-expanded': advancedOpen,
+            onClick: () => setAdvancedOpen(open => !open),
+          }, h(Icon, { name: 'settings', size: 13 }),
+          advancedOpen ? '收起高级设置（手动调整参数）' : '高级设置（参数已自动填好，一般不用动）'),
+          h('span', { className: 'cc-muted' }, '配置保存在 ~/.dsh-codecommit/page-sim.json')),
+        advancedOpen
+          ? h('section', { className: 'cc-sim-advanced', 'aria-label': '高级设置' },
+            h('div', { className: 'cc-sim-advgrid' },
+              field('配置名称（可选）', h('input', {
                 type: 'text',
                 value: form.name,
                 placeholder: '例如 评价回复页面模拟',
                 spellCheck: false,
                 onChange: event => patchForm({ name: event.target.value }),
               })),
-            h('label', { className: 'cc-sim-field' },
-              h('span', null, '页面目录'),
-              h('input', {
+              field('页面目录', h('input', {
                 type: 'text',
                 value: form.pagesDir,
                 placeholder: 'D:/项目/.../qdcqjysdscpt/appraise',
                 spellCheck: false,
                 onChange: event => patchForm({ pagesDir: event.target.value }),
-              }),
-              h('span', { className: 'cc-sim-hint' }, '目录下（含一层子目录）的 .html 会按「URL 前缀 + 相对路径」直接访问。')),
-            h('div', { className: 'cc-sim-row2' },
-              h('label', { className: 'cc-sim-field' },
-                h('span', null, '端口'),
-                h('input', {
-                  type: 'text',
-                  value: form.port,
-                  placeholder: '9099',
-                  inputMode: 'numeric',
-                  spellCheck: false,
-                  onChange: event => patchForm({ port: event.target.value }),
-                })),
-              h('label', { className: 'cc-sim-field' },
-                h('span', null, '表格控件 ID'),
-                h('input', {
-                  type: 'text',
-                  value: form.gridId,
-                  placeholder: 'datagrid',
-                  spellCheck: false,
-                  onChange: event => patchForm({ gridId: event.target.value }),
-                }))),
-            h('label', { className: 'cc-sim-field' },
-              h('span', null, 'URL 前缀'),
-              h('input', {
+              }), '目录下（含一层子目录）的 .html 会按「URL 前缀 + 相对路径」直接访问。'),
+              field('URL 前缀', h('input', {
                 type: 'text',
                 value: form.basePath,
                 placeholder: '/qytpframe_cs/qdcqjysdscpt/appraise',
                 spellCheck: false,
                 onChange: event => patchForm({ basePath: event.target.value }),
-              }),
-              h('span', { className: 'cc-sim-hint' }, '页面访问地址 = 服务地址 + URL 前缀 + 页面文件名，例如 http://127.0.0.1:9099/qytpframe_cs/.../list.html。')),
-            h('label', { className: 'cc-sim-field' },
-              h('span', null, '上游地址（静态资源代理，可选）'),
-              h('input', {
+              }), '页面访问地址 = 服务地址 + URL 前缀 + 页面文件名。'),
+              field('上游地址（静态资源代理，可选）', h('input', {
                 type: 'text',
                 value: form.upstream,
                 placeholder: 'http://host:port（留空则只跑本地页面和 mock 接口）',
                 spellCheck: false,
                 onChange: event => patchForm({ upstream: event.target.value }),
-              }),
-              h('span', { className: 'cc-sim-hint' }, '框架 JS/CSS/字体等请求会代理到上游并缓存到本机，页面接口仍由本地 mock 响应。')),
-            h('label', { className: 'cc-sim-field' },
-              h('span', null, '模拟规则 JSON（datasets + actions）'),
-              h('textarea', {
+              }), '框架 JS/CSS/字体等请求会代理到上游并缓存到本机，页面接口仍由本地 mock 响应。'),
+              field('端口', h('input', {
+                type: 'text',
+                value: form.port,
+                placeholder: '9099',
+                inputMode: 'numeric',
+                spellCheck: false,
+                onChange: event => patchForm({ port: event.target.value }),
+              })),
+              field('表格控件 ID', h('input', {
+                type: 'text',
+                value: form.gridId,
+                placeholder: 'datagrid',
+                spellCheck: false,
+                onChange: event => patchForm({ gridId: event.target.value }),
+              })),
+              field('模拟规则 JSON（datasets + actions）', h('textarea', {
                 value: form.mockText,
                 spellCheck: false,
                 placeholder: '{\n  "datasets": { "rows": [ { "id": "R1", "name": "示例" } ] },\n  "actions": { "demoListAction": { "list": "rows" } }\n}',
                 onChange: event => patchForm({ mockText: event.target.value }),
-              }),
-              h('span', { className: 'cc-sim-hint' },
-                'list：page_load 返回 datagrid 初始行、getDataGridModel 分页；detail：page_load 按参数（默认 RowGuid）返回 custom；commands：按 cmdParams 更新数据集，set 里可用 $参数名、$now。')),
+              }))),
             h('div', { className: 'cc-sim-side-actions' },
               h(Button, {
                 size: 'sm',
@@ -2736,75 +2888,71 @@ window.__ModuleLoader__.load({
               }, busy === 'save' ? '保存中…' : '保存配置'),
               h(Button, {
                 size: 'sm',
+                disabled: Boolean(busy),
+                onClick: () => { void startServer() },
+              }, busy === 'start' ? '启动中…' : '用这些参数启动'),
+              h(Button, {
+                size: 'sm',
                 disabled: Boolean(busy) || runtime.running,
                 onClick: () => { void scanPages() },
                 title: '只扫描页面目录里的 HTML 文件，不启动服务',
-              }, '扫描页面'),
-              h('span', { className: 'cc-muted' }, '配置保存在 ~/.dsh-codecommit/page-sim.json'))),
-          h('section', { className: 'cc-sim-stage', 'aria-label': '页面预览' },
-            h('div', { className: 'cc-sim-toolbar' },
-              h('label', { className: 'cc-sim-pageselect' },
-                h(Icon, { name: 'file', size: 14 }),
-                h('select', {
-                  value: activePage?.file || '',
-                  disabled: pages.length === 0 || Boolean(busy),
-                  'aria-label': '选择要预览的页面',
-                  onChange: event => selectPage(event.target.value),
-                }, pages.length === 0
-                  ? h('option', { value: '' }, '没有找到页面')
-                  : pages.map(page => h('option', { key: page.file, value: page.file },
-                    `${page.file}${page.title ? ` · ${page.title}` : ''}`)))),
-              h('input', {
-                className: 'cc-sim-query',
-                type: 'text',
-                value: queryDraft,
-                placeholder: '查询参数，如 RowGuid=EVAL-0002',
-                spellCheck: false,
-                'aria-label': '页面查询参数',
-                onChange: event => setQueryDraft(event.target.value),
-                onBlur: applyQuery,
-                onKeyDown: event => { if (event.key === 'Enter') applyQuery() },
-              }),
-              h('button', {
-                type: 'button',
-                className: 'cc-btn cc-btn-default cc-btn-sm',
-                disabled: !frameUrl,
-                title: '重新加载当前页面',
-                onClick: () => setFrameTick(tick => tick + 1),
-              }, h(Icon, { name: 'refresh', size: 13 }), '刷新'),
-              h('button', {
-                type: 'button',
-                className: 'cc-btn cc-btn-default cc-btn-sm',
-                disabled: !frameUrl,
-                title: '在系统浏览器中打开当前页面',
-                onClick: () => { void openExternal() },
-              }, '新窗口打开')),
-            h('div', { className: 'cc-sim-subbar' },
-              h('span', { className: 'cc-sim-url', title: frameUrl }, frameUrl
-                || (runtime.running ? '选择或配置页面目录后显示预览地址' : '启动模拟服务后在这里预览页面')),
-              h('div', { className: 'cc-sim-viewports', role: 'group', 'aria-label': '预览尺寸' },
-                Object.entries(SIM_VIEWPORTS).map(([key, spec]) => h('button', {
-                  key,
+              }, '扫描页面')))
+          : null,
+        h('section', { className: 'cc-sim-stage', 'aria-label': '页面预览' },
+          runtime.running
+            ? [
+              h('div', { key: 'toolbar', className: 'cc-sim-toolbar' },
+                h('label', { className: 'cc-sim-pageselect' },
+                  h(Icon, { name: 'file', size: 14 }),
+                  h('select', {
+                    value: activePage?.file || '',
+                    disabled: pages.length === 0,
+                    'aria-label': '选择要预览的页面',
+                    onChange: event => selectPage(event.target.value),
+                  }, pages.length === 0
+                    ? h('option', { value: '' }, '没有找到页面')
+                    : pages.map(page => h('option', { key: page.file, value: page.file },
+                      `${page.file}${page.title ? ` · ${page.title}` : ''}`)))),
+                h('input', {
+                  className: 'cc-sim-query',
+                  type: 'text',
+                  value: queryDraft,
+                  placeholder: '查询参数，如 RowGuid=EVAL-0002',
+                  spellCheck: false,
+                  'aria-label': '页面查询参数',
+                  onChange: event => setQueryDraft(event.target.value),
+                  onBlur: applyQuery,
+                  onKeyDown: event => { if (event.key === 'Enter') applyQuery() },
+                }),
+                h('button', {
                   type: 'button',
-                  className: 'cc-sim-chip' + (viewport === key ? ' is-active' : ''),
-                  onClick: () => setViewport(key),
-                }, spec.label)))),
-            h('div', { className: 'cc-sim-stagebody' },
-              !runtime.running
-                ? h('div', { className: 'cc-sim-placeholder' },
-                  h(Icon, { name: 'monitor', size: 28 }),
-                  h('strong', null, form.pagesDir.trim() ? '模拟服务未启动' : '先填写页面目录'),
-                  h('p', null, form.pagesDir.trim()
-                    ? '填好 URL 前缀、上游地址与模拟规则后，点击右上角「启动模拟」，这里会内嵌显示真实页面；也可以扫描页面查看列表。'
-                    : '填写本地真实页面所在目录（包含 .html 的文件），以及 URL 前缀和模拟规则，再启动模拟。'),
-                  workspace && form.pagesDir.trim() === ''
-                    ? h('span', { className: 'cc-muted' }, `当前工作区：${shortPath(workspace)}`)
-                    : null)
-                : pages.length === 0
+                  className: 'cc-btn cc-btn-default cc-btn-sm',
+                  disabled: !frameUrl,
+                  title: '重新加载当前页面',
+                  onClick: () => setFrameTick(tick => tick + 1),
+                }, h(Icon, { name: 'refresh', size: 13 }), '刷新'),
+                h('button', {
+                  type: 'button',
+                  className: 'cc-btn cc-btn-default cc-btn-sm',
+                  disabled: !frameUrl,
+                  title: '在系统浏览器中打开当前页面',
+                  onClick: () => { void openExternal() },
+                }, '新窗口打开')),
+              h('div', { key: 'subbar', className: 'cc-sim-subbar' },
+                h('span', { className: 'cc-sim-url', title: frameUrl }, frameUrl || '选择页面后显示预览地址'),
+                h('div', { className: 'cc-sim-viewports', role: 'group', 'aria-label': '预览尺寸' },
+                  Object.entries(SIM_VIEWPORTS).map(([key, spec]) => h('button', {
+                    key,
+                    type: 'button',
+                    className: 'cc-sim-chip' + (viewport === key ? ' is-active' : ''),
+                    onClick: () => setViewport(key),
+                  }, spec.label)))),
+              h('div', { key: 'body', className: 'cc-sim-stagebody' },
+                pages.length === 0
                   ? h('div', { className: 'cc-sim-placeholder' },
                     h(Icon, { name: 'file', size: 28 }),
                     h('strong', null, '页面目录里没有 HTML 文件'),
-                    h('p', null, runtime.pagesError || '确认「页面目录」填的是包含 .html 的文件夹，修改后点击「保存配置」并重新启动。'))
+                    h('p', null, runtime.pagesError || '确认「页面目录」填的是包含 .html 的文件夹，修改后重新启动。'))
                   : h('div', { className: 'cc-sim-viewportwrap' },
                     h('iframe', {
                       key: `sim-frame:${frameTick}`,
@@ -2814,22 +2962,25 @@ window.__ModuleLoader__.load({
                       title: '页面模拟预览',
                       allow: 'clipboard-read; clipboard-write',
                     }))),
-            h('div', { className: 'cc-sim-logbar' },
-              h('span', null, runtime.running
-                ? `请求 ${formatCount(runtime.requestCount)} · 缓存命中 ${formatCount(runtime.cacheHits)} · 页面 ${formatCount(pages.length)} 个`
-                : '服务未启动'),
-              h('button', {
-                type: 'button',
-                className: 'cc-path-toggle',
-                disabled: !runtime.running && !(runtime.logs || []).length,
-                onClick: () => setLogsOpen(open => !open),
-              }, logsOpen ? '收起请求日志' : `请求日志${(runtime.logs || []).length ? `（${runtime.logs.length}）` : ''}`)),
-            logsOpen
-              ? h('div', { className: 'cc-sim-logs', ref: logRef },
-                (runtime.logs || []).length > 0
-                  ? runtime.logs.join('\n')
-                  : '暂无请求日志（启动服务并打开页面后，会在这里显示 ACTION / SAVED / PROXY / PAGE 记录）')
-              : null)))
+              h('div', { key: 'logbar', className: 'cc-sim-logbar' },
+                h('span', null,
+                  `请求 ${formatCount(runtime.requestCount)} · 缓存命中 ${formatCount(runtime.cacheHits)} · 页面 ${formatCount(pages.length)} 个`),
+                h('button', {
+                  type: 'button',
+                  className: 'cc-path-toggle',
+                  onClick: () => setLogsOpen(open => !open),
+                }, logsOpen ? '收起请求日志' : `请求日志${(runtime.logs || []).length ? `（${runtime.logs.length}）` : ''}`)),
+              logsOpen
+                ? h('div', { key: 'logs', className: 'cc-sim-logs', ref: logRef },
+                  (runtime.logs || []).length > 0
+                    ? runtime.logs.join('\n')
+                    : '暂无请求日志（打开页面后会显示 ACTION / SAVED / PROXY / PAGE 记录）')
+                : null,
+            ]
+            : h('div', { className: 'cc-sim-placeholder' },
+              h(Icon, { name: 'monitor', size: 30 }),
+              h('strong', null, '两步完成页面预览'),
+              h('p', null, '① 在上方搜索并选中一个页面；② 点「一键模拟启动」。页面目录、URL 前缀、接口和模拟规则会自动填好，预览会直接出现在这里。'))))
     }
 
     function Panel() {
@@ -13119,10 +13270,41 @@ window.__ModuleLoader__.load({
       .cc-sim-placeholder strong { color: var(--cc-ink); font-size: 13px; }
       .cc-sim-placeholder p { margin: 0; max-width: 440px; }
       .cc-sim-logbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 7px 10px; border-top: 1px solid var(--cc-line); background: var(--cc-surface); font-size: 11px; color: var(--cc-muted); }
+      .cc-sim-searchcard { border: 1px solid var(--cc-line); border-radius: 14px; background: var(--cc-raised); padding: 12px; display: flex; flex-direction: column; gap: 9px; }
+      .cc-sim-searchrow { display: flex; align-items: center; gap: 8px; }
+      .cc-sim-searchicon { display: inline-flex; align-items: center; justify-content: center; color: var(--cc-muted); flex: none; margin-left: 2px; }
+      .cc-sim-searchinput { flex: 1; min-width: 0; height: 38px; border: 1px solid var(--cc-line); border-radius: 9px; background: var(--cc-surface); color: var(--cc-ink); padding: 0 12px; font-size: 13px; outline: none; }
+      .cc-sim-searchinput:focus { border-color: var(--cc-accent); box-shadow: 0 0 0 3px var(--cc-accent-soft); }
+      .cc-sim-searchhint { font-size: 11px; line-height: 1.5; color: var(--cc-muted); }
+      .cc-sim-results { display: flex; flex-direction: column; gap: 5px; max-height: 250px; overflow: auto; padding-right: 2px; }
+      .cc-sim-result { appearance: none; width: 100%; text-align: left; display: flex; align-items: center; justify-content: space-between; gap: 10px; border: 1px solid var(--cc-line); border-radius: 9px; background: var(--cc-surface); color: var(--cc-ink); padding: 7px 10px; cursor: pointer; font: inherit; }
+      .cc-sim-result:hover { border-color: color-mix(in srgb, var(--cc-accent) 40%, var(--cc-line)); background: var(--cc-accent-soft); }
+      .cc-sim-result.is-active { border-color: var(--cc-accent); background: var(--cc-accent-soft); box-shadow: 0 0 0 2px color-mix(in srgb, var(--cc-accent) 18%, transparent); }
+      .cc-sim-result-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+      .cc-sim-result-main strong { font-size: 12.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-sim-result-file { font-size: 11px; color: var(--cc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-sim-result-path { font-size: 10px; color: var(--cc-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cc-sim-result-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; justify-content: flex-end; flex: none; max-width: 45%; }
+      .cc-sim-tag { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--cc-line); background: var(--cc-raised); color: var(--cc-muted); font-size: 10px; line-height: 1.4; white-space: nowrap; }
+      .cc-sim-tag.is-ok { color: var(--cc-ok); border-color: color-mix(in srgb, var(--cc-ok) 35%, var(--cc-line)); background: var(--cc-ok-soft); }
+      .cc-sim-tag.is-warn { color: var(--cc-danger); border-color: color-mix(in srgb, var(--cc-danger) 35%, var(--cc-line)); background: var(--cc-danger-soft); }
+      .cc-sim-plan { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; border: 1px solid color-mix(in srgb, var(--cc-accent) 35%, var(--cc-line)); border-radius: 14px; background: linear-gradient(135deg, var(--cc-accent-soft), var(--cc-raised) 70%); padding: 12px 14px; }
+      .cc-sim-planinfo { display: flex; flex-direction: column; gap: 5px; min-width: 0; flex: 1 1 340px; }
+      .cc-sim-plankicker { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 650; color: var(--cc-accent); text-transform: uppercase; letter-spacing: .02em; }
+      .cc-sim-plantitle { font-size: 14px; font-weight: 700; color: var(--cc-ink); overflow-wrap: anywhere; }
+      .cc-sim-planmeta { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; font-size: 11px; color: var(--cc-muted); }
+      .cc-sim-planmeta code { font: 10.5px/1.4 Consolas, "Cascadia Code", monospace; padding: 1px 5px; border-radius: 5px; background: color-mix(in srgb, var(--cc-surface) 80%, var(--cc-line)); color: var(--cc-ink); overflow-wrap: anywhere; }
+      .cc-sim-advbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+      .cc-sim-advtoggle { appearance: none; display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--cc-line); border-radius: 999px; background: var(--cc-raised); color: var(--cc-muted); font-size: 11px; padding: 4px 10px; cursor: pointer; }
+      .cc-sim-advtoggle:hover { color: var(--cc-ink); border-color: var(--cc-accent); }
+      .cc-sim-advanced { border: 1px dashed var(--cc-line); border-radius: 12px; background: var(--cc-raised); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+      .cc-sim-advgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+      .cc-sim-advgrid > *:nth-child(2), .cc-sim-advgrid > *:nth-child(3), .cc-sim-advgrid > *:nth-child(4), .cc-sim-advgrid > *:nth-child(7) { grid-column: 1 / -1; }
       .cc-sim-logs { border-top: 1px solid var(--cc-line); background: var(--cc-surface); max-height: 190px; overflow: auto; padding: 8px 10px; font: 10.5px/1.55 Consolas, "Cascadia Code", monospace; white-space: pre-wrap; color: var(--cc-muted); overflow-wrap: anywhere; }
       @media (max-width: 960px) {
         .cc-sim-layout { grid-template-columns: minmax(0, 1fr); }
         .cc-sim-page { padding: 14px 12px 24px; }
+        .cc-sim-advgrid { grid-template-columns: minmax(0, 1fr); }
       }
       .cc-pull-more { font-size: 10.5px; color: var(--cc-faint); align-self: center; }
       @media (max-width: 1080px) {

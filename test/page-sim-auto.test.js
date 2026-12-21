@@ -1,0 +1,200 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import {
+  buildAutoPageConfig,
+  deriveBasePathForDir,
+  detectPageMeta,
+  planPageLocation,
+  readPageSimConfig,
+  savePageSimConfig,
+  searchPageSimPages,
+} from '../lib/page-sim.js'
+
+const listHtml = `<!doctype html>
+<html><head><title>评价列表</title></head>
+<body>
+<div id="datagrid" class="mini-datagrid" action="getDataGridModel"></div>
+<div class="mini-button" onclick="saveReply">提交回复</div>
+<script>epoint.initPage('qdappraisereplylistaction');</script>
+</body></html>`
+
+const editHtml = `<!doctype html>
+<html><head><title>回复评价</title></head>
+<body><form><input name="content"></form>
+<script>epoint.initPage('qdappraisereplyaction');</script>
+</body></html>`
+
+async function makeProject(root) {
+  const appraise = join(root, 'module', 'META-INF', 'resources', 'qdcqjysdscpt', 'appraise')
+  await mkdir(appraise, { recursive: true })
+  await writeFile(join(appraise, 'gys_appraise_list.html'), listHtml, 'utf8')
+  await writeFile(join(appraise, 'appraise_reply_edit.html'), editHtml, 'utf8')
+  const other = join(root, 'another', 'META-INF', 'resources', 'demo', 'orders')
+  await mkdir(other, { recursive: true })
+  await writeFile(join(other, 'order_list.html'), '<html><head><title>订单管理</title></head><body><div id="grid" class="mini-datagrid"></div><script>epoint.initPage("orderListAction");</script></body></html>', 'utf8')
+  return { appraise, other }
+}
+
+test('derives URL prefix, title, actions and grid id from a page path and HTML', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-pagesim-auto-meta-'))
+  try {
+    const { appraise } = await makeProject(root)
+    assert.equal(
+      deriveBasePathForDir(appraise),
+      '/qytpframe_cs/qdcqjysdscpt/appraise',
+    )
+    const meta = detectPageMeta(listHtml)
+    assert.equal(meta.title, '评价列表')
+    assert.deepEqual(meta.actions, ['qdappraisereplylistaction'])
+    assert.equal(meta.gridId, 'datagrid')
+    assert.equal(meta.hasGrid, true)
+
+    const editMeta = detectPageMeta(editHtml)
+    assert.equal(editMeta.title, '回复评价')
+    assert.deepEqual(editMeta.actions, ['qdappraisereplyaction'])
+    assert.equal(editMeta.hasGrid, false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('searches workspace pages by keyword and carries auto-derived fields', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-pagesim-auto-search-'))
+  try {
+    const { appraise } = await makeProject(root)
+    const all = await searchPageSimPages({ workspace: root, query: '' })
+    assert.equal(all.total, 3)
+    const files = all.pages.map(page => page.fileName).sort()
+    assert.deepEqual(files, ['appraise_reply_edit.html', 'gys_appraise_list.html', 'order_list.html'])
+    const list = all.pages.find(page => page.fileName === 'gys_appraise_list.html')
+    assert.equal(list.basePath, '/qytpframe_cs/qdcqjysdscpt/appraise')
+    assert.equal(list.pagesDir.replace(/\\/g, '/').endsWith('/qdcqjysdscpt/appraise'), true)
+    assert.deepEqual(list.actions, ['qdappraisereplylistaction'])
+    assert.equal(list.ready, true)
+
+    const byTitle = await searchPageSimPages({ workspace: root, query: '评价列表' })
+    assert.equal(byTitle.total, 1)
+    assert.equal(byTitle.pages[0].fileName, 'gys_appraise_list.html')
+    assert.equal(byTitle.pages[0].title, '评价列表')
+
+    const byPath = await searchPageSimPages({ workspace: root, query: 'orders' })
+    assert.equal(byPath.total, 1)
+    assert.equal(byPath.pages[0].fileName, 'order_list.html')
+    assert.equal(byPath.pages[0].basePath, '/qytpframe_cs/demo/orders')
+
+    const scoped = await searchPageSimPages({ pagesDir: appraise, query: '' })
+    assert.equal(scoped.total, 2)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('builds auto config reusing existing mock for known pages and generating rules for new ones', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-pagesim-auto-build-'))
+  try {
+    const { appraise, other } = await makeProject(root)
+    const existing = {
+      port: 9300,
+      basePath: '/qytpframe_cs/qdcqjysdscpt/appraise',
+      pagesDir: appraise,
+      upstream: 'http://127.0.0.1:7000',
+      gridId: 'datagrid',
+      mock: {
+        datasets: { rows: [{ rowguid: 'R1' }] },
+        actions: { qdappraisereplylistaction: { list: 'rows' } },
+      },
+    }
+    const reuse = await buildAutoPageConfig({
+      absPath: join(appraise, 'gys_appraise_list.html'),
+      existing,
+    })
+    assert.equal(reuse.reusedMock, true)
+    assert.equal(reuse.config.basePath, existing.basePath)
+    assert.equal(reuse.config.pagesDir.replace(/\\/g, '/'), appraise.replace(/\\/g, '/'))
+    assert.equal(reuse.config.upstream, existing.upstream)
+    assert.equal(reuse.config.port, 9300)
+    assert.deepEqual(reuse.config.mock.datasets.rows, [{ rowguid: 'R1' }])
+    assert.equal(reuse.page.file, 'gys_appraise_list.html')
+    assert.deepEqual(reuse.page.actions, ['qdappraisereplylistaction'])
+
+    const fresh = await buildAutoPageConfig({
+      absPath: join(other, 'order_list.html'),
+      existing,
+    })
+    assert.equal(fresh.reusedMock, false)
+    assert.equal(fresh.config.basePath, '/qytpframe_cs/demo/orders')
+    assert.equal(fresh.config.gridId, 'grid')
+    assert.deepEqual(fresh.config.mock.actions.orderListAction.list, { dataset: 'autoRows1' })
+    assert.deepEqual(fresh.config.mock.datasets.autoRows1, [])
+    assert.equal(fresh.page.file, 'order_list.html')
+    assert.equal(fresh.page.actions[0], 'orderListAction')
+
+    const edit = await buildAutoPageConfig({
+      absPath: join(appraise, 'appraise_reply_edit.html'),
+      existing,
+    })
+    assert.equal(edit.reusedMock, true)
+    assert.equal(edit.page.actions[0], 'qdappraisereplyaction')
+
+    const plan = planPageLocation(join(appraise, 'gys_appraise_list.html'), existing)
+    assert.equal(plan.insideExisting, true)
+    assert.equal(plan.basePath, existing.basePath)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('quick start finds a free port and serves the selected page with auto mock', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-pagesim-auto-quick-'))
+  const blocker = createServer((req, res) => { res.statusCode = 200; res.end('busy') })
+  await new Promise(resolve => blocker.listen(0, '127.0.0.1', resolve))
+  const occupied = blocker.address().port
+  const prev = process.env.DSH_CODECOMMIT_PAGE_SIM_CONFIG
+  const configFile = join(root, 'page-sim.json')
+  process.env.DSH_CODECOMMIT_PAGE_SIM_CONFIG = configFile
+  try {
+    const { appraise } = await makeProject(root)
+    await savePageSimConfig({
+      name: '旧配置',
+      port: occupied,
+      basePath: '/qytpframe_cs/qdcqjysdscpt/appraise',
+      pagesDir: appraise,
+      upstream: '',
+      gridId: 'datagrid',
+      mock: { datasets: {}, actions: {} },
+    }, configFile)
+    const { createCodeCommitService } = await import('../lib/service.js')
+    const service = createCodeCommitService({ ctx: {}, options: {} })
+    try {
+      const started = await service.quickStartPageSim({ absPath: join(appraise, 'gys_appraise_list.html') })
+      assert.equal(started.running, true)
+      assert.notEqual(started.state.port, occupied)
+      assert.equal(started.selected.file, 'gys_appraise_list.html')
+      assert.equal(started.config.port, started.state.port)
+      assert.equal(started.selected.actions[0], 'qdappraisereplylistaction')
+      const pageResponse = await fetch(started.pageUrl)
+      assert.equal(pageResponse.status, 200)
+      const html = await pageResponse.text()
+      assert.match(html, /评价列表/)
+
+      const restUrl = `${started.state.origin}${started.config.basePath.replace(/\/$/, '')}/rest/qdappraisereplylistaction/getDataGridModel`
+      const actionResponse = await fetch(restUrl, { method: 'POST', body: 'pageIndex=0&pageSize=20' })
+      assert.equal(actionResponse.status, 200)
+      assert.deepEqual(await actionResponse.json(), { total: 0, data: [] })
+
+      const saved = await readPageSimConfig(configFile)
+      assert.equal(saved.port, started.state.port)
+    } finally {
+      await service.stopPageSim()
+    }
+  } finally {
+    if (prev === undefined) delete process.env.DSH_CODECOMMIT_PAGE_SIM_CONFIG
+    else process.env.DSH_CODECOMMIT_PAGE_SIM_CONFIG = prev
+    await new Promise(resolve => blocker.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  }
+})
