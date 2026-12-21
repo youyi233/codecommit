@@ -1393,6 +1393,7 @@ window.__ModuleLoader__.load({
     const filesRuntime = { key: '' }
     const thirdRuntime = { key: '' }
     const configRuntime = { key: '' }
+    const pageSimSearchRuntime = { key: '' }
     const changesRuntime = { filterKey: '', repoKey: '', collapseKey: '' }
     const conflictsRuntime = { draftPath: null, draftReady: false }
     const batchPickRuntime = { loadKey: '', runToken: 0, stopRequested: false, closed: false }
@@ -2478,18 +2479,36 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         let active = true
+        // Search results belong to the workspace they were found in: switching
+        // workspaces (or opening the tab for the first time) must drop the old
+        // list and re-search the current workspace, not the saved config dir.
+        const changed = pageSimSearchRuntime.key !== workspace
+        pageSimSearchRuntime.key = workspace
+        if (changed) {
+          setResults([])
+          setSearchMeta(null)
+          setSelectedPath('')
+          setPageFile('')
+          setSearchInput('')
+          setError('')
+          setNotice(null)
+        }
+        const rememberedPages = rememberedState.get('sim.results')
+        const shouldSearch = Boolean(workspace)
+          && (changed || !Array.isArray(rememberedPages) || rememberedPages.length === 0)
         api('/page-sim/status', {}).then(result => {
           if (!active) return
           applyStatus(result)
           const config = result.config || {}
           if (!rememberedState.get('sim.formLoaded')) syncFormFromConfig(config)
-          const rememberedPages = rememberedState.get('sim.results')
-          if ((!Array.isArray(rememberedPages) || rememberedPages.length === 0) && config.pagesDir) {
+          if (shouldSearch) {
             const seq = ++searchSeq.current
             setSearching(true)
-            api('/page-sim/search', { pagesDir: config.pagesDir, query: '' }).then(found => {
+            const query = changed ? '' : String(rememberedState.get('sim.search') || '').trim()
+            const scope = `当前工作区 ${shortPath(workspace)}`
+            api('/page-sim/search', { workspace, query }).then(found => {
               if (!active || seq !== searchSeq.current) return
-              applySearchResult(found, '当前项目页面目录')
+              applySearchResult(found, query ? `${scope} · 关键词「${query}」` : scope)
             }).catch(() => {}).finally(() => {
               if (active && seq === searchSeq.current) setSearching(false)
             })
@@ -2499,7 +2518,7 @@ window.__ModuleLoader__.load({
           if (active) setError(loadError.message)
         })
         return () => { active = false }
-      }, [])
+      }, [workspace])
 
       useEffect(() => {
         if (!runtime.running) return undefined

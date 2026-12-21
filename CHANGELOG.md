@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.70.1] - 2026-12-21
+
+### Fixed
+
+- **页面模拟：切换工作区后搜索结果仍是旧目录的页面**：`PageSimPane` 之前只在首次挂载时按已保存配置的
+  `pagesDir` 搜索一次，且结果存在全局记忆里，切换工作区不会更新。现在搜索范围跟随当前工作区：工作区变化时
+  清空旧结果、旧关键词与选中项，并自动重新搜索当前工作区页面；范围提示同步显示当前工作区路径。
+
 ## [1.70.0] - 2026-12-21
 
 ### Changed
