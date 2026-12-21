@@ -93,6 +93,24 @@ test('searches workspace pages by keyword and carries auto-derived fields', asyn
   }
 })
 
+test('searches beyond 1600 HTML files in a large workspace instead of truncating early', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-pagesim-auto-many-'))
+  try {
+    const names = Array.from({ length: 1700 }, (_, index) => `a${String(index).padStart(4, '0')}.html`)
+    await Promise.all(names.map(name => writeFile(join(root, name), '<html><head><title>占位</title></head><body></body></html>', 'utf8')))
+    const target = join(root, 'zz_orderreview_list.html')
+    await writeFile(target, '<html><head><title>订单审核</title></head><body><div id="datagrid" class="mini-datagrid"></div><script>epoint.initPage("orderreviewListAction");</script></body></html>', 'utf8')
+    const result = await searchPageSimPages({ workspace: root, query: 'orderreview_list' })
+    assert.equal(result.total, 1)
+    assert.equal(result.pages[0].fileName, 'zz_orderreview_list.html')
+    assert.equal(result.pages[0].title, '订单审核')
+    assert.equal(result.scanTruncated, false)
+    assert.equal(result.scannedFiles, 1701)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('builds auto config reusing existing mock for known pages and generating rules for new ones', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-pagesim-auto-build-'))
   try {

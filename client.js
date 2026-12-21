@@ -2470,6 +2470,8 @@ window.__ModuleLoader__.load({
           scope: scopeLabel || '当前工作区',
           total: result?.total ?? pages.length,
           truncated: Boolean(result?.truncated),
+          scanTruncated: Boolean(result?.scanTruncated),
+          scannedFiles: result?.scannedFiles ?? 0,
         })
         setSelectedPath(current => {
           if (current && pages.some(page => page.absPath === current)) return current
@@ -2577,11 +2579,14 @@ window.__ModuleLoader__.load({
           if (seq !== searchSeq.current) return
           applySearchResult(result, query ? `当前工作区的搜索词「${query}」` : '当前工作区')
           if ((result.pages || []).length === 0) {
+            const scanned = formatCount(result.scannedFiles || 0)
             setNotice({
               tone: 'error',
-              text: query
-                ? `没有找到包含「${query}」的页面，换个关键词或直接搜文件名试试。`
-                : '当前工作区里没有找到可模拟的 HTML 页面。',
+              text: result.scanTruncated
+                ? `目录较大，只扫描了前 ${scanned} 个 HTML 页面就中断了，可能还有页面没搜到。可以输入更短的关键词或直接搜文件名。`
+                : query
+                  ? `没有找到包含「${query}」的页面，换个关键词或直接搜文件名试试。`
+                  : '当前工作区里没有找到可模拟的 HTML 页面。',
             })
           } else {
             setNotice(null)
@@ -2812,7 +2817,7 @@ window.__ModuleLoader__.load({
             }, searching ? '搜索中…' : '搜索页面')),
           h('div', { className: 'cc-sim-searchhint' },
             searchMeta
-              ? `范围：${searchMeta.scope} · 共 ${formatCount(searchMeta.total)} 个页面${searchMeta.truncated && searchMeta.total > results.length ? `（显示前 ${results.length} 个）` : ''}`
+              ? `范围：${searchMeta.scope} · 共 ${formatCount(searchMeta.total)} 个页面${searchMeta.truncated && searchMeta.total > results.length ? `（显示前 ${results.length} 个）` : ''}${searchMeta.scanTruncated ? ` · 已扫描 ${formatCount(searchMeta.scannedFiles)} 个 HTML，目录较大可能未覆盖全部` : ''}`
               : (workspace ? `当前工作区：${shortPath(workspace)} · 输入关键词后回车即可搜索` : '打开一个工作区后即可搜索页面')),
           results.length > 0
             ? h('div', { className: 'cc-sim-results', role: 'listbox', 'aria-label': '页面搜索结果' },

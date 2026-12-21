@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.70.2] - 2026-12-21
+
+### Fixed
+
+- **页面模拟：大工作区搜不到真实页面（`orderreview_list` 返回 0 个）**：页面搜索的文件数上限 1600 太小，
+  `hnshProject_Mock` 这类含 2500+ HTML（大量模块目录）的工作区会在扫到 `dzjy-mall` 之前就截断，且界面不提示。
+  现在上限提升到 8000 个 HTML / 64MB 读取预算 / 9 秒，目录深度上限 20；返回 `scanTruncated` 区分「结果数量被截断」
+  与「扫描提前中断」，0 结果或范围提示里会明确说明是否未扫完。新增 1700+ 文件工作区的回归测试。
+
 ## [1.70.1] - 2026-12-21
 
 ### Fixed
