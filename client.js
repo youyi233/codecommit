@@ -2401,6 +2401,8 @@ window.__ModuleLoader__.load({
         basePath: '',
         pagesDir: '',
         upstream: '',
+        assetsDir: '',
+        frameworkDir: '',
         gridId: 'datagrid',
         mockText: '',
       }))
@@ -2442,6 +2444,8 @@ window.__ModuleLoader__.load({
           basePath: config.basePath || '',
           pagesDir: config.pagesDir || '',
           upstream: config.upstream || '',
+          assetsDir: config.assetsDir || '',
+          frameworkDir: config.frameworkDir || '',
           gridId: config.gridId || 'datagrid',
           mockText: config.mock ? JSON.stringify(config.mock, null, 2) : '',
         }))
@@ -2563,6 +2567,8 @@ window.__ModuleLoader__.load({
           basePath: form.basePath.trim(),
           pagesDir: form.pagesDir.trim(),
           upstream: form.upstream.trim(),
+          assetsDir: String(form.assetsDir || '').trim(),
+          frameworkDir: String(form.frameworkDir || '').trim(),
           gridId: form.gridId.trim() || 'datagrid',
           mock: form.mockText,
         }
@@ -2882,7 +2888,7 @@ window.__ModuleLoader__.load({
                 placeholder: 'http://host:port（留空则只跑本地页面和 mock 接口）',
                 spellCheck: false,
                 onChange: event => patchForm({ upstream: event.target.value }),
-              }), '框架 JS/CSS/字体等请求会代理到上游并缓存到本机，页面接口仍由本地 mock 响应。'),
+              }), '一般留空：框架 JS/CSS 会自动从当前项目本地的 Html/frame/fui 等目录读取，页面接口由本地 mock 响应；只有其他请求需要转发到测试环境时才填写上游地址。'),
               field('端口', h('input', {
                 type: 'text',
                 value: form.port,

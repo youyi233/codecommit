@@ -6,8 +6,11 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
   buildAutoPageConfig,
+  createPageSimServer,
+  deriveAssetsDir,
   deriveBasePathForDir,
   detectPageMeta,
+  findFrameworkDir,
   planPageLocation,
   readPageSimConfig,
   savePageSimConfig,
@@ -106,6 +109,65 @@ test('searches beyond 1600 HTML files in a large workspace instead of truncating
     assert.equal(result.pages[0].title, '订单审核')
     assert.equal(result.scanTruncated, false)
     assert.equal(result.scannedFiles, 1701)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('derives local framework / module asset dirs and serves styled assets without upstream', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-pagesim-auto-assets-'))
+  try {
+    const { other } = await makeProject(root)
+    const resourcesRoot = join(root, 'another', 'META-INF', 'resources')
+    await mkdir(join(resourcesRoot, 'demo', 'common'), { recursive: true })
+    await writeFile(join(resourcesRoot, 'demo', 'common', 'a.css'), 'body{color:red}', 'utf8')
+    const fw = join(root, 'Html', 'frame', 'fui', 'js')
+    await mkdir(fw, { recursive: true })
+    await writeFile(join(fw, 'cssboot.js'), 'var malltheme = "${THEME}";function SrcBoot(){}', 'utf8')
+    await writeFile(join(fw, 'jsboot.js'), 'var svc = "${EPOINTMALLSERVICENAME}";SrcBoot.ok=1;', 'utf8')
+
+    assert.equal(deriveAssetsDir(join(other, 'orders')).replace(/\\/g, '/'), resourcesRoot.replace(/\\/g, '/'))
+    assert.equal((await findFrameworkDir({ workspace: root })).replace(/\\/g, '/'), join(root, 'Html').replace(/\\/g, '/'))
+
+    const plan = await buildAutoPageConfig({
+      absPath: join(other, 'order_list.html'),
+      workspace: root,
+      existing: {
+        port: 9300,
+        basePath: '/qytpframe_cs/qdcqjysdscpt/appraise',
+        pagesDir: join(root, 'module', 'META-INF', 'resources', 'qdcqjysdscpt', 'appraise'),
+        upstream: 'http://218.4.136.118:7088',
+        mock: { datasets: {}, actions: {} },
+      },
+    })
+    assert.equal(plan.config.assetsDir.replace(/\\/g, '/'), resourcesRoot.replace(/\\/g, '/'))
+    assert.equal(plan.config.frameworkDir.replace(/\\/g, '/'), join(root, 'Html').replace(/\\/g, '/'))
+    assert.equal(plan.config.upstream, '')
+
+    const runtime = createPageSimServer({ ...plan.config, port: 0 })
+    try {
+      const status = await runtime.start()
+      const origin = status.origin
+      const page = await fetch(`${origin}/qytpframe_cs/demo/orders/order_list.html`)
+      assert.equal(page.status, 200)
+      assert.match(await page.text(), /orderListAction/)
+
+      const boot = await fetch(`${origin}/qytpframe_cs/demo/rest/resource/jsboot`)
+      assert.equal(boot.status, 200)
+      const bootText = await boot.text()
+      assert.match(bootText, /EpFrameSysParams/)
+      assert.match(bootText, /SrcBoot\.ok=1/)
+      assert.doesNotMatch(bootText, /\$\{EPOINTMALLSERVICENAME\}/)
+
+      const theme = await fetch(`${origin}/qytpframe_cs/frame/fui/js/cssboot.js`)
+      assert.equal(theme.status, 200)
+      const themeText = await theme.text()
+      assert.match(themeText, /malltheme = "blue"/)
+      assert.equal((await fetch(`${origin}/qytpframe_cs/demo/frame/fui/js/cssboot.js`)).status, 200)
+      assert.equal((await fetch(`${origin}/qytpframe_cs/demo/common/a.css`)).status, 200)
+    } finally {
+      await runtime.stop()
+    }
   } finally {
     await rm(root, { recursive: true, force: true })
   }

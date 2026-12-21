@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.71.0] - 2026-12-21
+
+### Changed
+
+- **页面模拟预览直接带样式：本地读取 FUI 框架资源 + 自动生成 jsboot，不再靠上游环境**：
+  - `buildAutoPageConfig` 自动推导 `assetsDir`（页面所在 `META-INF/resources`，提供模块 `common/`、图片等）
+    与 `frameworkDir`（工作区里的 `Html/frame/fui`，提供 miniui / frame / 主题 / 字体）；`/qytpframe_cs/frame/...`、
+    模块内 `../frame/fui/...`、`/qytpframe_cs/pages/...` 都本地直出，`/rest/resource/jsboot` 由本地
+    `jsboot.js` 生成（带 `EpFrameSysParams` 兜底与 `${THEME}` 等占位符替换），不再请求上游。
+  - 跨项目不再沿用旧 `upstream`（按 URL 前缀前两段判断是否同一模块），避免把旧环境地址套到新项目导致资源 404/302。
+  - 新增 `deriveAssetsDir`、`findFrameworkDir`、`substituteBootVars`；配置持久化 `assetsDir` /
+    `frameworkDir`，高级设置保存/启动会原样带上；高级设置上游提示改为「一般留空」。
+  - headless Chrome 实测：`hnshProject_Mock` 的 `orderreview_list.html` 一键启动后以正常 FUI/miniui
+    样式渲染（表格、分页、查询按钮、主题 CSS 全部 200），mock 接口正常返回。
+  - 新增测试覆盖资源目录推导、框架目录查找、跨项目 upstream 不继承、本地 cssboot/jsboot 与模块 CSS 200。
+
 ## [1.70.2] - 2026-12-21
 
 ### Fixed
