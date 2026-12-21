@@ -585,3 +585,86 @@ test('pulls the newest jar inside a version series and can switch to global late
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('falls back to the coordinate declared by the local POM when the declared groupId lacks the version', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-jar-pull-group-'))
+  const m2 = join(root, 'm2')
+  const artifactId = 'epoint-shell-smsverifycode'
+  const versions = ['2.1.0', '2.1.0-SNAPSHOT', '2.1.0-sp1']
+  const routes = new Map()
+  const server = createServer((request, response) => {
+    const file = routes.get(request.url)
+    if (!file) {
+      response.writeHead(404)
+      response.end('not found')
+      return
+    }
+    response.writeHead(200, { 'Content-Type': 'application/octet-stream' })
+    response.end(file)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const { port } = server.address()
+  const repoUrl = `http://127.0.0.1:${port}/maven/`
+  const metadata = list => `<metadata><versioning><versions>${list.map(v => `<version>${v}</version>`).join('')}</versions></versioning></metadata>`
+
+  try {
+    // Legacy groupId (declared by the project): metadata exists, but 2.1.0-sp1 was never published there.
+    routes.set(`/maven/com/epoint/shell/${artifactId}/maven-metadata.xml`, metadata(['2.0.0', '2.1.0', '2.1.0-SNAPSHOT', '2.2.0-SNAPSHOT']))
+    // Real coordinate of the artifact: has 2.1.0-sp1.
+    const frameBase = `/maven/com/epoint/frame/${artifactId}`
+    routes.set(`${frameBase}/maven-metadata.xml`, metadata(versions))
+    const jar = await buildJar(root, {
+      'META-INF/MANIFEST.MF': 'Manifest-Version: 1.0\r\nBuild-Time: 2026-11-20 09:36:40.344\r\n',
+      'com/epoint/frame/Marker.txt': 'frame build',
+    })
+    routes.set(`${frameBase}/2.1.0-sp1/${artifactId}-2.1.0-sp1.jar`, jar.buffer)
+    routes.set(`${frameBase}/2.1.0-sp1/${artifactId}-2.1.0-sp1.jar.sha1`, sha1(jar.buffer))
+    routes.set(`${frameBase}/2.1.0-sp1/${artifactId}-2.1.0-sp1.pom`, '<project><groupId>com.epoint.frame</groupId></project>')
+
+    // Local repo: legacy folder holding a stale copy whose own POM says com.epoint.frame.
+    const localDir = join(m2, 'com', 'epoint', 'shell', artifactId, '2.1.0-sp1')
+    await mkdir(localDir, { recursive: true })
+    await writeFile(join(localDir, `${artifactId}-2.1.0-sp1.jar`), 'stale-copy', 'utf8')
+    await writeFile(join(localDir, `${artifactId}-2.1.0-sp1.pom`),
+      '<project><modelVersion>4.0.0</modelVersion><parent><groupId>com.epoint</groupId><artifactId>epoint</artifactId><version>2</version></parent><groupId>com.epoint.frame</groupId><artifactId>epoint-shell-smsverifycode</artifactId><version>2.1.0-sp1</version></project>',
+      'utf8')
+
+    const pulled = await pullLatestThirdPartyJar({
+      groupId: 'com.epoint.shell',
+      artifactId,
+      version: '2.1.0-sp1',
+      preferLatest: false,
+      roots: [m2],
+      repositories: [{ url: repoUrl }],
+    })
+    assert.equal(pulled.version, '2.1.0-sp1')
+    assert.equal(pulled.sourceGroupId, 'com.epoint.frame')
+    assert.equal(pulled.changed, true)
+    assert.equal(pulled.builtAtText, '2026-11-20 09:36:40.344')
+    assert.equal(sha1(await readFile(join(localDir, `${artifactId}-2.1.0-sp1.jar`))), pulled.sha1, 'saved into the original dependency coordinate')
+    assert.match(pulled.warnings.join(' '), /com\.epoint\.frame/)
+
+    // A version missing from both coordinates fails with the full URL and the remote version summary.
+    await assert.rejects(
+      pullLatestThirdPartyJar({
+        groupId: 'com.epoint.shell',
+        artifactId,
+        version: '9.9.9',
+        preferLatest: false,
+        roots: [m2],
+        repositories: [{ url: repoUrl }],
+      }),
+      error => {
+        assert.equal(error.code, 'THIRDPARTY_REMOTE_DOWNLOAD')
+        assert.match(error.message, /没有版本 9\.9\.9/)
+        assert.match(error.message, /com\/epoint\/shell\/epoint-shell-smsverifycode\/9\.9\.9\/epoint-shell-smsverifycode-9\.9\.9\.jar → HTTP 404/)
+        assert.match(error.message, /远程共 4 个版本/)
+        return true
+      },
+    )
+  } finally {
+    server.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})

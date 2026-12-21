@@ -841,6 +841,10 @@ cherry-pick 一条合并提交必须用 `-m` 指定主线，会把整条分支�
   远程仓库读取工作区及各级 `settings.xml` / `pom.xml`（自动应用 `<mirrors>`，支持 URL 或 `<servers>` 明文
   账号密码，没有配置时回退 Maven Central）；下载后按 `.sha1` 比较，远程重新构建过（同版本不同构建时间）
   就覆盖本地 jar 和 pom，内容没变则提示「已是最新」。
+  若项目 POM 声明的 groupId 在远程没有目标版本（例如 `com.epoint.shell` 只到 2.1.0，`2.1.0-sp1`
+  实际发布在 `com.epoint.frame`），会读取本地已安装 POM 里声明的真实 groupId 自动改从那个坐标拉取，
+  拉下来的 jar 仍保存到原依赖坐标目录并给出提示；两处都没有这个版本时，报错会直接写明远程实际有哪些
+  版本、尝试过的完整 jar 地址和 HTTP 状态，而不是只显示仓库根地址的 404。
 - **依赖要求（版本 + 构建时间）**：点击依赖后面的 **设置要求**，可填写「最低版本（≥）」和/或
   「最早构建时间（不早于）」，例如 `epoint-sso-authenticator` 版本 ≥ `3.3.2-sp1` 且构建时间不早于
   `2026-10-12 11:23:12`。规则保存在本机 `~/.dsh-codecommit/third-party-requirements.json`（全局按依赖

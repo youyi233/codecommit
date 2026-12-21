@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.72.1] - 2026-12-21
+
+### Fixed
+
+- **三方 JAR 包：本地明明有 jar，拉取却报 HTTP 404**：
+  - 根因：项目 POM 声明的 `com.epoint.shell:epoint-shell-smsverifycode` 在远程 Nexus 只发布到 `2.1.0`
+    / `2.2.0-SNAPSHOT`，`2.1.0-sp1` 只发布在 `com.epoint.frame:epoint-shell-smsverifycode` 下；本地
+    `com/epoint/shell/.../2.1.0-sp1` 是实际坐标为 `com.epoint.frame` 的包（其 POM 内 groupId 即为
+    `com.epoint.frame`）。之前拉取只按项目声明的 groupId 请求，于是 404，而且报错只打印仓库根地址
+    `.../public/ → HTTP 404`，看起来像仓库地址坏了。
+  - 修复：目标版本在声明坐标的远程版本列表里不存在时，读取本地已安装 POM 声明的其他 groupId 并检查
+    远程，命中目标版本就改从该坐标下载（jar 仍保存到原依赖坐标目录），返回 `sourceGroupId` 与提示；
+    失败时报错写明远程版本数量/版本线最新、尝试过的完整 jar 地址与状态码，并说明「本地有 ≠ 远程有」。
+  - 拉取弹窗在指定版本不在远程版本列表时直接给出提示，不再让人误以为远程一定有。
+  - 实测：`com.epoint.shell:epoint-shell-smsverifycode:2.1.0-sp1` 自动改从 `com.epoint.frame` 拉取成功
+    （4.45MB，构建时间 `2026-11-20 09:36:40.344`）；新增对应回归测试。
+
 ## [1.72.0] - 2026-12-21
 
 ### Added

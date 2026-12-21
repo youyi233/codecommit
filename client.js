@@ -2227,6 +2227,12 @@ window.__ModuleLoader__.load({
             // A pinned version is always pullable: the whole point is re-fetching
             // a rebuilt jar even when it is not the numerically largest one.
             const targetVersion = pinned ? pinnedVersion : targetLatest
+            // A pinned version that is not in the remote list is usually a
+            // locally copied/repackaged jar: tell the user before they click so
+            // the later pull result (alternate groupId or a clear 404) is not a
+            // surprise.
+            const pinnedMissing = Boolean(pinned && preview && !pullEdit.previewLoading && !noMatch
+              && pinnedVersion && !matched.includes(pinnedVersion))
             const canPull = !busy && Boolean(targetVersion)
               && (pinned || (!pullEdit.previewLoading && Boolean(preview) && !noMatch))
             return h('div', {
@@ -2313,6 +2319,10 @@ window.__ModuleLoader__.load({
                       : (pullEdit.previewError || '')),
                 pullEdit.previewError
                   ? h('p', { className: 'cc-req-error', role: 'alert' }, pullEdit.previewError)
+                  : null,
+                pinnedMissing
+                  ? h('p', { className: 'cc-req-hint' },
+                    `远程版本列表里没有 ${pinnedVersion}：本地可能是手工复制或旧坐标的包。拉取时会先按当前 groupId 查远程，如果本地 POM 记录了该构件的其他 groupId，会自动改从那里拉取。`)
                   : null,
                 noMatch && !pullEdit.previewLoading
                   ? h('p', { className: 'cc-req-error', role: 'alert' },
