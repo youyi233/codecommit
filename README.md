@@ -877,6 +877,10 @@ mock 数据、直接读取当前项目里的 FUI 框架静态资源（`Html/fram
 - **样式资源**：自动定位页面所在 `META-INF/resources`（模块公共 CSS/JS/图片）和工作区里的
   `Html/frame/fui`（miniui、frame、主题、字体），`/qytpframe_cs/frame/...`、`/rest/resource/jsboot`
   都由本地直出，不再依赖上游环境；保存配置时会自动清掉别的项目遗留的 `upstream`。
+- **路由兼容**：读取工作区 `epointframe.properties` 的 `projectPagePath` / `productPagePath`，
+  页面前缀（如 `sh`、`ecmall`）在浏览器 URL 中不展示，`META-INF/resources/sh/materialmanage/x.html`
+  的访问路径是 `/qytpframe_cs/materialmanage/x.html`；页面和模块资源按配置的前缀顺序逐个尝试
+  `META-INF/resources/<前缀>/<路径>`，命中第一个。
 - 服务在插件后端进程里运行，刷新 DSH 窗口不会中断；点 **停止服务** 释放端口并清空内存里的 mock 改动。
 
 需要手工改参数时，展开 **高级设置**（一般不用动）：

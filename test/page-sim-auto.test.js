@@ -11,6 +11,8 @@ import {
   deriveBasePathForDir,
   detectPageMeta,
   findFrameworkDir,
+  findWorkspaceRoutes,
+  parseRoutePrefixes,
   planPageLocation,
   readPageSimConfig,
   savePageSimConfig,
@@ -188,6 +190,78 @@ test('derives local framework / module asset dirs and serves styled assets witho
       assert.match(themeText, /malltheme = "blue"/)
       assert.equal((await fetch(`${origin}/qytpframe_cs/demo/frame/fui/js/cssboot.js`)).status, 200)
       assert.equal((await fetch(`${origin}/qytpframe_cs/demo/common/a.css`)).status, 200)
+    } finally {
+      await runtime.stop()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('strips productPagePath prefix from the page URL and resolves resources in route order', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-pagesim-auto-routes-'))
+  try {
+    const shResources = join(root, 'sh-mall', 'META-INF', 'resources')
+    const shPageDir = join(shResources, 'sh', 'materialmanage')
+    await mkdir(shPageDir, { recursive: true })
+    await writeFile(join(shPageDir, 'materialcode_list.html'), '<html><head><title>物料编码库</title></head><body><script>epoint.initPage("shmaterialcodeListAction");</script></body></html>', 'utf8')
+    await writeFile(join(shPageDir, 'order.html'), '<html><head><title>sh 同名页</title></head><body>sh</body></html>', 'utf8')
+    await mkdir(join(shResources, 'sh', 'image'), { recursive: true })
+    await writeFile(join(shResources, 'sh', 'image', 'a.png'), 'png-from-sh', 'utf8')
+
+    const mallResources = join(root, 'mall-comp', 'META-INF', 'resources')
+    const mallPageDir = join(mallResources, 'mall', 'materialmanage')
+    await mkdir(mallPageDir, { recursive: true })
+    await writeFile(join(mallPageDir, 'order.html'), '<html><head><title>mall 同名页</title></head><body>mall</body></html>', 'utf8')
+
+    const frameRes = join(root, 'webapp', 'src', 'main', 'resources')
+    await mkdir(frameRes, { recursive: true })
+    const props = join(frameRes, 'epointframe.properties')
+    await writeFile(props, 'projectPagePath=\nproductPagePath=ztb,mall,sh\n', 'utf8')
+
+    // A stale module copy under a routed prefix must not shadow Html/frame/fui.
+    const staleBoot = join(mallResources, 'mall', 'frame', 'fui', 'js')
+    await mkdir(staleBoot, { recursive: true })
+    await writeFile(join(staleBoot, 'cssboot.js'), 'window.SrcBoot = null;', 'utf8')
+    const htmlFw = join(root, 'Html', 'frame', 'fui', 'js')
+    await mkdir(htmlFw, { recursive: true })
+    await writeFile(join(htmlFw, 'cssboot.js'), 'window.SrcBoot = { ok: 1 };', 'utf8')
+
+    assert.deepEqual(parseRoutePrefixes('projectPagePath=proj\nproductPagePath=ztb,mall,sh').ordered, ['proj', 'ztb', 'mall', 'sh'])
+    const routes = await findWorkspaceRoutes({ workspace: root })
+    assert.deepEqual(routes.routePrefixes, ['ztb', 'mall', 'sh'])
+    assert.equal(routes.resourcesDirs.length, 2)
+
+    const plan = await buildAutoPageConfig({
+      absPath: join(shPageDir, 'materialcode_list.html'),
+      workspace: root,
+      existing: { port: 9301, basePath: '/qytpframe_cs/sh/materialmanage', pagesDir: shPageDir, mock: { datasets: {}, actions: {} } },
+    })
+    assert.equal(plan.config.basePath, '/qytpframe_cs/materialmanage')
+    assert.equal(plan.config.pagesDir.replace(/\\/g, '/'), shPageDir.replace(/\\/g, '/'))
+    assert.deepEqual(plan.config.routePrefixes, ['ztb', 'mall', 'sh'])
+
+    const runtime = createPageSimServer({ ...plan.config, port: 0, logFile: join(root, 'sim.log') })
+    try {
+      const status = await runtime.start()
+      const origin = status.origin
+      const page = await fetch(`${origin}/qytpframe_cs/materialmanage/materialcode_list.html`)
+      assert.equal(page.status, 200)
+      assert.match(await page.text(), /shmaterialcodeListAction/)
+
+      // Same path exists under mall and sh -> earlier productPagePath wins.
+      const ordered = await fetch(`${origin}/qytpframe_cs/materialmanage/order.html`)
+      assert.equal(ordered.status, 200)
+      assert.match(await ordered.text(), /mall 同名页/)
+
+      // Resource under the stripped product prefix is found through routing.
+      const image = await fetch(`${origin}/qytpframe_cs/image/a.png`)
+      assert.equal(image.status, 200)
+      assert.equal(await image.text(), 'png-from-sh')
+
+      const boot = await fetch(`${origin}/qytpframe_cs/frame/fui/js/cssboot.js`)
+      assert.equal(boot.status, 200)
+      assert.match(await boot.text(), /SrcBoot = \{ ok: 1 \}/)
     } finally {
       await runtime.stop()
     }

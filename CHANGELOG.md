@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.72.0] - 2026-12-21
+
+### Added
+
+- **页面模拟兼容 Epoint 路由：自动读取 `epointframe.properties` 的 `projectPagePath` / `productPagePath`**：
+  - 页面 URL 不再带产品前缀：`META-INF/resources/sh/materialmanage/materialcode_list.html` 自动识别为
+    `/qytpframe_cs/materialmanage/materialcode_list.html`（`sh` 属于 `productPagePath=ztb,qy,szcg,mall,gzmall,ecmall,sh`
+    时会被剥离），修复了访问路径多出一段 `sh` 的问题。
+  - 资源按路由顺序查找：`/qytpframe_cs/<path>` 依次尝试 `ztb/gzmall/mall/ecmall/sh` 等前缀下的
+    `META-INF/resources`，命中第一个；已选页面所属模块优先；`frame/fui` 共享框架资源始终走 `Html/frame/fui`，
+    避免被模块里的旧版 `szcg/frame/fui` 等副本覆盖导致页面裸样式。
+  - 新增 `parseRoutePrefixes`、`findWorkspaceRoutes`；配置持久化 `routePrefixes` 与 `resourcesDirs`，
+    高级设置保存/启动时原样带回；`deriveBasePathForDir` / `planPageLocation` 支持路由前缀剥离，
+    旧配置里的带前缀 `basePath` 会按新规则自动重算。
+  - headless Chrome 实测 `materialcode_list.html` 在 `/qytpframe_cs/materialmanage/...` 下正常带样式渲染，
+    `page_load` mock 正常返回；新增路由剥离、前缀顺序与路由资源查找测试。
+
 ## [1.71.1] - 2026-12-21
 
 ### Fixed

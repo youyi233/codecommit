@@ -2403,6 +2403,8 @@ window.__ModuleLoader__.load({
         upstream: '',
         assetsDir: '',
         frameworkDir: '',
+        routePrefixes: [],
+        resourcesDirs: [],
         gridId: 'datagrid',
         mockText: '',
       }))
@@ -2446,6 +2448,8 @@ window.__ModuleLoader__.load({
           upstream: config.upstream || '',
           assetsDir: config.assetsDir || '',
           frameworkDir: config.frameworkDir || '',
+          routePrefixes: Array.isArray(config.routePrefixes) ? config.routePrefixes : [],
+          resourcesDirs: Array.isArray(config.resourcesDirs) ? config.resourcesDirs : [],
           gridId: config.gridId || 'datagrid',
           mockText: config.mock ? JSON.stringify(config.mock, null, 2) : '',
         }))
@@ -2570,6 +2574,8 @@ window.__ModuleLoader__.load({
           upstream: form.upstream.trim(),
           assetsDir: String(form.assetsDir || '').trim(),
           frameworkDir: String(form.frameworkDir || '').trim(),
+          routePrefixes: Array.isArray(form.routePrefixes) ? form.routePrefixes : [],
+          resourcesDirs: Array.isArray(form.resourcesDirs) ? form.resourcesDirs : [],
           gridId: form.gridId.trim() || 'datagrid',
           mock: form.mockText,
         }
