@@ -16,6 +16,7 @@
 | 文件搜索 | 首页先按文件名搜索，再切换到内容搜索；范围可选全部仓库或单个仓库；右键结果在资源管理器里打开、复制完整路径 |
 | 仓库文件树 | 仓库详情页的「文件」tab 按目录树列出全部文件，可筛选、展开收起、右键定位 |
 | 三方 JAR 包 | 扫描工作区所有 `pom.xml` 的三方依赖，列出本地 Maven 仓库可用版本并识别 jar 构建时间；可搜索、按依赖选版本、设置最低版本/最早构建时间要求、按版本线从远程仓库拉取最新 jar（或全局最新、或重拉同版本重建包），勾选后一键打成 zip 放到桌面上的「更新包」文件夹 |
+| 页面模拟 | 本地启动页面模拟服务，把真实 HTML 页面、声明式 mock 接口（datagrid / 详情 / 命令）和上游框架静态资源代理组合起来，在不启动 Java 后台的情况下内嵌预览页面并查看请求日志 |
 | 代码跳转 | 在文件查看器里 Ctrl+点击类、方法、字段、变量等标识符，跳到定义处 |
 | 语法着色 | 查看器与差异视图按扩展名着色，关键字 / 类型 / 字符串 / 注释 / 注解各有颜色，配色跟 IDEA |
 | 就地查找 | 文件查看器和差异视图里 Ctrl+F 找内容，命中高亮 + `3 / 12` 计数 + 上下跳 |
@@ -848,6 +849,90 @@ cherry-pick 一条合并提交必须用 `-m` 指定主线，会把整条分支�
 
 > 只检测 POM 直接依赖，不递归解析传递依赖；「拉取最新」只重新下载该依赖本身（及其 pom），不会自动
 > 触发 `mvn dependency:get` 解析传递依赖。需要新版本时也可以用行内「拉取最新」直接更新本地仓库。
+
+## 页面模拟
+
+顶部 **页面模拟** tab（第 5 个 tab）用来在没有 Java 后台、Tomcat、数据库的环境下预览真实 FUI 页面：
+一个运行在本机的 Node 服务同时干三件事 —— 本地页面文件直出、`/rest/<action>/<method>` 按规则返回
+mock 数据、其它框架静态资源反代到上游并落盘缓存。配置保存在 `~/.dsh-codecommit/page-sim.json`。
+
+### 1. 填配置并启动
+
+左侧配置栏：
+
+- **页面目录**：放着真实 `.html` 的文件夹（含一层子目录）；页面会被映射成 `服务地址 + URL 前缀 + 相对路径`，
+  直接读磁盘，改完 HTML 点预览区「刷新」即生效。
+- **URL 前缀**：例如 `/qytpframe_cs/qdcqjysdscpt/appraise`，和真实后台路径保持一致，页面里的
+  `../../frame/fui/js/cssboot.js`、`../../rest/resource/jsboot` 才能解析到代理路径。
+- **上游地址**：框架静态资源（`/qytpframe_cs/frame/*`、`/rest/resource/*` 等）反代到这里，首次拉取后
+  按 URL 缓存到 `~/.dsh-codecommit/page-sim-cache/`；留空则只跑本地页面和 mock 接口。
+- **端口**：默认 `9099`，只监听 `127.0.0.1`。
+- **表格控件 ID**：`page_load` 返回的 datagrid 控件 id，默认 `datagrid`。
+- **模拟规则 JSON**：`{ "datasets": {...}, "actions": {...} }`，见下。
+
+点右上角 **启动模拟**（保存配置并启动），或左侧 **保存配置** / **扫描页面**。服务在插件后端进程里运行，
+刷新 DSH 窗口不会中断；点 **停止服务** 才释放端口并清空内存里的 mock 改动（数据集回到配置的初始值）。
+
+### 2. 预览区
+
+- 页面下拉框选择 `页面目录` 里的 HTML；**查询参数** 可填 `RowGuid=EVAL-0002` 这类参数后回车/失焦生效；
+- **刷新** 重新加载 iframe；**新窗口打开** 让系统浏览器打开当前地址（iframe 被宿主限制时的退路）；
+- 尺寸预设：自适应 / 1440×900 / 1280×800 / 768×1024 / 390×844；
+- 底部显示请求数、缓存命中数，**请求日志** 展开最近 160 行（`ACTION` / `SAVED` / `PROXY` / `PAGE` /
+  `CACHE` / 错误），同时追加写入 `~/.dsh-codecommit/page-sim.log`。
+
+### 3. 模拟规则 JSON
+
+```json
+{
+  "datasets": {
+    "gysRows": [
+      { "rowguid": "EVAL-0001", "orderno": "QD202612180001", "productname": "A4复印纸",
+        "lev": "5", "replystatus": "已回复", "replycontent": "感谢您的认可" }
+    ],
+    "editDetail": {
+      "EVAL-0001": { "rowguid": "EVAL-0001", "productname": "A4复印纸", "replycontent": "感谢您的认可" }
+    }
+  },
+  "actions": {
+    "qdappraisereplylistaction": { "list": "gysRows" },
+    "qdcgrappraiselistaction": { "list": "gysRows" },
+    "qdappraisereplyaction": {
+      "detail": { "dataset": "editDetail", "param": "RowGuid", "fallback": "EVAL-0001" },
+      "commands": {
+        "saveReply": {
+          "args": ["rowguid", "content"],
+          "require": { "content": "回复内容不能为空" },
+          "targets": [
+            { "dataset": "gysRows", "key": "rowguid", "arg": "rowguid",
+              "set": { "replycontent": "$content", "replystatus": "已回复", "replytimestr": "$now" } },
+            { "dataset": "editDetail", "key": "rowguid", "arg": "rowguid",
+              "set": { "replycontent": "$content" } }
+          ]
+        }
+      }
+    }
+  }
+}
+```
+
+- `datasets`：数组（列表行）或对象（按 key 的详情表），每次启动从配置深拷贝一份放在内存，命令修改的
+  是这份内存数据，重启/重新启动服务即还原。
+- `list`：`"数据集名"` 或 `{ "dataset": "...", "gridId": "datagrid" }`。
+  `page_load` 返回 `{status, controls:[{id,type:'datagrid',pageIndex,total,data}], custom:{}}`；
+  `getDataGridModel` 返回 miniui 要的 `{total, data}`，带 `pageSize` 时按 `pageIndex/pageSize` 分页。
+- `detail`：`"数据集名"` 或 `{ "dataset", "param", "key", "fallback" }`。`page_load` 按参数名（默认
+  `RowGuid`，兼容 `rowguid/id/guid`）从 URL 查询串、表单参数或编码后的 `params` 里取值；找不到用
+  `fallback`，再找不到取第一条；返回放在 `custom` 里。客服列表/采购人列表按 `rowguid` 键即可。
+- `commands.<method>`：处理 `epoint.execute('saveReply', null, [a, b...])` 发来的 `cmdParams` JSON 数组，
+  `args` 是参数名；`require` 里参数为空时把提示文案放到 `custom` 返回（框架按非空提示处理）；`targets`
+  逐条在 `datasets` 里按 `key` 找行（数组按字段匹配，对象按 JSON key），把 `set` 里的模板写进去
+  （`$参数名` 替换为入参，`$now` 为当前本地 `YYYY-MM-DD HH:mm`）；`ok` 默认空串表示成功，
+  `missing` 是所有 target 都没命中时的提示。没有 target 的命令只记日志不改数据。
+
+> 只做演示/联调：不做登录态、权限、`MemberSession`、租户条件，也不执行 Java Action 的真实 SQL；
+> mock 数据在内存里，重启 DSH 或停止服务即丢失。需要静态资源缓存过期时删掉
+> `~/.dsh-codecommit/page-sim-cache/` 或在规则里改路径后重试。
 
 ## Maven install
 

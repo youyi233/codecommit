@@ -701,6 +701,30 @@ export function apply(ctx, config = {}) {
     }))
   })
 
+  route('/page-sim/status', 'POST', async () => json(await service.pageSimStatus()))
+
+  route('/page-sim/save', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.savePageSim({ config: body.config }))
+  })
+
+  route('/page-sim/start', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.startPageSim({ config: body.config }))
+  })
+
+  route('/page-sim/stop', 'POST', async () => json(await service.stopPageSim()))
+
+  route('/page-sim/pages', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.scanPageSimPages({ pagesDir: body.pagesDir }))
+  })
+
+  route('/page-sim/open', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.openPageSim({ url: body.url }))
+  })
+
   route('/thirdparty-jars/requirements', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.thirdPartyRequirements({

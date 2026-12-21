@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.69.0] - 2026-12-21
+
+### Added
+
+- **第五个 tab「页面模拟」：本地模拟真实页面展示（不依赖 Java 后台）**：
+  - 新增 `lib/page-sim.js`：`createPageSimServer` 启动本地 HTTP 服务，按 URL 前缀直接读页面目录里的
+    `.html`/静态文件（防目录穿越）；把 `/rest/<action>/<method>` 交给声明式 mock 引擎（`datasets` +
+    `actions`：`list` 支持 `page_load` 初始 datagrid 与 `getDataGridModel` 分页、`detail` 按
+    `RowGuid` 等参数取详情、`commands` 按 `cmdParams` 校验与更新内存数据集，支持 `$参数名`/`$now`
+    占位符）；其余 `/qytpframe_cs/` 请求反代到配置的上游并把 200 响应按 URL 缓存到
+    `~/.dsh-codecommit/page-sim-cache/`，失败回 502 并记录日志。
+  - `listMockPages` 扫描页面目录（最多两层、`.html/.htm`、读取 `<title>`）；`readPageSimConfig` /
+    `savePageSimConfig` / `parsePageSimMock` 读写校验 `~/.dsh-codecommit/page-sim.json`；日志保留最近
+    160 行并追加写入 `~/.dsh-codecommit/page-sim.log`；`openPageSimUrl` 仅允许打开当前运行服务下的地址。
+  - 服务层新增 `pageSimStatus`、`savePageSim`、`startPageSim`、`stopPageSim`、`scanPageSimPages`、
+    `openPageSim`，路由新增 `POST /page-sim/{status,save,start,stop,pages,open}`；运行时在插件后端进程内
+    存活（刷新窗口不断开），重复启动先停旧实例，停止清空内存 mock 改动。
+  - 前端新增顶部第 5 个 tab「页面模拟」与 `PageSimPane`：左侧配置（页面目录、URL 前缀、上游地址、端口、
+    表格控件 ID、模拟规则 JSON、保存/扫描页面），右侧 iframe 预览（页面下拉、查询参数、刷新、新窗口
+    打开、自适应/1440/1280/768/390 尺寸预设）、运行状态与请求数/缓存命中数、可展开请求日志；启动/停止
+    按钮、错误与成功提示。
+  - 新增 `test/page-sim.test.js` 4 项测试：配置读写与校验、页面目录扫描、页面直出/目录穿越拦截/列表与
+    详情 mock/命令更新与校验/重启还原、上游代理缓存/404/502 与未配置上游提示。
+  - README 新增「页面模拟」章节与功能一览条目。
+
 ## [1.68.0] - 2026-12-18
 
 ### Added
