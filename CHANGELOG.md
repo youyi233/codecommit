@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.74.0] - 2026-12-21
+
+### Added
+
+- **页面模拟：AI 生成模拟数据**：
+  - 选中页面后点「AI 生成模拟数据」：后端读取页面 HTML，提取 datagrid 的列字段名、列标题、
+    勾选列 `trueValue/falseValue`、日期格式和搜索条件，交给当前 DSH 模型生成符合业务语义的
+    中文数据（默认 14 行/数据集），写回 `datasets` 并保留原 `actions` 映射，自动补齐唯一主键、
+    去重，保存配置并直接启动预览。
+  - 新增 `lib/page-sim-ai.js`（`extractPageSchema` / `collectMockTargets` / `buildMockPrompt` /
+    `parseAiMockResponse` / `generatePageSimMock`）与 `/page-sim/ai-mock` 接口；模型未配置、
+    返回非 JSON、输出截断、数据集为空都会给出明确中文提示，不会写坏已有配置。
+  - 前端「一键模拟启动」旁新增「AI 生成模拟数据」按钮（生成中禁用并显示进度，完成后提示
+    行数、模型与预览地址），`lib/service.js` 抽出 `startPageSimPlan` 复用启动/端口顺延逻辑。
+  - 新增 `test/page-sim-ai.test.js`（6 项）：列/搜索条件提取、提示词、JSON 解析与主键补齐、
+    模型调用合并、未配置模型/空结果报错；用真实 `sh_category_list.html` 实测 headless 渲染
+    出「钢材 / 水泥」两行模拟数据。
+
 ## [1.73.1] - 2026-12-21
 
 ### Fixed

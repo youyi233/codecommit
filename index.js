@@ -746,6 +746,11 @@ export function apply(ctx, config = {}) {
     return json(await service.quickStartPageSim({ absPath: body.absPath, workspace: body.workspace }))
   })
 
+  route('/page-sim/ai-mock', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.aiPageSimMock({ absPath: body.absPath, workspace: body.workspace }, request.signal))
+  })
+
   route('/page-sim/open', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.openPageSim({ url: body.url }))

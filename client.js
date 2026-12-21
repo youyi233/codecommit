@@ -2930,6 +2930,38 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function aiStart(page) {
+        if (!page || busy || searching) return
+        setBusy('ai')
+        setError('')
+        setSelectedPath(page.absPath)
+        setNotice({ tone: 'ok', text: `AI 正在读取「${page.title || page.fileName}」的表格字段并生成模拟数据…` })
+        try {
+          const result = await api('/page-sim/ai-mock', { workspace, absPath: page.absPath })
+          applyStatus(result)
+          if (result.config) syncFormFromConfig(result.config)
+          const file = result.selected?.file || page.file || page.fileName
+          setPageFile(file)
+          setPageQuery('')
+          setQueryDraft('')
+          setFrameTick(tick => tick + 1)
+          const origin = result.state?.origin || ''
+          const basePath = result.config?.basePath || page.basePath || ''
+          const ai = result.ai || {}
+          const warnText = ai.warnings?.length ? `（${ai.warnings.join('；')}）` : ''
+          setNotice({
+            tone: 'ok',
+            text: `AI 已生成 ${formatCount(ai.rowCount || 0)} 行模拟数据并启动：${origin}${basePath}/${file} · 模型 ${ai.label || '当前模型'}${warnText}`,
+          })
+          showToast?.('AI 模拟数据已生成', 'success')
+        } catch (aiError) {
+          setNotice({ tone: 'error', text: `AI 生成失败：${aiError.message}` })
+          showToast?.(`AI 生成失败：${aiError.message}`, 'error')
+        } finally {
+          setBusy('')
+        }
+      }
+
       async function saveConfig() {
         if (busy) return
         setBusy('save')
@@ -3163,14 +3195,20 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'cc-sim-planmeta' },
                   h('span', null, '访问路径 ', h('code', null, `${selected.basePath}/${selected.file || selected.fileName}`)),
                   h('span', null, '接口 ', h('code', null, selected.actions?.length ? selected.actions.join(' / ') : '未检测到')),
-                  h('span', null, selected.reuseMock ? '复用已有模拟数据' : '自动生成模拟数据（表格先为空）'))
+                  h('span', null, selected.reuseMock ? '复用已有模拟数据' : '自动规则（表格先为空，可用 AI 生成数据）'))
                 : h('div', { className: 'cc-sim-planmeta' },
                   h('span', null, '这个页面不在可模拟目录里（找不到访问路径），无法一键启动；换一个页面，或在下方「高级设置」里手动填 URL 前缀。'))),
-            h(Button, {
-              tone: 'primary',
-              disabled: Boolean(busy) || searching || !selected.ready,
-              onClick: () => { void quickStart(selected) },
-            }, busy === 'quick' ? '启动中…' : (runtime.running ? '重新启动这个页面' : '一键模拟启动')))
+            h('div', { className: 'cc-sim-planactions' },
+              h(Button, {
+                tone: 'primary',
+                disabled: Boolean(busy) || searching || !selected.ready,
+                onClick: () => { void quickStart(selected) },
+              }, busy === 'quick' ? '启动中…' : (runtime.running ? '重新启动这个页面' : '一键模拟启动')),
+              h(Button, {
+                disabled: Boolean(busy) || searching || !selected.ready,
+                title: '用当前 DSH 模型按页面表格列生成逼真的模拟数据，并直接启动预览',
+                onClick: () => { void aiStart(selected) },
+              }, busy === 'ai' ? 'AI 生成中…' : 'AI 生成模拟数据')))
           : null,
         h('div', { className: 'cc-sim-advbar' },
           h('button', {
@@ -13688,6 +13726,7 @@ window.__ModuleLoader__.load({
       .cc-sim-tag.is-ok { color: var(--cc-ok); border-color: color-mix(in srgb, var(--cc-ok) 35%, var(--cc-line)); background: var(--cc-ok-soft); }
       .cc-sim-tag.is-warn { color: var(--cc-danger); border-color: color-mix(in srgb, var(--cc-danger) 35%, var(--cc-line)); background: var(--cc-danger-soft); }
       .cc-sim-plan { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; border: 1px solid color-mix(in srgb, var(--cc-accent) 35%, var(--cc-line)); border-radius: 14px; background: linear-gradient(135deg, var(--cc-accent-soft), var(--cc-raised) 70%); padding: 12px 14px; }
+      .cc-sim-planactions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .cc-sim-planinfo { display: flex; flex-direction: column; gap: 5px; min-width: 0; flex: 1 1 340px; }
       .cc-sim-plankicker { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 650; color: var(--cc-accent); text-transform: uppercase; letter-spacing: .02em; }
       .cc-sim-plantitle { font-size: 14px; font-weight: 700; color: var(--cc-ink); overflow-wrap: anywhere; }
