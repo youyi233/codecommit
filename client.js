@@ -9249,7 +9249,11 @@ window.__ModuleLoader__.load({
       const running = batch ? batch.status === 'running' : false
       const finished = rows.filter(row => row.status === 'done' || row.status === 'failed').length
       const activeRow = rows.find(row => row.status === 'running')
-      const lastLog = activeRow?.log || [...rows].reverse().find(row => row.log)?.log || ''
+      const logRow = activeRow
+        || [...rows].reverse().find(row => row.status === 'failed' && row.log)
+        || [...rows].reverse().find(row => row.log)
+        || null
+      const lastLog = logRow?.log || ''
       // A failed install buries the one useful line under a few hundred [INFO]
       // ones; the filter keeps the compile error in view.
       const logErrorLines = String(lastLog).split('\n')
@@ -9257,6 +9261,8 @@ window.__ModuleLoader__.load({
       const shownLog = onlyErrors
         ? logErrorLines.join('\n')
         : String(lastLog).split('\n').slice(-300).join('\n')
+      const hasFailed = rows.some(row => row.status === 'failed')
+      const failedNames = rows.filter(row => row.status === 'failed').map(row => row.name).join('、')
       const packed = batch?.packed || null
       const total = rows.length || 1
       // One repo reached this dialog from the detail toolbar, not from the
@@ -9265,9 +9271,15 @@ window.__ModuleLoader__.load({
       const rowName = rows[0]?.name || ''
       // A failed install is a normal outcome, not a dead end: either rebuild the
       // rows that failed, or pack the modules that did compile.
-      const failedRows = rows.filter(row => row.status === 'failed')
       const finishedAll = Boolean(batch) && !running
       const failedOnly = finishedAll && !packed
+      const failedRows = rows.filter(row => row.status === 'failed')
+
+      // When a build ends with failures, show only the error lines by default;
+      // the full log is one checkbox away.
+      useEffect(() => {
+        if (finishedAll && hasFailed) setOnlyErrors(true)
+      }, [finishedAll, hasFailed, id])
       const packing = running && String(batch?.note || '').includes('打包')
       const failedDiagnosis = diagnosis?.rows?.length ? diagnosis.rows[0].diagnosis : null
       // The diagnosis is per repo; links and upstream rows follow the first
@@ -9696,9 +9708,11 @@ window.__ModuleLoader__.load({
               ? h('div', { className: 'cc-banner cc-banner-error', style: { margin: 0 } },
                 h(Icon, { name: 'alert', size: 15 }), h('span', null, handoff))
               : null)
-            : failedOnly ? h('div', { className: 'cc-banner cc-banner-warn', style: { margin: 0 } },
-              h(Icon, { name: 'alert', size: 16 }),
-              h('span', null, '失败多半是编译错误：改完点「重新构建」。如果出错的模块不是这次要发的，'
+            :           failedOnly ? h('div', { className: 'cc-banner cc-banner-warn', style: { margin: 0 } },
+            h(Icon, { name: 'alert', size: 16 }),
+            h('span', null,
+              failedRows.length > 0 ? `构建失败的仓库：${failedRows.map(row => row.name).join('、')}。` : '',
+              '失败多半是编译错误：改完点「重新构建」。如果出错的模块不是这次要发的，'
                 + '可以直接用其余模块刚编好的产物打包——出错模块自己的 jar 是上一次构建留下的。')) : null,
           batch ? h('div', { className: 'cc-task-track' },
             h('span', {
@@ -9789,6 +9803,9 @@ window.__ModuleLoader__.load({
                 : null,
               batch?.forcedPack
                 ? h('small', null, ' · 用的是现有产物，失败模块可能是旧包')
+                : null,
+              failedRows.length > 0
+                ? h('small', { className: 'cc-pack-failednote' }, ` · 失败未打包：${failedNames}`)
                 : null),
             h('code', { title: packed.archive }, packed.archive),
             h(Button, {
@@ -9808,7 +9825,13 @@ window.__ModuleLoader__.load({
                     checked: onlyErrors,
                     onChange: event => setOnlyErrors(event.target.checked),
                   }),
-                  h('span', null, `只看错误（${logErrorLines.length} 行）`))),
+                  h('span', null, `只看错误（${logErrorLines.length} 行）`)),
+                logRow
+                  ? h('span', {
+                    className: 'cc-log-row' + (logRow.status === 'failed' ? ' is-failed' : ''),
+                    title: logRow.path,
+                  }, `${logRow.status === 'failed' ? '失败仓库' : '当前日志'}：${logRow.name}`)
+                  : null),
               h('pre', { className: 'cc-maven-log', ref: logRef },
                 shownLog || (onlyErrors ? '这段日志里没有 [ERROR] 行。' : '等待 Maven 输出…')))
             : null),
@@ -13993,13 +14016,14 @@ window.__ModuleLoader__.load({
       .cc-commit-file-status { width: 18px; height: 18px; border-radius: 4px; background: var(--cc-warn-soft); color: var(--cc-warn); display: inline-flex; align-items: center; justify-content: center; font: 700 9px Consolas, monospace; }
       .cc-commit-diff { padding: 10px 12px 14px; }
       .cc-commit-detail-tools { display: flex; align-items: center; gap: 8px; flex: none; }
-      .cc-maven-card { width: min(900px, 96%); height: min(82vh, 760px); }
+      .cc-maven-card { width: min(960px, 96%); height: min(88vh, 840px); }
       .cc-maven-head-actions { display: flex; align-items: center; gap: 6px; }
       .cc-maven-status { height: 21px; padding: 0 7px; border-radius: 5px; background: var(--cc-sunken); color: var(--cc-muted); display: inline-flex; align-items: center; font-size: 10.5px; font-weight: 650; }
       .cc-maven-status[data-status=running] { background: var(--cc-accent-soft); color: var(--cc-accent); }
       .cc-maven-status[data-status=success] { background: var(--cc-ok-soft); color: var(--cc-ok); }
       .cc-maven-status[data-status=failed] { background: var(--cc-danger-soft); color: var(--cc-danger); }
       .cc-maven-body { padding: 13px 15px; overflow: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; flex: 1 1 auto; }
+      .cc-maven-body > * { flex: 0 0 auto; }
       .cc-maven-command { display: flex; flex-direction: column; gap: 4px; }
       .cc-maven-command code { display: block; padding: 8px 10px; border-radius: 7px; background: var(--cc-sunken); border: 1px solid var(--cc-line); font: 11px/1.5 Consolas, "Cascadia Code", monospace; color: var(--cc-ink); overflow-wrap: anywhere; }
       .cc-maven-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 14px; }
@@ -14007,8 +14031,11 @@ window.__ModuleLoader__.load({
       .cc-maven-grid span { color: var(--cc-muted); font-size: 10.5px; }
       .cc-maven-grid strong { font-size: 11.5px; font-weight: 550; overflow-wrap: anywhere; }
       .cc-maven-note { margin: 0; font-size: 10.8px; line-height: 1.5; }
-      .cc-maven-log { margin: 0; padding: 9px 10px; border-radius: 8px; background: #0b1220; color: #cbd5e1; min-height: 180px; max-height: 34vh; overflow: auto; font: 10.5px/1.55 Consolas, "Cascadia Code", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-      .cc-log-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .cc-maven-log { margin: 0; padding: 10px 11px; border-radius: 8px; background: #0b1220; color: #cbd5e1; min-height: 240px; max-height: 42vh; overflow: auto; font: 11px/1.6 Consolas, "Cascadia Code", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .cc-log-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+      .cc-log-row { font-size: 11px; color: var(--cc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+      .cc-log-row.is-failed { color: var(--cc-danger); font-weight: 600; }
+      .cc-pack-failednote { color: var(--cc-danger) !important; }
       .cc-log-filter { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--cc-muted); cursor: pointer; }
       .cc-log-filter input { margin: 0; cursor: pointer; }
       .cc-diagnose { display: flex; flex-direction: column; gap: 8px; padding: 11px 12px; border: 1px solid var(--cc-line); border-radius: 9px; background: var(--cc-sunken); }

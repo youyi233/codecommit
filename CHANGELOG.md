@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.75.1] - 2026-12-22
+
+### Fixed
+
+- **批量 Maven install 弹窗内容被压扁、看不到失败原因**：
+  - 弹窗主体改为子项不收缩（`flex: 0 0 auto`），仓库状态列表、输出目录/文件名、失败诊断和日志不再被压成细条，内容超出时整体滚动。
+  - 弹窗加高（960px 宽、88vh 高），日志区最小 240px、最大 42vh，字号提到 11px。
+  - 日志优先显示失败仓库的输出，日志栏标题注明「失败仓库：xxx / 当前日志：xxx」；构建结束且有失败时自动勾选「只看错误」。
+  - 失败提示和打包结果里直接列出失败仓库名称，不用再展开找哪一行标红。
+
 ## [1.75.0] - 2026-12-22
 
 ### Added
