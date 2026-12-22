@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.75.0] - 2026-12-22
+
+### Added
+
+- **文件页：修改时间筛选**：
+  - 「修改时间」图例（半小时内 / 4 小时内 / 12 小时内 / 一日内 / 一日外）改为可点击按钮，点击后只列出对应时间段内修改的文件，再点一次或点「修改时间」「显示全部」取消。
+  - 时间段按上限累计（如「4 小时内」包含半小时内的文件）；每档显示符合条件的文件数量；筛选可与路径关键词搜索叠加，并同步影响「全选筛选结果」。
+  - 「修改时间」标题在无筛选时高亮；筛选生效时顶部工具栏出现「修改时间：xx」标签（带 × 清除），目录自动展开以便查看命中文件，空结果给出明确提示。
+
 ## [1.74.0] - 2026-12-21
 
 ### Added

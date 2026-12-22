@@ -388,9 +388,22 @@ window.__ModuleLoader__.load({
       return `${Math.floor(months / 12)} 年前`
     }
 
-    function filterFileTree(root, needle) {
+    // "4 小时内" means everything changed within 4 hours, so the legend filter
+    // is cumulative: clicking a tier keeps that tier and every fresher one.
+    function matchesFreshFilter(mtime, filterKey) {
+      if (!filterKey) return true
+      const bucket = freshnessOf(mtime)
+      if (filterKey === 'old') return bucket.key === 'old'
+      const limit = FRESH_BUCKETS.findIndex(item => item.key === filterKey)
+      if (limit < 0) return true
+      const index = FRESH_BUCKETS.findIndex(item => item.key === bucket.key)
+      return index >= 0 && index <= limit
+    }
+
+    function filterFileTree(root, needle, freshMatch = null) {
       const walk = node => {
-        const files = node.files.filter(file => file.path.toLowerCase().includes(needle))
+        const files = node.files.filter(file => (!needle || file.path.toLowerCase().includes(needle))
+          && (!freshMatch || freshMatch(file)))
         const dirs = new Map()
         for (const [name, child] of node.dirs) {
           const kept = walk(child)
@@ -6985,6 +6998,7 @@ window.__ModuleLoader__.load({
       const [loading, setLoading] = useRemembered('files.loading', true)
       const [error, setError] = useRemembered('files.error', '')
       const [query, setQuery] = useRemembered('files.query', '')
+      const [freshFilter, setFreshFilter] = useRemembered('files.freshFilter', '')
       const [collapsed, setCollapsed] = useRemembered('files.collapsed', () => new Set())
       const [visible, setVisible] = useRemembered('files.visible', 300)
       const [menu, setMenu] = useState(null)
@@ -7027,6 +7041,7 @@ window.__ModuleLoader__.load({
           setError('')
           setData(null)
           setQuery('')
+          setFreshFilter('')
           setCollapsed(new Set())
           setSelectedFiles(new Set())
           setPackDialogOpen(false)
@@ -7085,23 +7100,37 @@ window.__ModuleLoader__.load({
         [data],
       )
       const needle = query.trim().toLowerCase()
+      const freshKeys = FRESH_BUCKETS.map(bucket => bucket.key).concat([FRESH_OLD.key])
+      const freshActive = freshKeys.includes(freshFilter) ? freshFilter : ''
+      const freshCounts = useMemo(() => {
+        const counts = {}
+        for (const key of freshKeys) counts[key] = 0
+        for (const file of files) {
+          for (const key of freshKeys) {
+            if (matchesFreshFilter(file.mtime, key)) counts[key] += 1
+          }
+        }
+        return counts
+      }, [files])
       const treeRoot = useMemo(() => buildFileTree(files), [files])
       const listState = useMemo(() => {
-        if (needle) {
-          const kept = filterFileTree(treeRoot, needle)
+        if (needle || freshActive) {
+          const freshMatch = freshActive ? file => matchesFreshFilter(file.mtime, freshActive) : null
+          const kept = filterFileTree(treeRoot, needle, freshMatch)
           if (!kept) return { rows: [], total: 0, counts: new Map() }
           const counts = countTree(kept)
           return { rows: flattenTree(kept, counts, new Set()), total: counts.get('')?.count || 0, counts }
         }
         const counts = countTree(treeRoot)
         return { rows: flattenTree(treeRoot, counts, collapsed), total: files.length, counts }
-      }, [treeRoot, files, needle, collapsed])
+      }, [treeRoot, files, needle, freshActive, collapsed])
       const visibleRows = listState.rows.slice(0, visible)
       const allCollapsed = collapsed.size > 0
 
       const filteredFiles = useMemo(
-        () => needle ? files.filter(file => file.path.toLowerCase().includes(needle)) : files,
-        [files, needle],
+        () => files.filter(file => (!needle || file.path.toLowerCase().includes(needle))
+          && matchesFreshFilter(file.mtime, freshActive)),
+        [files, needle, freshActive],
       )
       const selectedCounts = useMemo(() => {
         const counts = new Map()
@@ -7237,9 +7266,19 @@ window.__ModuleLoader__.load({
             loading ? '正在读取文件列表…'
               : error ? null
                 : h(React.Fragment, null,
-                  h('strong', null, needle
+                  h('strong', null, needle || freshActive
                     ? `匹配 ${formatCount(listState.total)} 个文件`
                     : `共 ${formatCount(data?.totalFiles || 0)} 个文件`),
+                  freshActive
+                    ? h('span', { className: 'cc-fresh-filtertag' },
+                      `修改时间：${(FRESH_BUCKETS.concat([FRESH_OLD]).find(item => item.key === freshActive) || {}).label || freshActive}`,
+                      h('button', {
+                        type: 'button',
+                        onClick: () => setFreshFilter(''),
+                        title: '清除修改时间筛选',
+                        'aria-label': '清除修改时间筛选',
+                      }, '×'))
+                    : null,
                   data?.truncated
                     ? h('span', { className: 'cc-search-truncated' }, '只列出了一部分，仓库太大')
                     : null,
@@ -7278,7 +7317,7 @@ window.__ModuleLoader__.load({
             disabled: loading || Boolean(error) || filteredFiles.length === 0,
             'aria-label': needle ? '全选筛选结果' : '全选全部文件',
           }),
-          h('span', null, needle ? `全选筛选结果（${formatCount(filteredFiles.length)}）` : `全选（${formatCount(files.length)}）`)),
+          h('span', null, needle || freshActive ? `全选筛选结果（${formatCount(filteredFiles.length)}）` : `全选（${formatCount(files.length)}）`)),
           h('span', { className: 'cc-files-picked' },
             selectedFiles.size > 0
               ? `已选 ${formatCount(selectedFiles.size)} 个文件`
@@ -7299,14 +7338,37 @@ window.__ModuleLoader__.load({
               disabled: selectedFiles.size === 0 || packing,
               title: '选择按文件修改时间的范围，把勾选的文件复制到桌面「前端_时间」文件夹',
             }, packing ? '打包中…' : '打包到桌面'))),
-        h('div', { className: 'cc-fresh-legend', 'aria-label': '按修改时间着色' },
-          h('span', { className: 'cc-fresh-legend-title' }, '修改时间'),
-          FRESH_BUCKETS.concat([FRESH_OLD]).map(bucket => h('span', {
-            key: bucket.key,
-            className: 'cc-fresh-legend-item',
-          },
-          h('span', { className: `cc-fresh-dot is-${bucket.key}` }),
-          h('span', null, bucket.label)))),
+        h('div', { className: 'cc-fresh-legend', 'aria-label': '按修改时间筛选' },
+          h('button', {
+            type: 'button',
+            className: 'cc-fresh-legend-title' + (!freshActive ? ' is-active' : ''),
+            'aria-pressed': !freshActive,
+            onClick: () => setFreshFilter(''),
+            title: '显示全部修改时间',
+          }, '修改时间'),
+          FRESH_BUCKETS.concat([FRESH_OLD]).map(bucket => {
+            const active = freshActive === bucket.key
+            const total = freshCounts[bucket.key] || 0
+            return h('button', {
+              key: bucket.key,
+              type: 'button',
+              className: 'cc-fresh-legend-item' + (active ? ' is-active' : '') + (total === 0 ? ' is-empty' : ''),
+              'aria-pressed': active,
+              title: active ? `取消筛选「${bucket.label}」` : `只看${bucket.label}修改的文件（${formatCount(total)} 个）`,
+              onClick: () => {
+                setFreshFilter(current => current === bucket.key ? '' : bucket.key)
+                setVisible(300)
+              },
+            },
+            h('span', { className: `cc-fresh-dot is-${bucket.key}` }),
+            h('span', null, bucket.label),
+            h('span', { className: 'cc-fresh-count' }, formatCount(total)))
+          }),
+          freshActive ? h('button', {
+            type: 'button',
+            className: 'cc-fresh-clear',
+            onClick: () => setFreshFilter(''),
+          }, '显示全部') : null),
         note
           ? h('div', {
             className: 'cc-search-note cc-files-note' + (note.tone === 'error' ? ' is-error' : ''),
@@ -7327,11 +7389,16 @@ window.__ModuleLoader__.load({
             : files.length === 0
               ? h(Empty, { icon: 'file', title: '这个仓库里没有文件', children: '空仓库，或者文件都被忽略了。' })
               : listState.rows.length === 0
-                ? h(Empty, { icon: 'search', title: '没有匹配的文件', children: '换一个路径片段试试。' })
+                ? h(Empty, { icon: 'search', title: '没有匹配的文件' },
+                  needle && freshActive
+                    ? '当前路径关键词和修改时间筛选同时生效，清除其中一个再试试。'
+                    : needle
+                      ? '换一个路径片段试试。'
+                      : '所选修改时间段内没有文件，点「显示全部」恢复。')
                 : h('div', { className: 'cc-files cc-files-tree', role: 'tree', 'aria-label': `${repo.name} 的全部文件` },
                   visibleRows.map(row => {
                     if (row.kind === 'dir') {
-                      const open = Boolean(needle) || !collapsed.has(row.key)
+                      const open = Boolean(needle || freshActive) || !collapsed.has(row.key)
                       const stats = listState.counts.get(row.path)
                       const count = stats?.count || 0
                       const fresh = freshnessOf(stats?.newest)
@@ -13320,9 +13387,21 @@ window.__ModuleLoader__.load({
       .cc-fresh-age.is-hot { color: #d1383d; }
       .cc-fresh-age.is-warm { color: #cf6212; }
       .cc-fresh-age.is-old { display: none; }
-      .cc-fresh-legend { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 9px; padding: 4px 2px; font-size: 10.5px; color: var(--cc-muted); }
-      .cc-fresh-legend-title { color: var(--cc-faint); }
-      .cc-fresh-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+      .cc-fresh-legend { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 9px; padding: 4px 2px; font-size: 10.5px; color: var(--cc-muted); }
+      .cc-fresh-legend-title { border: 0; background: transparent; padding: 2px 6px; border-radius: 999px; font: inherit; color: var(--cc-faint); cursor: pointer; }
+      .cc-fresh-legend-title:hover { color: var(--cc-ink); background: color-mix(in srgb, var(--cc-ink) 6%, transparent); }
+      .cc-fresh-legend-title.is-active { color: var(--cc-muted); font-weight: 600; }
+      .cc-fresh-legend-item { display: inline-flex; align-items: center; gap: 5px; border: 1px solid transparent; background: transparent; padding: 2px 7px; border-radius: 999px; font: inherit; color: inherit; cursor: pointer; line-height: 1.5; }
+      .cc-fresh-legend-item:hover { border-color: var(--cc-line); background: color-mix(in srgb, var(--cc-ink) 4%, transparent); color: var(--cc-ink); }
+      .cc-fresh-legend-item.is-active { border-color: color-mix(in srgb, var(--cc-accent) 55%, var(--cc-line)); background: color-mix(in srgb, var(--cc-accent) 12%, transparent); color: var(--cc-ink); font-weight: 600; }
+      .cc-fresh-legend-item.is-empty { opacity: .55; }
+      .cc-fresh-count { font-size: 10px; color: var(--cc-faint); font-variant-numeric: tabular-nums; }
+      .cc-fresh-legend-item.is-active .cc-fresh-count { color: var(--cc-accent); }
+      .cc-fresh-clear { border: 0; background: transparent; padding: 2px 6px; border-radius: 999px; font: inherit; color: var(--cc-accent); cursor: pointer; }
+      .cc-fresh-clear:hover { text-decoration: underline; }
+      .cc-fresh-filtertag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 4px 1px 8px; border-radius: 999px; background: color-mix(in srgb, var(--cc-accent) 12%, transparent); color: var(--cc-accent); font-size: 11px; }
+      .cc-fresh-filtertag button { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0 4px; font-size: 13px; line-height: 1; border-radius: 50%; }
+      .cc-fresh-filtertag button:hover { background: color-mix(in srgb, var(--cc-accent) 18%, transparent); }
       /* A folder icon on every row would be pure noise; it shows up when the
          pointer is on the row, which is when it is wanted. */
       .cc-files-pane .cc-file-row .cc-icon-btn { opacity: .35; transition: opacity .12s ease; }
