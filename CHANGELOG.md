@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.76.0] - 2026-12-22
+
+### Added
+
+- **变更列表右键「打开文件」**：右键文件菜单新增首项「打开文件」，用系统默认程序直接打开工作区里的这个文件（等同在资源管理器里双击），不用先进差异查看器；冲突文件置灰并提示先解决冲突；原来的「查看差异」保留在第二项。
+- 后端新增 `POST /api/codecommit/open-file`（`{ repo, path }`）：校验仓库与相对路径在仓库内、文件存在后交给系统默认程序打开（Windows 用 `start`，macOS 用 `open`，Linux 用 `xdg-open`），失败时返回原因由界面提示。
+
 ## [1.75.1] - 2026-12-22
 
 ### Fixed

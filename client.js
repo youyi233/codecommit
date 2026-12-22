@@ -3757,6 +3757,17 @@ window.__ModuleLoader__.load({
           || String(item.branch || '').toLowerCase().includes(query)
       })
 
+      async function openLocalFile(file, repoPath = repo?.path) {
+        if (!repoPath || !file?.path) return
+        try {
+          const result = await api('/open-file', { repo: repoPath, path: file.path })
+          if (result?.opened) showToast(`已打开 ${shortPath(file.path)}`)
+          else showToast(result?.reason || '打开文件失败', 'error')
+        } catch (openError) {
+          showToast(openError.message || '打开文件失败', 'error')
+        }
+      }
+
       async function openDiff(file, repoPath = repo?.path) {
         if (!repoPath) return
         setDiffState({ repo: repoPath, path: file.path, loading: true, error: '', diff: '', patch: null, binary: false, kind: '' })
@@ -5231,6 +5242,7 @@ window.__ModuleLoader__.load({
                     else setSelectedPaths(new Set(files.filter(file => !file.conflicted).map(file => file.path)))
                   },
                   onDiff: openDiff,
+                  onOpenFile: file => { void openLocalFile(file) },
                   onIgnore: openIgnore,
                   onIgnoreByExt: openIgnoreByExt,
                   onRestore: restoreFiles,
@@ -11242,7 +11254,7 @@ window.__ModuleLoader__.load({
 
     function ChangesPane({
       repo, files, filter, setFilter, selectedPaths, selectedCount, allCommittable, message, setMessage,
-      busy, canPush, onToggle, onToggleMany, onToggleAll, onDiff, onIgnore, onIgnoreByExt, onCommit, onCommitPush, onPush,
+      busy, canPush, onToggle, onToggleMany, onToggleAll, onDiff, onOpenFile, onIgnore, onIgnoreByExt, onCommit, onCommitPush, onPush,
       onRestore, amendMode, amendInfo, onToggleAmend, onUndoLastCommit,
     }) {
       const [query, setQuery] = useRemembered('changes.query', '')
@@ -11605,7 +11617,7 @@ window.__ModuleLoader__.load({
           'aria-label': `${shortPath(fileMenu.file.path)} 的文件操作`,
           style: {
             left: Math.max(8, Math.min(fileMenu.x, window.innerWidth - 240)),
-            top: Math.max(8, Math.min(fileMenu.y, window.innerHeight - 260)),
+            top: Math.max(8, Math.min(fileMenu.y, window.innerHeight - 300)),
           },
           onClick: event => event.stopPropagation(),
           onPointerDown: event => event.stopPropagation(),
@@ -11613,6 +11625,14 @@ window.__ModuleLoader__.load({
         },
         h('span', { className: 'cc-context-title' },
           `${shortPath(fileMenu.file.path)}${fileMenu.paths.length > 1 ? ` 等 ${fileMenu.paths.length} 个文件` : ''}`),
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          disabled: fileMenu.file.conflicted,
+          title: fileMenu.file.conflicted ? '冲突文件请先在“解决冲突”里处理' : '用系统默认程序打开这个文件（不是看差异）',
+          onClick: () => { setFileMenu(null); onOpenFile?.(fileMenu.file) },
+        }, '打开文件'),
         h('button', {
           type: 'button',
           className: 'cc-context-item',

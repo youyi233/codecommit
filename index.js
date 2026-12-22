@@ -611,6 +611,11 @@ export function apply(ctx, config = {}) {
     return json(await service.reveal({ path: body.path }))
   })
 
+  route('/open-file', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.openFile({ repo: body.repo, path: body.path }))
+  })
+
   route('/search', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.search({

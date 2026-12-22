@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { findArtifacts, locateRar, packageArtifacts, revealPath } from '../lib/package.js'
+import { findArtifacts, locateRar, openFilePath, packageArtifacts, revealPath } from '../lib/package.js'
 
 async function makeModuleTree(root) {
   await mkdir(join(root, 'mall-web/target'), { recursive: true })
@@ -140,4 +140,11 @@ test('revealing a missing path reports the reason instead of claiming success', 
   const result = await revealPath(missing)
   assert.equal(result.opened, false)
   assert.equal(result.reason, '路径不存在')
+})
+
+test('opening a missing file reports the reason instead of claiming success', async () => {
+  const missing = join(tmpdir(), `dsh-codecommit-open-${Date.now()}`, 'nope.html')
+  const result = await openFilePath(missing)
+  assert.equal(result.opened, false)
+  assert.equal(result.reason, '文件不存在')
 })
