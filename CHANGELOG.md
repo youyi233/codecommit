@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.77.0] - 2026-12-22
+
+### Added
+
+- **批量提交的 AI 提交说明**：多仓库批量提交面板新增「AI 写提交说明」按钮，读取勾选仓库里已选文件的改动差异、文件清单和最近提交，交给当前 DSH 模型生成一条所有仓库共用的中文提交说明并自动填入输入框；失败时在按钮下方显示原因。后端新增 `POST /api/codecommit/ai/batch-commit-message`（`{ jobs: [{ repo, paths }] }`）：最多取 12 个仓库，每仓库差异 3500 字符、总差异 28000 字符，超出会截断并在提示词中标注。
+
+### Fixed
+
+- **页面模拟样式丢失（页面变成裸 HTML / 显示错乱）**：
+  - 剥离 `productPagePath` 前缀后，模块页面里的 `../../../frame/fui/js/cssboot.js` 等相对引用会落到服务器根路径（如 `/frame/fui/js/cssboot.js`、`/js/common_util.js`），或保留多余模块前缀（如 `/qytpframe_cs/ncmall/pages/js/common_util.js`）。现在静态资源查找会同时尝试根路径；带前缀但目录多一层的路径会逐段剥离，再到 `Html/`、`Html/pages/` 等框架目录兜底查找。
+  - 页面目录下找不到文件时不再立即返回 404，会继续尝试框架/模块静态资源，全部未命中才返回 404。
+
 ## [1.76.0] - 2026-12-22
 
 ### Added

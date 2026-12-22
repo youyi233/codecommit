@@ -3457,6 +3457,7 @@ window.__ModuleLoader__.load({
       const [prefSync, setPrefSync] = useRemembered('panel.prefSync', null)
       const [selectedPaths, setSelectedPaths] = useRemembered('panel.selectedPaths', () => new Set())
       const [message, setMessage] = useRemembered('panel.message', '')
+      const [batchAiError, setBatchAiError] = useState('')
       const [busy, setBusy] = useRemembered('panel.busy', '')
       const [diffState, setDiffState] = useRemembered('panel.diffState', null)
       const [conflictState, setConflictState] = useRemembered('panel.conflictState', null)
@@ -4086,6 +4087,35 @@ window.__ModuleLoader__.load({
           }
           return new Set(filteredRepos.map(item => item.path))
         })
+      }
+
+      async function suggestBatchMessage() {
+        if (busy) return
+        const jobs = visibleRepos
+          .filter(item => batchRepoPaths.has(item.path))
+          .map(item => ({ repo: item, paths: [...(batchFiles[item.path] || [])] }))
+          .filter(job => job.paths.length > 0)
+        if (jobs.length === 0) {
+          showToast('先勾选要提交的文件，再让 AI 写提交说明。', 'error')
+          return
+        }
+        setBatchAiError('')
+        setBusy('batch-ai')
+        try {
+          const result = await api('/ai/batch-commit-message', {
+            jobs: jobs.map(job => ({ repo: job.repo.path, paths: job.paths })),
+          })
+          if (result.message) setMessage(result.message)
+          showToast(result.message
+            ? `AI 已总结 ${result.repoCount} 个仓库、${result.fileCount} 个文件的改动`
+            : 'AI 没有返回提交说明', result.message ? 'success' : 'error')
+        } catch (error) {
+          const text = error?.message || 'AI 生成提交说明失败'
+          setBatchAiError(text)
+          showToast(text, 'error')
+        } finally {
+          setBusy('')
+        }
       }
 
       async function doBatchCommit(push, options = {}) {
@@ -5142,6 +5172,8 @@ window.__ModuleLoader__.load({
                     onBatchMaven: () => setBatchMaven({ repos: batchRepos }),
                     onBatchBranch: () => setBatchBranch({ repos: batchRepos }),
                     onBatchSync: () => setBatchSync({ repos: batchRepos }),
+                    onAiMessage: suggestBatchMessage,
+                    aiError: batchAiError,
                   })
                   : h('div', { className: 'cc-changes-view' },
               !scan && scanning ? h('div', { className: 'cc-center' }, h(Spinner, { label: '正在扫描工作区…' })) : null,
@@ -9956,6 +9988,7 @@ window.__ModuleLoader__.load({
       onOpenRepo, onToggleRepo, onToggleAll, onToggleFile, onResolveConflict,
       onDiff, onIgnore, onCommit, onCommitPush, onPush, onClear,
       onBatchPick, onBatchMaven, onBatchBranch, onBatchSync,
+      onAiMessage, aiError,
     }) {
       const selectedCount = repos.reduce((sum, repo) => sum + (selection[repo.path]?.size || 0), 0)
       const conflictCount = repos.reduce((sum, repo) => sum + (repo.counts?.conflicted || 0), 0)
@@ -10028,6 +10061,15 @@ window.__ModuleLoader__.load({
             rows: 3,
             'aria-label': '批量提交说明',
           }),
+          h('div', { className: 'cc-commit-assist' },
+            h(Button, {
+              size: 'sm',
+              icon: 'sparkle',
+              onClick: onAiMessage,
+              disabled: Boolean(busy) || selectedCount === 0,
+              title: '让当前 DSH 模型读取这些仓库已勾选文件的改动，写一条统一的提交说明（手动触发，不会自动提交）',
+            }, busy === 'batch-ai' ? 'AI 正在读改动…' : 'AI 写提交说明'),
+            aiError ? h('span', { className: 'cc-commit-assist-error' }, aiError) : null),
           h('div', { className: 'cc-commit-actions' },
             h('span', { className: 'cc-muted' }, `共 ${repos.length} 个仓库，已选 ${selectedCount} 个文件`),
             h('div', { className: 'cc-action-buttons' },

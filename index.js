@@ -391,6 +391,11 @@ export function apply(ctx, config = {}) {
     return json(await service.aiCommitMessage({ repo: body.repo, paths: body.paths }, request.signal))
   })
 
+  route('/ai/batch-commit-message', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.aiBatchCommitMessage({ jobs: body.jobs }, request.signal))
+  })
+
   route('/config', ['GET', 'POST'], async request => {
     if (request.method === 'GET') {
       const workspace = new URL(request.url, 'http://localhost').searchParams.get('workspace') || ''

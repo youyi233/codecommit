@@ -444,7 +444,8 @@ SVN 没有独立的 push 步骤。点击 **提交** 会把选中文件直接提�
 1. 在左侧仓库列表勾选两个或更多仓库（每行左侧的复选框）。
 2. 主区域会切换为 **N 个仓库一起提交**，按仓库分组展示文件。
 3. 在每组中勾选要提交的文件；可以点 **全选** 或 **打开** 单独处理。
-4. 在底部填写一条提交说明，所有仓库共用。
+4. 在底部填写一条提交说明，所有仓库共用；也可以点 **AI 写提交说明**，让当前 DSH 模型读取这些仓库
+   已勾选文件的改动差异、文件清单和最近提交，生成一条覆盖全部仓库的统一说明并自动填入。
 5. 点击 **批量提交** 或 **批量提交并推送**。
 6. 完成后会弹出结果窗口，逐个仓库显示提交和推送状态。
 
@@ -890,7 +891,9 @@ mock 数据、直接读取当前项目里的 FUI 框架静态资源（`Html/fram
 - **端口**：默认 `9099`，被占用时自动顺延到下一个可用端口并写回配置。
 - **样式资源**：自动定位页面所在 `META-INF/resources`（模块公共 CSS/JS/图片）和工作区里的
   `Html/frame/fui`（miniui、frame、主题、字体），`/qytpframe_cs/frame/...`、`/rest/resource/jsboot`
-  都由本地直出，不再依赖上游环境；保存配置时会自动清掉别的项目遗留的 `upstream`。
+  都由本地直出，不再依赖上游环境；保存配置时会自动清掉别的项目遗留的 `upstream`。剥离前缀后页面里
+  `../../../frame/...` 之类的相对引用可能落到根路径（`/frame/fui/js/cssboot.js`、`/js/common_util.js`）
+  或多带一层目录前缀，服务端也会按根路径与 `Html/pages` 逐段兜底查找。
 - **路由兼容**：读取工作区 `epointframe.properties` 的 `projectPagePath` / `productPagePath`，
   页面前缀（如 `sh`、`ecmall`）在浏览器 URL 中不展示，`META-INF/resources/sh/materialmanage/x.html`
   的访问路径是 `/qytpframe_cs/materialmanage/x.html`；页面和模块资源按配置的前缀顺序逐个尝试

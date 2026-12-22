@@ -375,3 +375,68 @@ test('quick start finds a free port and serves the selected page with auto mock'
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('serves root-relative framework requests and peeled module paths after prefix stripping', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-pagesim-auto-root-'))
+  try {
+    const resources = join(root, 'module', 'META-INF', 'resources')
+    const pageDir = join(resources, 'ncmall')
+    await mkdir(join(pageDir, 'pages', 'ecapitest'), { recursive: true })
+    await writeFile(join(pageDir, 'ec_api_call_log_list.html'), '<html><head><title>接口日志</title></head><body><script src="../../../frame/fui/js/cssboot.js"></script></body></html>', 'utf8')
+    const fw = join(root, 'Html')
+    await mkdir(join(fw, 'frame', 'fui', 'js'), { recursive: true })
+    await mkdir(join(fw, 'pages', 'js'), { recursive: true })
+    await mkdir(join(fw, 'pages', 'css'), { recursive: true })
+    await writeFile(join(fw, 'frame', 'fui', 'js', 'cssboot.js'), 'window.cssboot = 1;', 'utf8')
+    await writeFile(join(fw, 'pages', 'js', 'common_util.js'), 'window.commonUtil = 1;', 'utf8')
+    await writeFile(join(fw, 'pages', 'css', 'common_blue.css'), 'body{color:blue}', 'utf8')
+
+    const runtime = createPageSimServer({
+      name: 'root-relative',
+      port: 0,
+      basePath: '/qytpframe_cs/ncmall',
+      pagesDir: pageDir,
+      assetsDir: resources,
+      frameworkDir: fw,
+      routePrefixes: ['ztb', 'sh'],
+      resourcesDirs: [resources],
+      proxyPrefixes: ['/qytpframe_cs/'],
+      mock: { datasets: {}, actions: {} },
+    })
+    try {
+      const status = await runtime.start()
+      const origin = status.origin
+
+      // `../../../frame/fui/js/cssboot.js` from a 3-level module page: the
+      // stripped product prefix leaves the relative path at the server root.
+      const rootBoot = await fetch(`${origin}/frame/fui/js/cssboot.js`)
+      assert.equal(rootBoot.status, 200)
+      assert.match(await rootBoot.text(), /window\.cssboot = 1/)
+
+      // jsboot builds `baseUrl + 'js/common_util.js'`; without `/pages/` in the
+      // URL it lands on `/js/common_util.js`.
+      const rootUtil = await fetch(`${origin}/js/common_util.js?_=9.5.3_20261222`)
+      assert.equal(rootUtil.status, 200)
+      assert.match(await rootUtil.text(), /window\.commonUtil = 1/)
+
+      // `/qytpframe_cs/css/common_blue.css` maps to `Html/pages/css/common_blue.css`.
+      const prefixedCss = await fetch(`${origin}/qytpframe_cs/css/common_blue.css`)
+      assert.equal(prefixedCss.status, 200)
+      assert.equal(await prefixedCss.text(), 'body{color:blue}')
+
+      // A deeper page keeps an extra module segment: `ncmall/pages/js/...` peels
+      // down to `Html/pages/js/common_util.js`.
+      const peeled = await fetch(`${origin}/qytpframe_cs/ncmall/pages/js/common_util.js`)
+      assert.equal(peeled.status, 200)
+      assert.match(await peeled.text(), /window\.commonUtil = 1/)
+
+      // A genuinely missing asset under the page prefix still 404s.
+      const missing = await fetch(`${origin}/qytpframe_cs/ncmall/css/not_exists_blue.css`)
+      assert.equal(missing.status, 404)
+    } finally {
+      await runtime.stop()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

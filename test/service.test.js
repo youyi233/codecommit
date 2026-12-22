@@ -1139,3 +1139,60 @@ test('repo status reports lastModifiedAt from old commits and fresh edits', asyn
     await rm(workspace, { recursive: true, force: true })
   }
 })
+
+test('service drafts one AI commit message for a multi-repo batch', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-codecommit-service-ai-batch-'))
+  try {
+    const repoA = join(workspace, 'ztb-mall-bizlogic')
+    const repoB = join(workspace, 'nc-mall-commerce')
+    for (const dir of [repoA, repoB]) {
+      await mkdir(dir, { recursive: true })
+      git(dir, 'init', '-b', 'main')
+      git(dir, 'config', 'user.name', 'Code Commit Test')
+      git(dir, 'config', 'user.email', 'codecommit@example.invalid')
+      await writeFile(join(dir, 'app.txt'), 'one\n', 'utf8')
+      git(dir, 'add', '--', 'app.txt')
+      git(dir, 'commit', '-m', 'initial')
+      await writeFile(join(dir, 'app.txt'), 'one\ntwo\n', 'utf8')
+    }
+    let prompt = ''
+    const workspaceRegistry = { list: () => [{ id: 'workspace-1', title: 'Test workspace', path: workspace }] }
+    const ctx = {
+      workspaceRegistry,
+      get(key) {
+        if (key === 'workspaceRegistry') return workspaceRegistry
+        if (key === 'llm') {
+          return {
+            async *stream(options) {
+              prompt = options.messages[0].content[0].text
+              yield { type: 'text-delta', text: '<message>修复多个模块的订单处理逻辑</message>' }
+              yield { type: 'finish', reason: { kind: 'stop' } }
+            },
+          }
+        }
+        if (key === 'agentDefaultModel') {
+          return { currentSelection: () => ({ provider: 'fake', model: 'fake-model' }) }
+        }
+        return undefined
+      },
+    }
+    const service = createCodeCommitService({ ctx })
+    await service.scan({ workspace, refresh: true })
+    const result = await service.aiBatchCommitMessage({
+      jobs: [{ repo: repoA, paths: ['app.txt'] }, { repo: repoB, paths: ['app.txt'] }],
+    })
+    assert.equal(result.message, '修复多个模块的订单处理逻辑')
+    assert.equal(result.repoCount, 2)
+    assert.equal(result.fileCount, 2)
+    assert.match(prompt, /仓库 ztb-mall-bizlogic/)
+    assert.match(prompt, /仓库 nc-mall-commerce/)
+    assert.match(prompt, /\+two/)
+
+    await assert.rejects(
+      () => service.aiBatchCommitMessage({ jobs: [] }),
+      error => error.code === 'NO_FILES',
+    )
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
