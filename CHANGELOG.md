@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.79.1] - 2026-12-23
+
+### Fixed
+
+- **页面模拟 AI 生成报「返回的模拟数据不是有效 JSON」**：原因是模型输出被 token 上限截断（如 position 7045）。现在：
+  - 解析失败时自动回退到最后一个完整对象并补齐未闭合的括号，保留截断前已生成的完整数据行，结果里给出「AI 输出被截断，已保留前面完整的模拟数据」提示；
+  - 模板卡片页生成条数 8 → 5，限制 `list` 1~2 子项、`piclist` 2 个键值对并要求文字简短；
+  - `maxTokens` 从 8000 提到 10000。
+
 ## [1.79.0] - 2026-12-23
 
 ### Added

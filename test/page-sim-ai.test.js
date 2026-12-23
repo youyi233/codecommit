@@ -313,3 +313,14 @@ test('template page JS falls back to the original product layer, not a middle pr
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('salvages complete rows when the model reply is cut off by the token limit', async () => {
+  const { repairTruncatedJson } = await import('../lib/page-sim-ai.js')
+  const raw = '{"datasets":{"templateRows1":[{"guid":"G1","status":"待确认","list":[{"materialName":"钢材"}]},{"guid":"G2","status":"发货中","list":[{"materialName":"水'
+  const repaired = repairTruncatedJson(raw)
+  assert.match(repaired, /\]\}\}$/)
+  const out = parseAiMockResponse(raw, { datasetNames: ['templateRows1'], idField: 'guid', nested: true })
+  assert.equal(out.templateRows1.length, 1)
+  assert.equal(out.templateRows1[0].guid, 'G1')
+  assert.equal(out.templateRows1[0].list[0].materialName, '钢材')
+})
