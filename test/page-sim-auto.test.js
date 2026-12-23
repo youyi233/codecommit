@@ -460,3 +460,64 @@ test('serves root-relative framework requests and peeled module paths after pref
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('mock tabs count dataset rows and image fields resolve to pixel placeholder SVGs', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-pagesim-mock-tabs-'))
+  try {
+    await writeFile(join(root, 'order.html'), '<html><head><title>订单管理</title></head><body>order</body></html>', 'utf8')
+    const rows = [
+      { guid: 'G1', orderNum: 'CG001', status: '待确认', list: [{ materialName: '螺纹钢', img: '', piclist: [{ picname: '规格', picvalue: 'HRB400' }] }] },
+      { guid: 'G2', orderNum: 'CG002', status: '发货中', list: [{ materialName: '水泥', img: 'https://example.com/a.jpg', piclist: [{ picname: '规格', picvalue: 'P.O42.5' }] }] },
+      { guid: 'G3', orderNum: 'CG003', status: '待确认', list: [{ materialName: '河沙', img: '/upload/b.png', piclist: [] }] },
+    ]
+    const runtime = createPageSimServer({
+      port: 0,
+      basePath: '/qytpframe_cs/purchasecontractordernew/order',
+      pagesDir: root,
+      logFile: join(root, 'sim.log'),
+      mock: {
+        datasets: { templateRows1: rows },
+        actions: {
+          orderlistaction: {
+            list: { dataset: 'templateRows1', method: 'getOrder', root: 'goods' },
+            tabs: { method: 'getTabNum', dataset: 'templateRows1', field: 'status', totalKey: 'all', titles: { tobeconfirm: '待确认', ondelivery: '发货中', done: '已完成' } },
+          },
+        },
+      },
+    })
+    try {
+      const status = await runtime.start()
+      const origin = status.origin
+
+      const tabRes = await fetch(`${origin}/rest/orderlistaction/getTabNum`, { method: 'POST', body: '{}' })
+      const tabJson = await tabRes.json()
+      assert.deepEqual(tabJson.custom, { all: 3, tobeconfirm: 2, ondelivery: 1, done: 0 })
+
+      const orderRes = await fetch(`${origin}/rest/orderlistaction/getOrder`, { method: 'POST', body: '{}' })
+      const orderJson = await orderRes.json()
+      const goods = orderJson.custom.goods
+      assert.equal(goods.length, 3)
+      for (const row of goods) {
+        for (const item of row.list) {
+          assert.match(item.img, /^\/__mock\/placeholder\.svg\?seed=\d+$/)
+        }
+      }
+      // Two different products must get distinct placeholder seeds.
+      assert.notEqual(goods[0].list[0].img, goods[1].list[0].img)
+      // Non-image fields (pic name/value) stay untouched.
+      assert.equal(goods[0].list[0].piclist[0].picname, '规格')
+      assert.equal(goods[0].list[0].piclist[0].picvalue, 'HRB400')
+
+      const imageRes = await fetch(`${origin}${goods[0].list[0].img}`)
+      assert.equal(imageRes.status, 200)
+      assert.match(imageRes.headers.get('content-type'), /image\/svg\+xml/)
+      const svg = await imageRes.text()
+      assert.ok(svg.startsWith('<svg xmlns="http://www.w3.org/2000/svg"'))
+      assert.match(svg, /<rect/)
+    } finally {
+      await runtime.stop()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.79.0] - 2026-12-23
+
+### Added
+
+- **页面模拟：AI 生成模拟数据时同步模拟顶部分类标签数量（getTabNum）**：自动解析页面 `<li data-type="...">标题（<span id="ns-key"></span>）</li>` 分类标签与 `pageConfig` 里的 `getTabNum` 接口，AI 提示词要求状态字段只取标签值并覆盖多种状态；生成后自动写入 `actions.<action>.tabs` 规则，`getTabNum` 按列表数据实时统计各分类数量（含“全部”），切换/重新生成后 tab 上的 (0) 变为真实数字。
+- **页面模拟：图片字段自动替换为像素占位图**：mock 响应里凡字段名是图片类（`img`、`imageUrl`、`productPic` 等，排除 `picname/picvalue/piclist/iconCls` 等非图片字段）的值，都会统一替换为 `/__mock/placeholder.svg?seed=...`；模拟服务按 seed 返回确定性的 5×5 对称像素块 SVG 占位图（浅色底 + 同色系像素块，不同商品颜色/图案不同），不再出现破图。`piclist` 里的规格键值保持原样。
+
 ## [1.78.2] - 2026-12-23
 
 ### Fixed

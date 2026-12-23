@@ -156,6 +156,11 @@ test('generatePageSimMock reports missing model and empty answers clearly', asyn
 const TEMPLATE_PAGE = `<!DOCTYPE html>
 <html><head><title>订单管理</title></head>
 <body>
+<ul class="public-types" id="public-types">
+  <li data-type="0">全部（<span id="public-types-all"></span>）</li>
+  <li data-type="3">待确认（<span id="public-types-tobeconfirm"></span>）</li>
+  <li data-type="4">发货中（<span id="public-types-ondelivery"></span>）</li>
+</ul>
 <div class="fui-search"><div role="control" label="订单编号"><input bind="orderNumber"/></div></div>
 <div id="order-bd"></div>
 <script type="text/template" id="order-temp">
@@ -206,6 +211,16 @@ test('extracts Mustache template fields and links them to the list action/method
   assert.equal(binding.method, 'getOrder')
   assert.equal(binding.root, 'goods')
   assert.equal(binding.id, 'order-temp')
+
+  // Top tabs: key from span id suffix, title from the li text, endpoint from dealRestfulUrl.
+  const schema = extractPageSchema(TEMPLATE_PAGE)
+  assert.deepEqual(schema.tabs, [
+    { key: 'all', type: '0', title: '全部' },
+    { key: 'tobeconfirm', type: '3', title: '待确认' },
+    { key: 'ondelivery', type: '4', title: '发货中' },
+  ])
+  assert.equal(schema.tabAction, 'orderlistaction')
+  assert.equal(schema.tabMethod, 'getTabNum')
 })
 
 test('generatePageSimMock handles Mustache template pages with nested arrays', async () => {
@@ -243,6 +258,16 @@ test('generatePageSimMock handles Mustache template pages with nested arrays', a
     assert.deepEqual(list.sum, { orderamount: 'orderprice' })
     assert.equal(Array.isArray(result.mock.datasets.templateRows1[0].list), true)
     assert.equal(result.mock.datasets.templateRows1[0].list[0].piclist[0].picvalue, 'Q235')
+    // The tab counters are derived from the generated status field.
+    const tabs = result.mock.actions.orderlistaction.tabs
+    assert.equal(tabs.method, 'getTabNum')
+    assert.equal(tabs.dataset, 'templateRows1')
+    assert.equal(tabs.field, 'status')
+    assert.equal(tabs.totalKey, 'all')
+    assert.deepEqual(tabs.titles, { tobeconfirm: '待确认', ondelivery: '发货中' })
+    assert.match(prompt, /分类标签/)
+    assert.match(prompt, /待确认、发货中/)
+    assert.match(prompt, /像素占位图/)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
