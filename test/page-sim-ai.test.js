@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -148,6 +148,101 @@ test('generatePageSimMock reports missing model and empty answers clearly', asyn
       }),
       error => error.code === 'PAGESIM_AI_EMPTY',
     )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+const TEMPLATE_PAGE = `<!DOCTYPE html>
+<html><head><title>订单管理</title></head>
+<body>
+<div class="fui-search"><div role="control" label="订单编号"><input bind="orderNumber"/></div></div>
+<div id="order-bd"></div>
+<script type="text/template" id="order-temp">
+{{#.}}
+<div class="order-item" data-guid="{{guid}}">
+  <div>订单编号：{{orderNum}}</div>
+  <div>订单状态：{{status}}</div>
+  <p>合计：<span>{{orderprice}}</span></p>
+  {{#list}}
+  <p>商品名称：<a href="{{productdetailurl}}">{{materialName}}</a></p>
+  <p>单价：<span>{{price}}</span> 订单数量：{{caigouquantity}}</p>
+  {{#piclist}}<p>{{picname}}：{{picvalue}}</p>{{/piclist}}
+  {{/list}}
+</div>
+{{/.}}
+</script>
+<script src="../../frame/fui/js/jsboot.js"></script>
+<script>
+window.pageConfig = {
+  getTabNum: epoint.dealRestfulUrl('orderlistaction/getTabNum'),
+  getOrder: epoint.dealRestfulUrl('orderlistaction/getOrder')
+};
+epoint.initPage('orderlistaction', null, function () {});
+</script>
+<script>SrcBoot.output(['frame/fui/js/libs/util.f9x.js', './js/order.js']);</script>
+</body></html>`
+
+const TEMPLATE_JS = `
+Util.ajax({ url: window.pageConfig.getTabNum, success: function (data) { Util.renderNum('public-types', data); } });
+Util.ajax({ url: window.pageConfig.getOrder, success: function (data) {
+  Util.render('#order-temp', data.goods, '#order-bd');
+  $('#order-amount').text((data.orderamount || 0).toFixed(2));
+} });
+`
+
+test('extracts Mustache template fields and links them to the list action/method', async () => {
+  const { detectTemplateBinding, extractTemplateSchemas } = await import('../lib/page-sim-ai.js')
+  const templates = extractTemplateSchemas(TEMPLATE_PAGE)
+  const orderTpl = templates.find(item => item.id === 'order-temp')
+  assert.ok(orderTpl)
+  assert.deepEqual(orderTpl.fields.map(item => item.field), ['guid', 'orderNum', 'status', 'orderprice'])
+  assert.equal(orderTpl.fields.find(item => item.field === 'orderNum').label, '订单编号')
+  assert.equal(orderTpl.lists[0].field, 'list')
+  assert.deepEqual(orderTpl.lists[0].fields.map(item => item.field), ['productdetailurl', 'materialName', 'price', 'caigouquantity'])
+  assert.equal(orderTpl.lists[0].lists[0].field, 'piclist')
+  const binding = detectTemplateBinding(TEMPLATE_PAGE, TEMPLATE_JS, ['orderlistaction'])
+  assert.equal(binding.action, 'orderlistaction')
+  assert.equal(binding.method, 'getOrder')
+  assert.equal(binding.root, 'goods')
+  assert.equal(binding.id, 'order-temp')
+})
+
+test('generatePageSimMock handles Mustache template pages with nested arrays', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pagesim-tpl-'))
+  try {
+    await mkdir(join(dir, 'js'), { recursive: true })
+    const page = join(dir, 'order.html')
+    await writeFile(page, TEMPLATE_PAGE, 'utf8')
+    await writeFile(join(dir, 'js', 'order.js'), TEMPLATE_JS, 'utf8')
+    const config = { mock: { datasets: {}, actions: { orderlistaction: {} } } }
+    const rows = [{
+      guid: 'G1',
+      orderNum: 'DD001',
+      status: '待确认',
+      orderprice: '1010.00',
+      list: [{ materialName: '钢材', price: '1000.00', caigouquantity: '1', piclist: [{ picname: '规格', picvalue: 'Q235' }] }],
+    }]
+    const captures = []
+    const llm = fakeLlm(JSON.stringify({ datasets: { templateRows1: rows } }), captures)
+    const result = await generatePageSimMock({
+      getLlm: () => llm,
+      getModel: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
+      config,
+      absPath: page,
+    })
+    const prompt = captures[0].messages[0].content[0].text
+    assert.match(prompt, /orderNum（订单编号）/)
+    assert.match(prompt, /list：数组/)
+    assert.match(prompt, /piclist：数组/)
+    assert.equal(result.rowCount, 1)
+    const list = result.mock.actions.orderlistaction.list
+    assert.equal(list.dataset, 'templateRows1')
+    assert.equal(list.method, 'getOrder')
+    assert.equal(list.root, 'goods')
+    assert.deepEqual(list.sum, { orderamount: 'orderprice' })
+    assert.equal(Array.isArray(result.mock.datasets.templateRows1[0].list), true)
+    assert.equal(result.mock.datasets.templateRows1[0].list[0].piclist[0].picvalue, 'Q235')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

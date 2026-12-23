@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.78.0] - 2026-12-23
+
+### Added
+
+- **页面模拟 AI 模拟数据支持 Mustache 模板页（非 mini-datagrid）**：像订单管理这类用 `<script type="text/template">` 渲染卡片/列表的页面，之前点「AI 生成模拟数据」会报「未检测到表格接口」。现在会解析模板里的全部字段（含 `{{#list}}`、`{{#piclist}}` 等嵌套数组）与页面 JS 的 `Util.render('#模板', data.xxx)` 绑定，自动追溯 `pageConfig` 到 `dealRestfulUrl('action/method')`，把 `getOrder` 之类的接口配置成返回 `{ goods: rows, total, ... }` 的列表响应，并按模板字段生成带嵌套明细的模拟数据。
+- 列表型 mock 动作支持自定义方法/响应字段：`actions.<action>.list` 可写 `method`、`root`、`sum`、`extra`，用于非 datagrid 页面（如 `getOrder` 返回 `goods`，并自动汇总 `orderamount`）。
+
 ## [1.77.0] - 2026-12-22
 
 ### Added
