@@ -363,20 +363,26 @@ window.__ModuleLoader__.load({
     }
 
     // #region repo-sort
-    // Repos with uncommitted changes / conflicts float to the top of the repo
-    // list (most changed first) so the next thing to commit is always in view.
-    // Ties keep the scan order (alphabetical by path).
+    // Repo list order follows the "最近改动" badge: newest lastModifiedAt first
+    // (半小时内 -> 1 小时内 -> ... -> 一天内 -> older), so the repos just worked
+    // on are at the top for packaging/committing. Same timestamp falls back to
+    // more changed files first, then scan order (alphabetical by path).
+    function repoModifiedAt(item) {
+      const time = Number(item && item.lastModifiedAt)
+      return Number.isFinite(time) && time > 0 ? time : 0
+    }
+
     function repoChangedCount(item) {
       const counts = item && item.counts ? item.counts : {}
       return Math.max(0, Number(counts.changed) || 0) + Math.max(0, Number(counts.conflicted) || 0)
     }
 
-    function sortReposByChanges(list) {
+    function sortReposByRecency(list) {
       const items = Array.isArray(list) ? list : []
       return items
-        .map((item, index) => ({ item, index, changed: repoChangedCount(item) }))
+        .map((item, index) => ({ item, index, modifiedAt: repoModifiedAt(item), changed: repoChangedCount(item) }))
         .sort((left, right) => {
-          if ((left.changed > 0) !== (right.changed > 0)) return left.changed > 0 ? -1 : 1
+          if (left.modifiedAt !== right.modifiedAt) return right.modifiedAt - left.modifiedAt
           if (left.changed !== right.changed) return right.changed - left.changed
           return left.index - right.index
         })
@@ -3505,7 +3511,7 @@ window.__ModuleLoader__.load({
 
       const repos = scan?.repos || EMPTY_REPOS
       const hiddenRepoSet = new Set(hiddenRepos)
-      const visibleRepos = sortReposByChanges(showHiddenRepos ? repos : repos.filter(item => !hiddenRepoSet.has(item.path)))
+      const visibleRepos = sortReposByRecency(showHiddenRepos ? repos : repos.filter(item => !hiddenRepoSet.has(item.path)))
       const hiddenRepoCount = repos.filter(item => hiddenRepoSet.has(item.path)).length
       const repo = visibleRepos.find(item => item.path === selectedRepoPath) || null
       const files = repo?.files || []

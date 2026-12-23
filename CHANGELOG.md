@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.79.3] - 2026-12-23
+
+### Changed
+
+- **仓库列表改为按最近修改时间排序**：按每条仓库的「最近改动」时间（提交时间或未提交文件的最新 mtime，即列表里 半小时内 / 1 小时内 / 4 小时内 / 12 小时内 / 一天内 的依据）从新到旧排，最新操作过的仓库永远在最上面，方便直接打包/提交；同时刻再按改动文件数降序，其余保持路径顺序。没有改动记录的老仓库排在后面。
+
 ## [1.79.2] - 2026-12-23
 
 ### Changed
