@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.82.0] - 2026-12-23
+
+### Added
+
+- **新 tab「常用表维护」**：按工作区（项目）维护常用表。
+  - 页面主体是一个大搜索框，可按表名、注释、AI 业务说明、字段名实时过滤；每条表可展开看字段结构，支持手动新增 / 编辑 / 删除。
+  - **链接数据库**（手动触发）：按项目配置数据库连接（Kingbase / PostgreSQL / MySQL，原生协议实现，无第三方依赖），连接后按使用频率取前 100 张表及字段，再用当前 DSH 默认模型分析每张表的业务用途并保存。
+  - **检索代码**（手动触发）：扫描工作区 Java 实体类（Epoint `@Entity` + `super.getStr(...)` getter、MyBatis-Plus `@TableName`/`@TableField`、JPA `@Table`/`@Column`），用 Javadoc 与字段类型模拟出表结构；同名表以数据库来源为准，代码检索不会覆盖数据库结构。
+  - 常用表保存在独立文件 **`common-tables.json`**（默认在同步仓库根目录，本地模式在 `~/.dsh-codecommit/`），与 `config.json` 分开存放，避免两个文件的修改互相覆盖；Git 模式下沿用 30 秒防抖自动提交 / 推送。
+  - 数据库连接参数与密码仅保存在本机 `~/.dsh-codecommit/databases.json`，不进入 Git。
+- **设置页展示所有同步文件**：新增「同步到 Git 的文件」清单，列出会进 Git 的 `config.json`、`common-tables.json` 以及仅本机的 `storage.json`、`databases.json`，并提示不建议修改路径和文件名。
+- 新增路由 `GET /common-tables`、`POST /common-tables/save-table`、`POST /common-tables/delete-table`、`POST /common-tables/link-db`、`POST /common-tables/scan-code`、`GET /common-tables/database`、`POST /common-tables/database/save`、`POST /common-tables/database/test`。
+
+### Fixed
+
+- 实体类解析支持 `@TableField("列名")` / `@Column("列名")` 这种位置参数写法。
+
 ## [1.81.0] - 2026-12-23
 
 ### Added

@@ -140,6 +140,7 @@ window.__ModuleLoader__.load({
       expand: 'M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5',
       shrink: 'M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5',
       monitor: 'M3 5h18v11H3zM8 20h8M12 16v4',
+      database: 'M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6',
     }
 
     function Icon({ name, size = 16, className = '' }) {
@@ -3520,6 +3521,610 @@ window.__ModuleLoader__.load({
               h('p', null, '① 在上方搜索并选中一个页面；② 点「一键模拟启动」。页面目录、URL 前缀、接口和模拟规则会自动填好，预览会直接出现在这里。'))))
     }
 
+    // ---- 常用表维护 tab -----------------------------------------------------
+    const COMMON_TABLE_SOURCE_LABELS = { database: '数据库', code: '代码', manual: '手动' }
+    const COMMON_DB_TYPE_LABELS = { kingbase: 'Kingbase（人大金仓）', postgres: 'PostgreSQL', mysql: 'MySQL' }
+    const COMMON_DB_DEFAULT_PORTS = { kingbase: '54321', postgres: '5432', mysql: '3306' }
+
+    function formatCommonTime(value) {
+      if (!value) return ''
+      const date = new Date(value)
+      if (Number.isNaN(date.getTime())) return String(value)
+      return date.toLocaleString('zh-CN', {
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      })
+    }
+
+    function columnsToDraft(columns) {
+      return (Array.isArray(columns) ? columns : [])
+        .map(column => [column.name, column.type || '', column.comment || ''].join(' | ').trim())
+        .join('\n')
+    }
+
+    function parseColumnDraft(value) {
+      const columns = []
+      for (const rawLine of String(value || '').split(/\r?\n/)) {
+        const line = rawLine.trim()
+        if (!line) continue
+        const parts = line.split('|').map(part => part.trim())
+        const name = parts[0] || ''
+        if (!name) continue
+        columns.push({ name, type: parts[1] || 'varchar(255)', comment: parts[2] || '', nullable: true })
+      }
+      return columns
+    }
+
+    function CommonTablesPane({ workspace, showToast }) {
+      const [query, setQuery] = useRemembered('commons.query', '')
+      const [data, setData] = useState(null)
+      const [loading, setLoading] = useState(false)
+      const [error, setError] = useState('')
+      const [notice, setNotice] = useState(null)
+      const [busy, setBusy] = useState('')
+      const [expanded, setExpanded] = useState(() => new Set())
+      const [visibleLimit, setVisibleLimit] = useState(120)
+      const [dbOpen, setDbOpen] = useState(false)
+      const [dbForm, setDbForm] = useState({
+        type: 'kingbase',
+        host: '127.0.0.1',
+        port: '54321',
+        database: '',
+        user: '',
+        password: '',
+        schema: '',
+      })
+      const [dbHasPassword, setDbHasPassword] = useState(false)
+      const [dbTesting, setDbTesting] = useState(false)
+      const [dbSaving, setDbSaving] = useState(false)
+      const [dbTest, setDbTest] = useState(null)
+      const [editor, setEditor] = useState(null)
+      const [savingEditor, setSavingEditor] = useState(false)
+      const abortRef = useRef(null)
+      const runtime = useRef({ key: '' })
+
+      async function load() {
+        if (!workspace) {
+          setData(null)
+          return
+        }
+        setLoading(true)
+        setError('')
+        try {
+          const result = await api(`/common-tables?workspace=${encodeURIComponent(workspace)}`)
+          const db = result.database || {}
+          setData(result)
+          setDbHasPassword(Boolean(db.hasPassword))
+          setDbForm(current => ({
+            type: db.type || 'kingbase',
+            host: db.host || '127.0.0.1',
+            port: db.port ? String(db.port) : (COMMON_DB_DEFAULT_PORTS[db.type] || '54321'),
+            database: db.database || '',
+            user: db.user || '',
+            password: '',
+            schema: db.schema || '',
+          }))
+        } catch (loadError) {
+          setError(loadError.message || '读取常用表失败。')
+        } finally {
+          setLoading(false)
+        }
+      }
+
+      useEffect(() => {
+        if (runtime.current.key !== workspace) {
+          runtime.current.key = workspace
+          setNotice(null)
+          setError('')
+          setEditor(null)
+          setExpanded(new Set())
+          setVisibleLimit(120)
+          setDbTest(null)
+          setData(null)
+        }
+        void load()
+        return () => {
+          if (abortRef.current) abortRef.current.abort()
+        }
+      }, [workspace])
+
+      const tables = Array.isArray(data?.tables) ? data.tables : []
+      const keyword = query.trim().toLowerCase()
+      const filtered = useMemo(() => {
+        if (!keyword) return tables
+        const terms = keyword.split(/\s+/).filter(Boolean)
+        return tables.filter(table => {
+          const haystack = [
+            table.name,
+            table.schema,
+            table.className,
+            table.comment,
+            table.aiDescription,
+            ...(Array.isArray(table.columns) ? table.columns : []).flatMap(column => [column.name, column.type, column.comment]),
+          ].filter(Boolean).join('\n').toLowerCase()
+          return terms.every(term => haystack.includes(term))
+        })
+      }, [data, keyword])
+
+      const dbTypes = Array.isArray(data?.dbTypes) && data.dbTypes.length > 0 ? data.dbTypes : ['kingbase', 'postgres', 'mysql']
+      const configured = Boolean(data?.database?.configured)
+      const syncMode = data?.sync?.mode || 'local'
+
+      function buildDbPayload() {
+        const payload = {
+          type: dbForm.type,
+          host: String(dbForm.host || '').trim(),
+          port: String(dbForm.port || '').trim(),
+          database: String(dbForm.database || '').trim(),
+          user: String(dbForm.user || '').trim(),
+          schema: String(dbForm.schema || '').trim(),
+        }
+        if (dbForm.password !== '') payload.password = dbForm.password
+        return payload
+      }
+
+      async function runAction(kind) {
+        if (!workspace || busy) return
+        if (kind === 'link' && !configured) {
+          setDbOpen(true)
+          setNotice({ tone: 'error', text: '还没有配置当前项目的数据库连接，先在下面填好并保存，再点「链接数据库」。' })
+          return
+        }
+        setBusy(kind)
+        setNotice(null)
+        setError('')
+        const controller = new AbortController()
+        abortRef.current = controller
+        try {
+          const result = kind === 'link'
+            ? await api('/common-tables/link-db', { workspace }, controller.signal)
+            : await api('/common-tables/scan-code', { workspace }, controller.signal)
+          setData(current => ({ ...(current || {}), ...result, database: current?.database || null }))
+          const summary = result.summary || {}
+          const total = summary.total ?? (result.tables || []).length
+          const parts = []
+          if (kind === 'link') {
+            parts.push(`从 ${result.dbLabel || '数据库'} 读取前 ${summary.incoming ?? 0} 张表：新增 ${summary.added || 0}、覆盖 ${summary.replaced || 0}、跳过 ${summary.skipped || 0}（共 ${total} 张）`)
+            if (result.aiAnalyzed) parts.push(`AI 分析了 ${result.aiAnalyzed} 张表的用途`)
+            else if (result.aiWarning) parts.push(result.aiWarning)
+          } else {
+            const stats = result.stats || {}
+            parts.push(`检索到 ${stats.tables ?? summary.incoming ?? 0} 张实体表（扫描 ${stats.javaFiles ?? 0} 个 Java 文件）：新增 ${summary.added || 0}、更新 ${summary.replaced || 0}、保留数据库版本 ${summary.keptDatabase || 0}${summary.skipped ? `、跳过 ${summary.skipped}` : ''}（共 ${total} 张）`)
+            if (summary.keptDatabase > 0) parts.push('同名表以数据库结构为准，未被代码结构覆盖')
+          }
+          if (result.warning) parts.push(result.warning)
+          if (result.sync?.mode === 'git') parts.push(result.sync.pending ? '约 30 秒后自动提交到 Git' : '已保存，可到设置里立即同步')
+          else parts.push('当前为本地存储，未同步到 Git')
+          setNotice({ tone: 'ok', text: parts.join('；') })
+          setVisibleLimit(120)
+        } catch (actionError) {
+          if (actionError?.name === 'AbortError') setNotice({ tone: 'error', text: '已取消。' })
+          else setNotice({ tone: 'error', text: actionError.message || '操作失败。' })
+        } finally {
+          abortRef.current = null
+          setBusy('')
+        }
+      }
+
+      async function saveDatabase() {
+        if (!workspace) return
+        setDbSaving(true)
+        setDbTest(null)
+        try {
+          const result = await api('/common-tables/database/save', { workspace, config: buildDbPayload() })
+          setData(current => (current ? { ...current, database: result.config } : current))
+          setDbHasPassword(Boolean(result.config?.hasPassword))
+          setDbForm(current => ({ ...current, password: '' }))
+          setNotice({ tone: 'ok', text: `数据库连接已保存（仅本机）：${result.config?.label || ''}` })
+        } catch (saveError) {
+          setNotice({ tone: 'error', text: saveError.message || '保存数据库连接失败。' })
+        } finally {
+          setDbSaving(false)
+        }
+      }
+
+      async function testDatabase() {
+        if (!workspace) return
+        setDbTesting(true)
+        setDbTest(null)
+        try {
+          const result = await api('/common-tables/database/test', { workspace, config: buildDbPayload() })
+          setDbTest({ ok: true, message: result.message || '连接成功' })
+        } catch (testError) {
+          setDbTest({ ok: false, message: testError.message || '连接失败' })
+        } finally {
+          setDbTesting(false)
+        }
+      }
+
+      function openEditor(table) {
+        if (!table) {
+          setEditor({
+            mode: 'new',
+            originalName: '',
+            originalSchema: '',
+            name: '',
+            schema: '',
+            comment: '',
+            aiDescription: '',
+            columns: '',
+            source: 'manual',
+          })
+          return
+        }
+        setEditor({
+          mode: 'edit',
+          originalName: table.name,
+          originalSchema: table.schema || '',
+          name: table.name,
+          schema: table.schema || '',
+          comment: table.comment || '',
+          aiDescription: table.aiDescription || '',
+          columns: columnsToDraft(table.columns),
+          source: table.source || 'manual',
+        })
+      }
+
+      async function saveEditor() {
+        if (!editor) return
+        const name = editor.name.trim()
+        if (!name) {
+          setNotice({ tone: 'error', text: '表名不能为空。' })
+          return
+        }
+        setSavingEditor(true)
+        try {
+          const result = await api('/common-tables/save-table', {
+            workspace,
+            originalName: editor.originalName || '',
+            originalSchema: editor.originalSchema || '',
+            table: {
+              name,
+              schema: editor.schema.trim(),
+              comment: editor.comment.trim(),
+              aiDescription: editor.aiDescription.trim(),
+              columns: parseColumnDraft(editor.columns),
+              source: editor.source || 'manual',
+            },
+          })
+          setData(current => (current ? { ...current, tables: result.tables, updatedAt: result.updatedAt, path: result.path, sync: result.sync } : current))
+          setEditor(null)
+          setNotice({ tone: 'ok', text: `已保存常用表「${name}」${result.sync?.mode === 'git' ? '，约 30 秒后自动提交到 Git' : '（本地存储）'}` })
+        } catch (saveError) {
+          setNotice({ tone: 'error', text: saveError.message || '保存失败。' })
+        } finally {
+          setSavingEditor(false)
+        }
+      }
+
+      async function deleteTable(table) {
+        const confirmed = typeof window !== 'undefined' && typeof window.confirm === 'function'
+          ? window.confirm(`确认从当前项目的常用表里删除「${table.name}」？`)
+          : true
+        if (!confirmed) return
+        try {
+          const result = await api('/common-tables/delete-table', {
+            workspace,
+            name: table.name,
+            schema: table.schema || '',
+          })
+          setData(current => (current ? { ...current, tables: result.tables, updatedAt: result.updatedAt, path: result.path, sync: result.sync } : current))
+          showToast?.(`已删除常用表「${table.name}」`, 'success')
+        } catch (deleteError) {
+          setNotice({ tone: 'error', text: deleteError.message || '删除失败。' })
+        }
+      }
+
+      function field(label, control, span = false, help = '') {
+        return h('label', { className: 'cc-config-field' + (span ? ' cc-config-span2' : '') },
+          h('span', null, label),
+          control,
+          help ? h('small', null, help) : null)
+      }
+
+      function renderTableCard(table) {
+        const key = `${String(table.schema || '').toLowerCase()}.${String(table.name || '').toLowerCase()}`
+        const open = expanded.has(key)
+        const columns = Array.isArray(table.columns) ? table.columns : []
+        return h('article', { className: 'cc-common-item' + (open ? ' is-open' : ''), key },
+          h('div', { className: 'cc-common-itemhead' },
+            h('button', {
+              type: 'button',
+              className: 'cc-common-toggle',
+              'aria-expanded': open,
+              onClick: () => setExpanded(current => {
+                const next = new Set(current)
+                if (next.has(key)) next.delete(key)
+                else next.add(key)
+                return next
+              }),
+              title: open ? '收起字段' : '展开字段',
+            },
+            h(Icon, { name: 'chevron', size: 13, className: 'cc-common-chev' + (open ? ' is-open' : '') }),
+            h('strong', { className: 'cc-common-name' }, table.name),
+            table.schema && table.schema !== 'public' && table.schema !== 'dbo'
+              ? h('span', { className: 'cc-common-schema' }, table.schema)
+              : null),
+            h('span', { className: 'cc-common-source', 'data-source': table.source || 'manual' },
+              COMMON_TABLE_SOURCE_LABELS[table.source] || '手动'),
+            h('span', { className: 'cc-common-colcount' }, `${columns.length} 列`),
+            h('div', { className: 'cc-common-itemactions' },
+              h('button', { type: 'button', className: 'cc-link-button', onClick: () => openEditor(table) }, '编辑'),
+              h('button', { type: 'button', className: 'cc-link-button is-danger', onClick: () => { void deleteTable(table) } }, '删除'))),
+          table.aiDescription || table.comment
+            ? h('p', { className: 'cc-common-desc' },
+              table.aiDescription || table.comment,
+              table.aiDescription && table.comment ? h('span', { className: 'cc-muted' }, `（表注释：${table.comment}）`) : null)
+            : null,
+          open
+            ? h('div', { className: 'cc-common-detail' },
+              columns.length === 0
+                ? h('div', { className: 'cc-muted' }, '没有字段信息，可点「编辑」补充列结构。')
+                : h('div', { className: 'cc-common-cols' },
+                  h('div', { className: 'cc-common-colrow cc-common-colhead' },
+                    h('span', null, '字段'),
+                    h('span', null, '类型'),
+                    h('span', null, '说明')),
+                  columns.map(column => h('div', { className: 'cc-common-colrow', key: column.name },
+                    h('code', null, column.name),
+                    h('span', { className: 'cc-common-coltype' }, column.type || ''),
+                    h('span', { className: 'cc-common-colcomment' }, column.comment || '')))),
+              h('div', { className: 'cc-common-meta' },
+                table.className ? h('span', null, `实体类 ${table.className}`) : null,
+                table.file ? h('span', null, `文件 ${table.file}`) : null,
+                table.updatedAt ? h('span', null, `更新 ${formatCommonTime(table.updatedAt)}`) : null))
+            : null)
+      }
+
+      const gitHint = syncMode === 'git'
+        ? (data?.sync?.pending ? '已启用 Git 同步：改动已保存，稍后自动提交' : '已启用 Git 同步：改动保存后自动提交')
+        : '当前为本地存储，未同步到 Git（可在设置里切到 Git 仓库）'
+
+      return h('div', { className: 'cc-common' },
+        h('section', { className: 'cc-sim-searchcard cc-common-search', 'aria-label': '搜索常用表' },
+          h('div', { className: 'cc-sim-searchrow' },
+            h('span', { className: 'cc-sim-searchicon' }, h(Icon, { name: 'search', size: 20 })),
+            h('input', {
+              className: 'cc-sim-searchinput cc-common-searchinput',
+              type: 'search',
+              value: query,
+              placeholder: '搜索常用表：表名、注释、AI 业务说明、字段名…',
+              spellCheck: false,
+              'aria-label': '搜索常用表',
+              onChange: event => {
+                setQuery(event.target.value)
+                setVisibleLimit(120)
+              },
+            }),
+            query
+              ? h(Button, {
+                size: 'sm',
+                onClick: () => {
+                  setQuery('')
+                  setVisibleLimit(120)
+                },
+              }, '清空')
+              : null),
+          h('div', { className: 'cc-sim-searchhint' },
+            workspace
+              ? `项目：${data?.name || shortPath(workspace)} · 常用表 ${formatCount(tables.length)} 张${keyword ? ` · 匹配 ${formatCount(filtered.length)} 张` : ''} · ${gitHint}`
+              : '先在右上角选择一个工作区，再维护该项目的常用表。'),
+          data?.path
+            ? h('div', { className: 'cc-common-file' },
+              h(Icon, { name: 'file', size: 13 }),
+              h('code', null, data.path))
+            : null),
+
+        h('div', { className: 'cc-common-toolbar' },
+          h(Button, {
+            tone: 'primary',
+            icon: 'database',
+            disabled: Boolean(busy) || loading || !workspace,
+            onClick: () => { void runAction('link') },
+            title: '手动触发：连接当前项目的数据库，按使用频率取前 100 张表并用 AI 分析表用途后保存',
+          }, busy === 'link' ? '读取数据库并分析中…' : '链接数据库'),
+          h(Button, {
+            icon: 'search',
+            disabled: Boolean(busy) || loading || !workspace,
+            onClick: () => { void runAction('scan') },
+            title: '手动触发：扫描项目实体类模拟表结构；同名表以数据库中的结构为准',
+          }, busy === 'scan' ? '检索实体类中…' : '检索代码'),
+          busy ? h(Button, { size: 'sm', onClick: () => { abortRef.current?.abort() } }, '取消') : null,
+          h('span', { className: 'cc-common-toolbar-gap' }),
+          h(Button, {
+            size: 'sm',
+            icon: 'plus',
+            disabled: !workspace || Boolean(busy),
+            onClick: () => openEditor(null),
+          }, '手动新增表'),
+          h(Button, {
+            size: 'sm',
+            icon: 'settings',
+            onClick: () => setDbOpen(open => !open),
+          }, dbOpen ? '收起数据库配置' : '数据库配置'),
+          h('span', { className: 'cc-common-dbstate' + (configured ? ' is-ok' : '') },
+            h(Icon, { name: configured ? 'check' : 'alert', size: 13 }),
+            configured ? (data?.database?.label || '数据库已配置') : '当前项目未配置数据库')),
+
+        notice
+          ? h('div', { className: 'cc-common-notice is-' + (notice.tone || 'ok'), role: 'status' },
+            h(Icon, { name: notice.tone === 'error' ? 'alert' : 'check', size: 14 }),
+            h('span', null, notice.text))
+          : null,
+        error
+          ? h('div', { className: 'cc-banner cc-banner-error', role: 'alert' },
+            h(Icon, { name: 'alert', size: 16 }),
+            h('span', null, error))
+          : null,
+
+        dbOpen
+          ? h('section', { className: 'cc-common-card', 'aria-label': '数据库连接配置' },
+            h('div', { className: 'cc-config-section-head' },
+              h('h3', null, '当前项目的数据库连接'),
+              h('span', { className: 'cc-muted' }, '仅保存在本机，不会同步到 Git')),
+            h('div', { className: 'cc-config-grid' },
+              field('数据库类型', h('select', {
+                value: dbForm.type,
+                onChange: event => {
+                  const type = event.target.value
+                  setDbForm(current => ({
+                    ...current,
+                    type,
+                    port: COMMON_DB_DEFAULT_PORTS[type] || current.port,
+                  }))
+                  setDbTest(null)
+                },
+                'aria-label': '数据库类型',
+              }, dbTypes.map(type => h('option', { key: type, value: type }, COMMON_DB_TYPE_LABELS[type] || type)))),
+              field('主机', h('input', {
+                type: 'text',
+                value: dbForm.host,
+                spellCheck: false,
+                placeholder: '127.0.0.1',
+                onChange: event => setDbForm(current => ({ ...current, host: event.target.value })),
+              })),
+              field('端口', h('input', {
+                type: 'text',
+                value: dbForm.port,
+                inputMode: 'numeric',
+                spellCheck: false,
+                placeholder: COMMON_DB_DEFAULT_PORTS[dbForm.type] || '54321',
+                onChange: event => setDbForm(current => ({ ...current, port: event.target.value })),
+              })),
+              field('数据库名', h('input', {
+                type: 'text',
+                value: dbForm.database,
+                spellCheck: false,
+                placeholder: '例如 mall_db',
+                onChange: event => setDbForm(current => ({ ...current, database: event.target.value })),
+              })),
+              field('用户名', h('input', {
+                type: 'text',
+                value: dbForm.user,
+                spellCheck: false,
+                onChange: event => setDbForm(current => ({ ...current, user: event.target.value })),
+              })),
+              field('密码', h('input', {
+                type: 'password',
+                value: dbForm.password,
+                placeholder: dbHasPassword ? '已保存（留空表示不修改）' : '输入密码',
+                autoComplete: 'off',
+                onChange: event => setDbForm(current => ({ ...current, password: event.target.value })),
+              })),
+              field('Schema（可选）', h('input', {
+                type: 'text',
+                value: dbForm.schema,
+                spellCheck: false,
+                placeholder: '留空取全部用户 schema',
+                onChange: event => setDbForm(current => ({ ...current, schema: event.target.value })),
+              }), true)),
+            h('div', { className: 'cc-common-toolbar' },
+              h(Button, {
+                size: 'sm',
+                tone: 'primary',
+                icon: 'check',
+                onClick: () => { void saveDatabase() },
+                disabled: dbSaving || dbTesting || !workspace,
+              }, dbSaving ? '保存中…' : '保存连接'),
+              h(Button, {
+                size: 'sm',
+                icon: 'cloud',
+                onClick: () => { void testDatabase() },
+                disabled: dbTesting || dbSaving || !workspace,
+              }, dbTesting ? '测试中…' : '测试连接'),
+              h('span', { className: 'cc-muted cc-common-path' },
+                data?.databasePath ? `本机文件：${data.databasePath}` : '')),
+            dbTest
+              ? h('div', { className: 'cc-storage-test' + (dbTest.ok ? ' is-ok' : ' is-bad') },
+                h(Icon, { name: dbTest.ok ? 'check' : 'alert', size: 13 }),
+                h('span', null, dbTest.message))
+              : null,
+            h('p', { className: 'cc-config-help' },
+              '「链接数据库」按使用频率取前 100 张表（MySQL 按数据行数排序），调用当前 DSH 模型分析业务用途后合并保存；「检索代码」按实体类模拟表结构，同名表始终以数据库结构为准。两种获取都只在你点击按钮时执行。'))
+          : null,
+
+        editor
+          ? h('section', { className: 'cc-common-card', 'aria-label': '编辑常用表' },
+            h('div', { className: 'cc-config-section-head' },
+              h('h3', null, editor.mode === 'new' ? '手动新增常用表' : `编辑常用表「${editor.originalName}」`),
+              h('span', { className: 'cc-muted' }, '代码检索不会覆盖已有数据库来源的表')),
+            h('div', { className: 'cc-config-grid' },
+              field('表名', h('input', {
+                type: 'text',
+                value: editor.name,
+                spellCheck: false,
+                placeholder: '例如 cg_tuihuoinfo',
+                onChange: event => setEditor(current => ({ ...current, name: event.target.value })),
+              })),
+              field('Schema（可选）', h('input', {
+                type: 'text',
+                value: editor.schema,
+                spellCheck: false,
+                placeholder: '默认 public / dbo',
+                onChange: event => setEditor(current => ({ ...current, schema: event.target.value })),
+              })),
+              field('表注释', h('input', {
+                type: 'text',
+                value: editor.comment,
+                spellCheck: false,
+                onChange: event => setEditor(current => ({ ...current, comment: event.target.value })),
+              }), true),
+              field('AI 业务说明', h('input', {
+                type: 'text',
+                value: editor.aiDescription,
+                spellCheck: false,
+                placeholder: '这张表存什么数据、用在哪',
+                onChange: event => setEditor(current => ({ ...current, aiDescription: event.target.value })),
+              }), true)),
+            field('列结构（每行一列：列名 | 类型 | 注释）', h('textarea', {
+              className: 'cc-common-textarea',
+              value: editor.columns,
+              rows: 8,
+              spellCheck: false,
+              placeholder: 'RowGuid | varchar(36) | 主键\nOrderNo | varchar(64) | 订单号',
+              onChange: event => setEditor(current => ({ ...current, columns: event.target.value })),
+            })),
+            h('div', { className: 'cc-common-toolbar' },
+              h(Button, {
+                size: 'sm',
+                tone: 'primary',
+                icon: 'check',
+                onClick: () => { void saveEditor() },
+                disabled: savingEditor,
+              }, savingEditor ? '保存中…' : '保存表'),
+              h(Button, {
+                size: 'sm',
+                onClick: () => setEditor(null),
+                disabled: savingEditor,
+              }, '取消')))
+          : null,
+
+        loading && !data
+          ? h('div', { className: 'cc-center' }, h(Spinner, { label: '读取常用表…' }))
+          : !workspace
+            ? h(Empty, { icon: 'folder', title: '先选择工作区', children: '右上角切换项目，每个项目的常用表单独维护。' })
+            : tables.length === 0
+              ? h(Empty, {
+                icon: 'database',
+                title: '还没有常用表',
+                children: '点「链接数据库」读取前 100 张常用表并用 AI 分析用途，或点「检索代码」扫描实体类生成表结构；也可以手动新增。',
+              })
+              : filtered.length === 0
+                ? h(Empty, { icon: 'search', title: '没有匹配的常用表', children: '换个关键词，或点搜索框旁的「清空」。' })
+                : h('div', { className: 'cc-common-list' },
+                  filtered.slice(0, visibleLimit).map(table => renderTableCard(table)),
+                  filtered.length > visibleLimit
+                    ? h('div', { className: 'cc-common-more' },
+                      h(Button, {
+                        size: 'sm',
+                        onClick: () => setVisibleLimit(limit => limit + 200),
+                      }, `加载更多（还有 ${filtered.length - visibleLimit} 张）`))
+                    : null))
+    }
+
     function Panel() {
       const [workspaces, setWorkspaces] = useRemembered('panel.workspaces', [])
       const [workspace, setWorkspace] = useRemembered('panel.workspace', () => localStorage.getItem(PREFS_KEY) || '')
@@ -5016,6 +5621,14 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button',
                 role: 'tab',
+                'aria-selected': view === 'commons',
+                className: 'cc-view-tab' + (view === 'commons' ? ' is-active' : ''),
+                onClick: () => setView('commons'),
+                title: '维护每个项目的常用表：搜索、链接数据库（前 100 张表 + AI 分析）、检索实体类模拟表结构',
+              }, h(Icon, { name: 'database', size: 14 }), '常用表维护'),
+              h('button', {
+                type: 'button',
+                role: 'tab',
                 'aria-selected': view === 'settings',
                 className: 'cc-view-tab' + (view === 'settings' ? ' is-active' : ''),
                 onClick: () => setView('settings'),
@@ -5234,6 +5847,8 @@ window.__ModuleLoader__.load({
                   ? h(ThirdPartyJarsPane, { workspace, showToast })
                 : view === 'sim'
                   ? h(PageSimPane, { workspace, showToast })
+                : view === 'commons'
+                  ? h(CommonTablesPane, { workspace, showToast })
                 : view === 'settings'
                   ? h(ConfigPane, {
                     workspace,
@@ -6375,7 +6990,19 @@ window.__ModuleLoader__.load({
             h('span', { className: 'cc-muted cc-storage-target' },
               draftMode === 'git'
                 ? `目标配置文件：${storedStorage.mode === 'git' ? activePath : '(保存后确定)'}`
-                : `本机配置：${localPath}`))),
+                : `本机配置：${localPath}`)),
+          h('div', { className: 'cc-syncfiles' },
+            h('div', { className: 'cc-syncfiles-head' },
+              h('strong', null, storedStorage.mode === 'git' ? '同步到 Git 的文件' : '插件数据文件'),
+              h('span', { className: 'cc-muted' }, '不建议修改文件路径和文件名')),
+            ...(Array.isArray(data.syncFiles?.synced) ? data.syncFiles.synced : []).map(item => h('div', { className: 'cc-syncfile', key: item.key },
+              h('span', { className: 'cc-syncfile-label' }, item.label),
+              h('code', null, item.path))),
+            ...(Array.isArray(data.syncFiles?.localOnly) ? data.syncFiles.localOnly : []).map(item => h('div', { className: 'cc-syncfile is-local', key: item.key },
+              h('span', { className: 'cc-syncfile-label' }, `${item.label} · 不进 Git`),
+              h('code', null, item.path))),
+            h('p', { className: 'cc-config-help' },
+              '以上文件由插件自动读写：改动路径或文件名会让不同机器上的配置、常用表对不上，甚至互相覆盖，所以不建议改。数据库连接密码只存本机，不会同步。'))),
         error ? h('div', { className: 'cc-banner cc-banner-error' },
           h(Icon, { name: 'alert', size: 16 }), h('span', null, error)) : null,
         h('div', { className: 'cc-config-effective' },
@@ -13978,6 +14605,57 @@ window.__ModuleLoader__.load({
       .cc-storage-test.is-ok { border-color: color-mix(in srgb, var(--cc-ok) 35%, var(--cc-line)); background: var(--cc-ok-soft); color: var(--cc-ok); }
       .cc-storage-test.is-bad { border-color: color-mix(in srgb, var(--cc-danger) 35%, var(--cc-line)); background: var(--cc-danger-soft); color: var(--cc-danger); }
       .cc-storage-last { color: var(--cc-muted); font-size: 10.5px; line-height: 1.5; overflow-wrap: anywhere; }
+      .cc-syncfiles { display: flex; flex-direction: column; gap: 5px; border: 1px dashed var(--cc-line); border-radius: 9px; padding: 9px 10px; background: var(--cc-surface); }
+      .cc-syncfiles-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
+      .cc-syncfiles-head strong { color: var(--cc-ink); }
+      .cc-syncfile { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--cc-muted); }
+      .cc-syncfile code { font: 10.5px/1.45 Consolas, "Cascadia Code", monospace; color: var(--cc-ink); overflow-wrap: anywhere; }
+      .cc-syncfile.is-local code { color: var(--cc-muted); }
+      .cc-common { width: 100%; max-width: 1180px; margin: 0 auto; padding: 18px 24px 38px; display: flex; flex-direction: column; gap: 12px; }
+      .cc-common-searchinput { height: 46px; font-size: 14.5px; padding: 0 14px; }
+      .cc-common-file { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--cc-faint); }
+      .cc-common-file code { font: 10.5px/1.4 Consolas, monospace; overflow-wrap: anywhere; }
+      .cc-common-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .cc-common-toolbar-gap { flex: 1 1 12px; }
+      .cc-common-dbstate { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--cc-muted); }
+      .cc-common-dbstate.is-ok { color: var(--cc-ok); }
+      .cc-common-notice { display: flex; align-items: flex-start; gap: 7px; padding: 8px 10px; border: 1px solid var(--cc-line); border-radius: 8px; font-size: 11.5px; line-height: 1.55; overflow-wrap: anywhere; }
+      .cc-common-notice.is-ok { border-color: color-mix(in srgb, var(--cc-ok) 35%, var(--cc-line)); background: var(--cc-ok-soft); color: var(--cc-ok); }
+      .cc-common-notice.is-error { border-color: color-mix(in srgb, var(--cc-danger) 35%, var(--cc-line)); background: var(--cc-danger-soft); color: var(--cc-danger); }
+      .cc-common-card { border: 1px solid var(--cc-line); border-radius: 12px; background: var(--cc-raised); padding: 13px 14px; display: flex; flex-direction: column; gap: 10px; }
+      .cc-common-textarea { width: 100%; min-height: 140px; border: 1px solid var(--cc-line); border-radius: 8px; background: var(--cc-surface); color: var(--cc-ink); padding: 8px 10px; font: 11.5px/1.6 Consolas, "Cascadia Code", monospace; outline: none; resize: vertical; }
+      .cc-common-textarea:focus { border-color: var(--cc-accent); box-shadow: 0 0 0 3px var(--cc-accent-soft); }
+      .cc-common-path { font: 10px/1.4 Consolas, monospace; overflow-wrap: anywhere; }
+      .cc-common-list { display: flex; flex-direction: column; gap: 8px; }
+      .cc-common-item { border: 1px solid var(--cc-line); border-radius: 11px; background: var(--cc-raised); padding: 9px 11px; display: flex; flex-direction: column; gap: 6px; }
+      .cc-common-item.is-open { border-color: color-mix(in srgb, var(--cc-accent) 35%, var(--cc-line)); }
+      .cc-common-itemhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .cc-common-toggle { appearance: none; border: 0; background: transparent; padding: 0; display: inline-flex; align-items: center; gap: 5px; color: var(--cc-ink); cursor: pointer; font: inherit; min-width: 0; }
+      .cc-common-chev { color: var(--cc-muted); transition: transform .15s ease; }
+      .cc-common-chev.is-open { transform: rotate(90deg); }
+      .cc-common-name { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+      .cc-common-schema { font: 10.5px/1.4 Consolas, monospace; color: var(--cc-muted); padding: 1px 5px; border-radius: 5px; background: var(--cc-sunken); }
+      .cc-common-source { font-size: 10px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--cc-line); color: var(--cc-muted); background: var(--cc-surface); }
+      .cc-common-source[data-source=database] { color: var(--cc-ok); border-color: color-mix(in srgb, var(--cc-ok) 35%, var(--cc-line)); background: var(--cc-ok-soft); }
+      .cc-common-source[data-source=code] { color: var(--cc-accent); border-color: color-mix(in srgb, var(--cc-accent) 35%, var(--cc-line)); background: var(--cc-accent-soft); }
+      .cc-common-colcount { font-size: 10.5px; color: var(--cc-faint); }
+      .cc-common-itemactions { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; }
+      .cc-common-itemactions .cc-link-button.is-danger { color: var(--cc-danger); }
+      .cc-common-desc { margin: 0; font-size: 12px; line-height: 1.6; color: var(--cc-ink); overflow-wrap: anywhere; }
+      .cc-common-detail { border-top: 1px dashed var(--cc-line); padding-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+      .cc-common-cols { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow: auto; }
+      .cc-common-colrow { display: grid; grid-template-columns: minmax(120px, 1.2fr) minmax(90px, 1fr) minmax(0, 2fr); gap: 8px; padding: 3px 4px; font-size: 11px; border-radius: 5px; }
+      .cc-common-colrow.cc-common-colhead { font-weight: 650; color: var(--cc-muted); border-bottom: 1px solid var(--cc-line); border-radius: 0; }
+      .cc-common-colrow code { font: 10.5px/1.45 Consolas, monospace; color: var(--cc-ink); overflow-wrap: anywhere; }
+      .cc-common-coltype { color: var(--cc-accent); font: 10.5px/1.45 Consolas, monospace; overflow-wrap: anywhere; }
+      .cc-common-colcomment { color: var(--cc-muted); overflow-wrap: anywhere; }
+      .cc-common-meta { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; font-size: 10.5px; color: var(--cc-faint); overflow-wrap: anywhere; }
+      .cc-common-more { display: flex; justify-content: center; padding: 4px 0; }
+      @media (max-width: 760px) {
+        .cc-common { padding: 12px 12px 28px; }
+        .cc-common-colrow { grid-template-columns: minmax(90px, 1fr) minmax(70px, 1fr); }
+        .cc-common-colcomment { grid-column: 1 / -1; }
+      }
       .cc-third-page { width: 100%; max-width: 1180px; margin: 0 auto; padding: 18px 24px 34px; display: flex; flex-direction: column; gap: 12px; }
       .cc-third-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
       .cc-third-head-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }

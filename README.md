@@ -17,6 +17,7 @@
 | 仓库文件树 | 仓库详情页的「文件」tab 按目录树列出全部文件，可筛选、展开收起、右键定位 |
 | 三方 JAR 包 | 扫描工作区所有 `pom.xml` 的三方依赖，列出本地 Maven 仓库可用版本并识别 jar 构建时间；可搜索、按依赖选版本、设置最低版本/最早构建时间要求、按版本线从远程仓库拉取最新 jar（或全局最新、或重拉同版本重建包），勾选后一键打成 zip 放到桌面上的「更新包」文件夹 |
 | 页面模拟 | 搜索本地真实 HTML 页面并一键模拟启动：自动识别页面目录、URL 前缀、接口和 mock 规则，内嵌预览页面并查看请求日志 |
+| 常用表维护 | 按项目维护常用表（独立文件 `common-tables.json`，不与配置混用），大搜索框可按表名/注释/AI 说明/字段过滤；手动点击「链接数据库」取前 100 张常用表并用 AI 分析用途，或「检索代码」扫描实体类模拟表结构（同名表以数据库为准）；支持手动新增/编辑/删除 |
 | 代码跳转 | 在文件查看器里 Ctrl+点击类、方法、字段、变量等标识符，跳到定义处（同类方法优先，`Alt+←` 或鼠标侧键返回） |
 | 语法着色 | 查看器与差异视图按扩展名着色，关键字 / 类型 / 字符串 / 注释 / 注解各有颜色，配色跟 IDEA |
 | 就地查找 | 文件查看器和差异视图里 Ctrl+F 找内容，命中高亮 + `3 / 12` 计数 + 上下跳 |
@@ -987,6 +988,29 @@ datagrid 列定义（`field` 字段名、列标题、勾选列 `trueValue/falseV
 > mock 数据在内存里，重启 DSH 或停止服务即丢失。需要静态资源缓存过期时删掉
 > `~/.dsh-codecommit/page-sim-cache/` 或在规则里改路径后重试。
 
+## 常用表维护
+
+顶部 **常用表维护** tab 按工作区（项目）维护常用表，页面主体是一个大搜索框，输入表名、注释、AI 业务说明或字段名即可实时过滤。
+
+### 两种手动获取方式
+
+两种获取都只在你点击按钮时执行，不会在打开页面或保存时自动跑：
+
+- **链接数据库**：先在该项目的「数据库配置」里填好连接（类型支持 Kingbase / PostgreSQL / MySQL，连接参数按项目分别保存，**仅存本机，不进 Git**），保存后点「读取数据库并分析中…」：
+  - 连接数据库按使用频率取前 100 张表（PostgreSQL / Kingbase 用 `pg_stat_user_tables` 的扫描次数排序，失败回退按表名；MySQL 用 `information_schema.TABLES` 按 `TABLE_ROWS` 降序），同时读取字段类型、注释、是否可空。
+  - 调用当前 DSH 默认模型为每张表生成简短中文业务说明，失败时仍保存表结构并提示原因。
+  - 合并规则：同名的数据库表结构覆盖旧条目（数据库为准），其他已有条目保留。
+- **检索代码**：扫描工作区里的 Java 实体类（支持 Epoint `@Entity(table = "...")` + `super.getStr("列名")` getter、MyBatis-Plus `@TableName`/`@TableField`、JPA `@Table`/`@Column`，`@Transient`/`@JsonIgnore`/`@TableField(exist = false)` 跳过），用 Javadoc 作为表/字段注释、把 Java 类型模拟成 SQL 类型保存；**同名表已有数据库来源时不覆盖**，最终以数据库中的表结构为准。
+- 也支持「手动新增表」；每条记录可编辑、删除，展开可看字段列表。
+
+数据库连接使用内置的原生协议实现（无第三方依赖）：PostgreSQL / Kingbase 走 wire protocol v3（cleartext / MD5 / SCRAM-SHA-256 认证），MySQL 走 protocol 41（`mysql_native_password` / `caching_sha2_password`）。密码等连接参数写入 `~/.dsh-codecommit/databases.json`，不会提交到 Git。
+
+### 数据同步
+
+- 常用表保存在独立文件 **`common-tables.json`**（仓库根目录，与 `config.json` 分开，避免两边修改互相覆盖），结构为 `{ version, updatedAt, workspaces: { "<工作区路径>": { tables: [...] } } }`。
+- 本地模式写在 `~/.dsh-codecommit/common-tables.json`；在设置里切到 Git 仓库后写到同步仓库根目录并随配置一起提交。每次增删改或获取完成后，Git 模式下同样 **30 秒防抖** 自动 commit / push（设置页「立即同步」可立刻提交）。
+- **设置页「同步到 Git 的文件」**列出所有同步文件与仅本机文件：`config.json`、`common-tables.json` 会进入 Git；`storage.json`、`databases.json` 只存本机。这些路径和文件名**不建议修改**，改了会让不同机器上的配置对不上或互相覆盖。
+
 ## Maven install
 
 点击仓库标题栏的 **Maven install**：
@@ -1107,6 +1131,7 @@ ztb-...-action 编译失败：找不到符号 CqYcOrderInfoDto
 | 本地目录 | `~/.dsh-codecommit/repo` | 不存在会自动创建；远端有提交就 clone，空仓库就 init |
 | 分支 | `main` | 首次 clone 后切到这个分支 |
 | 配置文件名 | `config.json` | 仓库根目录下的 `.json` 文件，不能带路径 |
+| 常用表文件名 | `common-tables.json` | 单独存放常用表，不能与配置文件名相同 |
 | 提交人姓名 / 邮箱 | `DSH CodeCommit` / `codecommit@localhost` | 只用于 `git -c`，不改本机 git 全局配置 |
 | 提交说明 | `chore: update codecommit config` | 自动提交的 commit message |
 | 同步时自动 push | 开启 | 关闭时只 commit 到本地仓库，手动 push |
@@ -1126,6 +1151,8 @@ ztb-...-action 编译失败：找不到符号 CqYcOrderInfoDto
   卡片底部记录上次同步的时间、commit 短哈希和分支。
 - 本机的仓库模式、目录、远端等同步设置保存在 `~/.dsh-codecommit/storage.json`，不进入共享配置
   仓库；凭据使用本机已有的 git 配置（SSH key / credential helper），插件不保存密码。
+- 设置页的「同步到 Git 的文件」会列出每个会提交到仓库的文件（`config.json`、`common-tables.json`）
+  以及仅本机的文件（`storage.json`、`databases.json`）。这些文件由插件自动读写，**不建议修改路径和文件名**。
 - 推送失败（如远端被拒）时配置仍保存在本地仓库文件里，状态显示 `同步失败` 并给出原因；手动
   `git pull --rebase` 后再点「立即同步」。
 

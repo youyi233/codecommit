@@ -422,6 +422,64 @@ export function apply(ctx, config = {}) {
     return json(await service.syncConfig(body))
   })
 
+  route('/common-tables', 'GET', async request => {
+    const workspace = new URL(request.url, 'http://localhost').searchParams.get('workspace') || ''
+    return json(await service.commonTables({ workspace }))
+  })
+
+  route('/common-tables/save-table', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.saveCommonTable({
+      workspace: body.workspace,
+      table: body.table,
+      originalName: body.originalName,
+      originalSchema: body.originalSchema,
+    }))
+  })
+
+  route('/common-tables/delete-table', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.deleteCommonTable({
+      workspace: body.workspace,
+      name: body.name,
+      schema: body.schema,
+    }))
+  })
+
+  route('/common-tables/link-db', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.linkDatabaseTables({
+      workspace: body.workspace,
+      config: body.config,
+    }, request.signal))
+  })
+
+  route('/common-tables/scan-code', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.scanCodeTables({ workspace: body.workspace }, request.signal))
+  })
+
+  route('/common-tables/database', 'GET', async request => {
+    const workspace = new URL(request.url, 'http://localhost').searchParams.get('workspace') || ''
+    return json(await service.databaseConfig({ workspace }))
+  })
+
+  route('/common-tables/database/save', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.saveProjectDatabase({
+      workspace: body.workspace,
+      config: body.config,
+    }))
+  })
+
+  route('/common-tables/database/test', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.testProjectDatabase({
+      workspace: body.workspace,
+      config: body.config,
+    }))
+  })
+
   route('/update', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.update({ repo: body.repo, strategy: body.strategy }))
