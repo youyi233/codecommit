@@ -248,21 +248,30 @@ test('generatePageSimMock handles Mustache template pages with nested arrays', a
   }
 })
 
-test('template page JS is found in sibling product modules when the page folder lacks it', async () => {
+test('template page JS falls back to the original product layer, not a middle product module', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-pagesim-shared-'))
   try {
-    const resources = join(dir, 'META-INF', 'resources')
-    const pageDir = join(resources, 'sh', 'purchasecontractordernew', 'order')
-    const jsDir = join(resources, 'ecmall', 'purchasecontractordernew', 'order', 'js')
+    // Project layer `sh` (module sh-mall) overrides the mall page HTML, while
+    // its JS stays in the mall module; ecmall is an unrelated product module
+    // sharing the same path and must not be picked.
+    const shResources = join(dir, 'sh-mall', 'META-INF', 'resources')
+    const mallResources = join(dir, 'ztb-mall-order', 'META-INF', 'resources')
+    const ecmallResources = join(dir, 'ztb-ecmall', 'META-INF', 'resources')
+    const pageDir = join(shResources, 'sh', 'purchasecontractordernew', 'order')
+    const mallJsDir = join(mallResources, 'mall', 'purchasecontractordernew', 'order', 'js')
+    const ecmallJsDir = join(ecmallResources, 'ecmall', 'purchasecontractordernew', 'order', 'js')
     await mkdir(pageDir, { recursive: true })
-    await mkdir(jsDir, { recursive: true })
+    await mkdir(mallJsDir, { recursive: true })
+    await mkdir(ecmallJsDir, { recursive: true })
     const page = join(pageDir, 'order.html')
     await writeFile(page, TEMPLATE_PAGE, 'utf8')
-    await writeFile(join(jsDir, 'order.js'), TEMPLATE_JS, 'utf8')
+    await writeFile(join(mallJsDir, 'order.js'), TEMPLATE_JS, 'utf8')
+    await writeFile(join(ecmallJsDir, 'order.js'), 'window.unrelated = "ecmall";', 'utf8')
     const config = {
-      assetsDir: resources,
-      resourcesDirs: [resources],
-      routePrefixes: ['sh', 'ecmall'],
+      pagesDir: pageDir,
+      assetsDir: shResources,
+      resourcesDirs: [shResources, mallResources, ecmallResources],
+      routePrefixes: ['ztb', 'ecmall', 'mall', 'sh'],
       mock: { datasets: {}, actions: { orderlistaction: {} } },
     }
     const rows = [{ guid: 'G1', orderNum: 'DD001', status: '待确认', orderprice: '1010.00', list: [{ materialName: '钢材' }] }]

@@ -198,7 +198,7 @@ test('derives local framework / module asset dirs and serves styled assets witho
   }
 })
 
-test('strips productPagePath prefix from the page URL and resolves resources in route order', async () => {
+test('HTML pages route to the last matching product layer while JS stays on the original layer', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-pagesim-auto-routes-'))
   try {
     const shResources = join(root, 'sh-mall', 'META-INF', 'resources')
@@ -208,11 +208,21 @@ test('strips productPagePath prefix from the page URL and resolves resources in 
     await writeFile(join(shPageDir, 'order.html'), '<html><head><title>sh 同名页</title></head><body>sh</body></html>', 'utf8')
     await mkdir(join(shResources, 'sh', 'image'), { recursive: true })
     await writeFile(join(shResources, 'sh', 'image', 'a.png'), 'png-from-sh', 'utf8')
+    await mkdir(join(shPageDir, 'js'), { recursive: true })
+    await writeFile(join(shPageDir, 'js', 'reorder.js'), 'window.reorderJs = "sh";', 'utf8')
 
     const mallResources = join(root, 'mall-comp', 'META-INF', 'resources')
     const mallPageDir = join(mallResources, 'mall', 'materialmanage')
     await mkdir(mallPageDir, { recursive: true })
     await writeFile(join(mallPageDir, 'order.html'), '<html><head><title>mall 同名页</title></head><body>mall</body></html>', 'utf8')
+    await mkdir(join(mallPageDir, 'js'), { recursive: true })
+    await writeFile(join(mallPageDir, 'js', 'order.js'), 'window.orderJs = "mall";', 'utf8')
+
+    // Same path in a middle product module must not be picked for JS assets.
+    const ecmallResources = join(root, 'ztb-ecmall', 'META-INF', 'resources')
+    const ecmallPageDir = join(ecmallResources, 'ecmall', 'materialmanage')
+    await mkdir(join(ecmallPageDir, 'js'), { recursive: true })
+    await writeFile(join(ecmallPageDir, 'js', 'order.js'), 'window.orderJs = "ecmall";', 'utf8')
 
     const frameRes = join(root, 'webapp', 'src', 'main', 'resources')
     await mkdir(frameRes, { recursive: true })
@@ -230,7 +240,7 @@ test('strips productPagePath prefix from the page URL and resolves resources in 
     assert.deepEqual(parseRoutePrefixes('projectPagePath=proj\nproductPagePath=ztb,mall,sh').ordered, ['proj', 'ztb', 'mall', 'sh'])
     const routes = await findWorkspaceRoutes({ workspace: root })
     assert.deepEqual(routes.routePrefixes, ['ztb', 'mall', 'sh'])
-    assert.equal(routes.resourcesDirs.length, 2)
+    assert.equal(routes.resourcesDirs.length, 3)
 
     const plan = await buildAutoPageConfig({
       absPath: join(shPageDir, 'materialcode_list.html'),
@@ -249,10 +259,20 @@ test('strips productPagePath prefix from the page URL and resolves resources in 
       assert.equal(page.status, 200)
       assert.match(await page.text(), /shmaterialcodeListAction/)
 
-      // Same path exists under mall and sh -> earlier productPagePath wins.
+      // HTML route replacement ends at the last configured layer (sh).
       const ordered = await fetch(`${origin}/qytpframe_cs/materialmanage/order.html`)
       assert.equal(ordered.status, 200)
-      assert.match(await ordered.text(), /mall 同名页/)
+      assert.match(await ordered.text(), /sh 同名页/)
+
+      // JS does not follow the route chain: the project layer's own scripts
+      // load, and missing ones fall back to the original product layer (mall),
+      // never to a middle module (ecmall).
+      const ownJs = await fetch(`${origin}/qytpframe_cs/materialmanage/js/reorder.js`)
+      assert.equal(ownJs.status, 200)
+      assert.equal(await ownJs.text(), 'window.reorderJs = "sh";')
+      const originalJs = await fetch(`${origin}/qytpframe_cs/materialmanage/js/order.js`)
+      assert.equal(originalJs.status, 200)
+      assert.equal(await originalJs.text(), 'window.orderJs = "mall";')
 
       // Resource under the stripped product prefix is found through routing.
       const image = await fetch(`${origin}/qytpframe_cs/image/a.png`)

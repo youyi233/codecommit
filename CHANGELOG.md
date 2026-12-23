@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.78.2] - 2026-12-23
+
+### Fixed
+
+- **页面模拟路由语义修正（HTML 走路由替换，JS 不走路由）**：
+  - HTML 页面按 `productPagePath` 链替换，最后一个命中的产品层生效（如 `sh` 覆盖 `mall`/`ecmall` 的同名页面）；带显式层名前缀的 URL（`/qytpframe_cs/mall/...`）直接取该层文件。
+  - 静态资源（js/css/图片）不再按路由链取"最近的同名文件"：优先页面当前层（`sh` 自己的 `reorder.js` 等），缺失时回退到该层对应的原始产品层（`sh-mall` → `mall`），不会落到同路径的 `ecmall`/`szcg` 模块。
+  - AI 模拟数据读取页面关联 JS（`./js/order.js`）同样按"页面层 → 原始产品层"查找，订单页现在读到的是 `mall` 模块的 `order.js`，模板绑定与字段识别一致。
+
 ## [1.78.1] - 2026-12-23
 
 ### Fixed
