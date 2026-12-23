@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.82.1] - 2026-12-23
+
+### Changed
+
+- 「常用表维护」数据库配置里的**数据库类型**改用插件统一的自定义下拉（`SearchableSelect`，支持 `searchable: false` 关闭搜索框），替换原生 `<select>`；触发框宽度与高度和同排输入框一致，带数据库图标、选项副标题（默认端口）和选中高亮。
+
 ## [1.82.0] - 2026-12-23
 
 ### Added

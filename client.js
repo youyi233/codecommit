@@ -1325,7 +1325,7 @@ window.__ModuleLoader__.load({
     function SearchableSelect({
       value, options, onChange, icon = 'folder', placeholder = '请选择',
       ariaLabel = '选择', searchPlaceholder = '搜索…', emptyText = '没有匹配项',
-      className = '',
+      className = '', searchable = true,
     }) {
       const [open, setOpen] = useState(false)
       const [query, setQuery] = useState('')
@@ -1381,7 +1381,7 @@ window.__ModuleLoader__.load({
       h('span', { className: 'cc-select-value' }, selected?.label || placeholder),
       h(Icon, { name: 'chevron', size: 12, className: 'cc-select-chevron' })),
       open ? h('div', { className: 'cc-select-pop', role: 'listbox', 'aria-label': ariaLabel },
-        h('div', { className: 'cc-select-search' },
+        searchable ? h('div', { className: 'cc-select-search' },
           h(Icon, { name: 'search', size: 13 }),
           h('input', {
             ref: inputRef,
@@ -1395,7 +1395,7 @@ window.__ModuleLoader__.load({
             },
             placeholder: searchPlaceholder,
             'aria-label': searchPlaceholder,
-          })),
+          })) : null,
         h('div', { className: 'cc-select-list' },
           filtered.length > 0
             ? filtered.map(option => h('button', {
@@ -3818,8 +3818,8 @@ window.__ModuleLoader__.load({
         }
       }
 
-      function field(label, control, span = false, help = '') {
-        return h('label', { className: 'cc-config-field' + (span ? ' cc-config-span2' : '') },
+      function field(label, control, span = false, help = '', plain = false) {
+        return h(plain ? 'div' : 'label', { className: 'cc-config-field' + (span ? ' cc-config-span2' : '') + (plain ? ' cc-config-field-plain' : '') },
           h('span', null, label),
           control,
           help ? h('small', null, help) : null)
@@ -3966,10 +3966,15 @@ window.__ModuleLoader__.load({
               h('h3', null, '当前项目的数据库连接'),
               h('span', { className: 'cc-muted' }, '仅保存在本机，不会同步到 Git')),
             h('div', { className: 'cc-config-grid' },
-              field('数据库类型', h('select', {
+              field('数据库类型', h(SearchableSelect, {
+                className: 'cc-dbtype-select',
                 value: dbForm.type,
-                onChange: event => {
-                  const type = event.target.value
+                options: dbTypes.map(type => ({
+                  value: type,
+                  label: COMMON_DB_TYPE_LABELS[type] || type,
+                  hint: `默认端口 ${COMMON_DB_DEFAULT_PORTS[type] || '—'}`,
+                })),
+                onChange: type => {
                   setDbForm(current => ({
                     ...current,
                     type,
@@ -3977,8 +3982,12 @@ window.__ModuleLoader__.load({
                   }))
                   setDbTest(null)
                 },
-                'aria-label': '数据库类型',
-              }, dbTypes.map(type => h('option', { key: type, value: type }, COMMON_DB_TYPE_LABELS[type] || type)))),
+                icon: 'database',
+                placeholder: '选择数据库类型',
+                ariaLabel: '数据库类型',
+                searchable: false,
+                emptyText: '没有可选的数据库类型',
+              }), false, '', true),
               field('主机', h('input', {
                 type: 'text',
                 value: dbForm.host,
@@ -14613,6 +14622,16 @@ window.__ModuleLoader__.load({
       .cc-syncfile.is-local code { color: var(--cc-muted); }
       .cc-common { width: 100%; max-width: 1180px; margin: 0 auto; padding: 18px 24px 38px; display: flex; flex-direction: column; gap: 12px; }
       .cc-common-searchinput { height: 46px; font-size: 14.5px; padding: 0 14px; }
+      .cc-dbtype-select .cc-select-trigger { width: 100%; max-width: none; height: 32px; border-radius: 7px; padding: 0 8px 0 9px; background: var(--cc-surface); }
+      .cc-dbtype-select .cc-select-trigger > svg:first-child { color: var(--cc-accent); flex: none; }
+      .cc-dbtype-select .cc-select-value { color: var(--cc-ink); font-size: 12px; }
+      .cc-dbtype-select .cc-select-chevron { color: var(--cc-faint); flex: none; }
+      .cc-dbtype-select.is-open .cc-select-trigger { border-color: var(--cc-accent); box-shadow: 0 0 0 2px var(--cc-accent-soft); }
+      .cc-dbtype-select .cc-select-pop { left: 0; right: auto; width: 100%; min-width: 230px; }
+      .cc-dbtype-select .cc-select-list { max-height: 220px; padding: 4px; }
+      .cc-dbtype-select .cc-select-option { padding: 7px 8px; }
+      .cc-dbtype-select .cc-select-option-main strong { font-size: 12.5px; }
+      .cc-dbtype-select .cc-select-option-main small { font-size: 10.5px; }
       .cc-common-file { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--cc-faint); }
       .cc-common-file code { font: 10.5px/1.4 Consolas, monospace; overflow-wrap: anywhere; }
       .cc-common-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
