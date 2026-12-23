@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.78.1] - 2026-12-23
+
+### Fixed
+
+- **AI 模拟数据在 sh 模块订单页仍报「未检测到表格接口或模板列表绑定」**：`sh/purchasecontractordernew/order/order.html` 目录下没有 `order.js`，页面引用的 `./js/order.js` 实际由运行时按路由前缀在 `ecmall` 模块里找到。现在读取页面脚本时会按 `routePrefixes` / `resourcesDirs` 跨模块查找同名相对路径，能正常识别 `Util.render('#order-temp', data.goods)` 与 `pageConfig.getOrder`，生成 `goods` 订单数据。
+
 ## [1.78.0] - 2026-12-23
 
 ### Added

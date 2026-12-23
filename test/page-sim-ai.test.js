@@ -247,3 +247,35 @@ test('generatePageSimMock handles Mustache template pages with nested arrays', a
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('template page JS is found in sibling product modules when the page folder lacks it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pagesim-shared-'))
+  try {
+    const resources = join(dir, 'META-INF', 'resources')
+    const pageDir = join(resources, 'sh', 'purchasecontractordernew', 'order')
+    const jsDir = join(resources, 'ecmall', 'purchasecontractordernew', 'order', 'js')
+    await mkdir(pageDir, { recursive: true })
+    await mkdir(jsDir, { recursive: true })
+    const page = join(pageDir, 'order.html')
+    await writeFile(page, TEMPLATE_PAGE, 'utf8')
+    await writeFile(join(jsDir, 'order.js'), TEMPLATE_JS, 'utf8')
+    const config = {
+      assetsDir: resources,
+      resourcesDirs: [resources],
+      routePrefixes: ['sh', 'ecmall'],
+      mock: { datasets: {}, actions: { orderlistaction: {} } },
+    }
+    const rows = [{ guid: 'G1', orderNum: 'DD001', status: '待确认', orderprice: '1010.00', list: [{ materialName: '钢材' }] }]
+    const llm = fakeLlm(JSON.stringify({ datasets: { templateRows1: rows } }))
+    const result = await generatePageSimMock({
+      getLlm: () => llm,
+      getModel: () => ({ provider: 'p', model: 'm' }),
+      config,
+      absPath: page,
+    })
+    assert.equal(result.mock.actions.orderlistaction.list.method, 'getOrder')
+    assert.equal(result.mock.datasets.templateRows1[0].list[0].materialName, '钢材')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
