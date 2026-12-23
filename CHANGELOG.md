@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.83.0] - 2026-12-23
+
+### Added
+
+- **常用表支持「查库更新」**：每张表右侧新增「查库更新」，并从数据库重新读取字段结构与表注释后保存，已有 AI 业务说明保留。
+- **批量查库更新**：常用表列表每行带复选框，工具栏新增「全选当前 / 取消全选」「清除选择」「查库更新（N）」，可一次刷新多张选中的表；数据库里找不到的表会在提示里列出且不覆盖原记录。
+- 新增路由 `POST /common-tables/refresh`，服务方法 `refreshCommonTables`，数据库模块 `introspectSelectedTables`（按表名 + Schema 精确读取列信息与表注释）。
+
+### Fixed
+
+- **MySQL 文本结果集列数解析错位**：`lib/db-proto.js` 的 `MysqlClient.runQuery` 把列数长度编码值从偏移 1 解析（应为偏移 0），导致 MySQL 连接查询全部报「无法解析的结果集」。新增的假 MySQL 服务器测试覆盖了这条路径。
+
 ## [1.82.1] - 2026-12-23
 
 ### Changed

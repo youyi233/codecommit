@@ -3566,6 +3566,7 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = useState(null)
       const [busy, setBusy] = useState('')
       const [expanded, setExpanded] = useState(() => new Set())
+      const [selected, setSelected] = useState(() => new Set())
       const [visibleLimit, setVisibleLimit] = useState(120)
       const [dbOpen, setDbOpen] = useState(false)
       const [dbForm, setDbForm] = useState({
@@ -3621,6 +3622,7 @@ window.__ModuleLoader__.load({
           setError('')
           setEditor(null)
           setExpanded(new Set())
+          setSelected(new Set())
           setVisibleLimit(120)
           setDbTest(null)
           setData(null)
@@ -3652,6 +3654,11 @@ window.__ModuleLoader__.load({
       const dbTypes = Array.isArray(data?.dbTypes) && data.dbTypes.length > 0 ? data.dbTypes : ['kingbase', 'postgres', 'mysql']
       const configured = Boolean(data?.database?.configured)
       const syncMode = data?.sync?.mode || 'local'
+      const tableSelectKey = table => `${String(table.schema || '').toLowerCase()}.${String(table.name || '').toLowerCase()}`
+      // Only count selections that still exist (after refresh / delete / reload).
+      const selectedTables = tables.filter(table => selected.has(tableSelectKey(table)))
+      const selectedCount = selectedTables.length
+      const allFilteredSelected = filtered.length > 0 && filtered.every(table => selected.has(tableSelectKey(table)))
 
       function buildDbPayload() {
         const payload = {
@@ -3705,6 +3712,49 @@ window.__ModuleLoader__.load({
           else setNotice({ tone: 'error', text: actionError.message || '操作失败。' })
         } finally {
           abortRef.current = null
+          setBusy('')
+        }
+      }
+
+      async function refreshFromDb(targets) {
+        if (!workspace || busy) return
+        const list = (Array.isArray(targets) ? targets : []).filter(item => item?.name)
+        if (list.length === 0) {
+          setNotice({ tone: 'error', text: '先勾选要查库更新的表，或直接用每行右侧的「查库更新」。' })
+          return
+        }
+        if (!configured) {
+          setDbOpen(true)
+          setNotice({ tone: 'error', text: '还没有配置当前项目的数据库连接，先在下面填好并保存，再点「查库更新」。' })
+          return
+        }
+        setBusy('refresh')
+        setNotice(null)
+        setError('')
+        try {
+          const result = await api('/common-tables/refresh', {
+            workspace,
+            tables: list.map(item => ({ name: item.name, schema: item.schema || '' })),
+          })
+          setData(current => (current ? { ...current, tables: result.tables, updatedAt: result.updatedAt, path: result.path, sync: result.sync } : current))
+          const summary = result.summary || {}
+          const parts = [`已按数据库 ${result.dbLabel || ''} 更新 ${summary.refreshed ?? 0} 张表的结构`]
+          if (summary.added > 0) parts.push(`新增 ${summary.added} 张`)
+          if (Array.isArray(result.missing) && result.missing.length > 0) {
+            parts.push(`数据库里没找到：${result.missing.join('、')}（这些表未更新）`)
+          }
+          if (result.sync?.mode === 'git') parts.push(result.sync.pending ? '约 30 秒后自动提交到 Git' : '已保存，可到设置里立即同步')
+          else parts.push('当前为本地存储，未同步到 Git')
+          setNotice({ tone: result.missing?.length ? 'error' : 'ok', text: parts.join('；') })
+          setSelected(current => {
+            const next = new Set(current)
+            for (const item of list) next.delete(tableSelectKey(item))
+            return next
+          })
+        } catch (refreshError) {
+          if (refreshError?.name === 'AbortError') setNotice({ tone: 'error', text: '已取消。' })
+          else setNotice({ tone: 'error', text: refreshError.message || '查库更新失败。' })
+        } finally {
           setBusy('')
         }
       }
@@ -3829,8 +3879,26 @@ window.__ModuleLoader__.load({
         const key = `${String(table.schema || '').toLowerCase()}.${String(table.name || '').toLowerCase()}`
         const open = expanded.has(key)
         const columns = Array.isArray(table.columns) ? table.columns : []
-        return h('article', { className: 'cc-common-item' + (open ? ' is-open' : ''), key },
+        return h('article', { className: 'cc-common-item' + (open ? ' is-open' : '') + (selected.has(key) ? ' is-selected' : ''), key },
           h('div', { className: 'cc-common-itemhead' },
+            h('input', {
+              type: 'checkbox',
+              className: 'cc-common-check',
+              checked: selected.has(key),
+              disabled: Boolean(busy),
+              'aria-label': `选择表 ${table.name}`,
+              title: '勾选后可批量查库更新',
+              onClick: event => event.stopPropagation(),
+              onChange: event => {
+                const checked = event.target.checked
+                setSelected(current => {
+                  const next = new Set(current)
+                  if (checked) next.add(key)
+                  else next.delete(key)
+                  return next
+                })
+              },
+            }),
             h('button', {
               type: 'button',
               className: 'cc-common-toggle',
@@ -3852,7 +3920,14 @@ window.__ModuleLoader__.load({
               COMMON_TABLE_SOURCE_LABELS[table.source] || '手动'),
             h('span', { className: 'cc-common-colcount' }, `${columns.length} 列`),
             h('div', { className: 'cc-common-itemactions' },
-              h('button', { type: 'button', className: 'cc-link-button', onClick: () => openEditor(table) }, '编辑'),
+              h('button', {
+                type: 'button',
+                className: 'cc-link-button',
+                disabled: Boolean(busy),
+                onClick: () => { void refreshFromDb([table]) },
+                title: '从当前项目的数据库重新读取这张表的字段结构并保存（保留已有 AI 业务说明）',
+              }, busy === 'refresh' ? '更新中…' : '查库更新'),
+              h('button', { type: 'button', className: 'cc-link-button', disabled: Boolean(busy), onClick: () => openEditor(table) }, '编辑'),
               h('button', { type: 'button', className: 'cc-link-button is-danger', onClick: () => { void deleteTable(table) } }, '删除'))),
           table.aiDescription || table.comment
             ? h('p', { className: 'cc-common-desc' },
@@ -3933,6 +4008,38 @@ window.__ModuleLoader__.load({
             title: '手动触发：扫描项目实体类模拟表结构；同名表以数据库中的结构为准',
           }, busy === 'scan' ? '检索实体类中…' : '检索代码'),
           busy ? h(Button, { size: 'sm', onClick: () => { abortRef.current?.abort() } }, '取消') : null,
+          h(Button, {
+            size: 'sm',
+            disabled: !workspace || Boolean(busy) || filtered.length === 0,
+            onClick: () => setSelected(current => {
+              const next = new Set(current)
+              for (const table of filtered) {
+                const key = tableSelectKey(table)
+                if (allFilteredSelected) next.delete(key)
+                else next.add(key)
+              }
+              return next
+            }),
+            title: allFilteredSelected ? '取消选择当前筛选出的表' : '选中当前筛选出的全部表',
+          }, allFilteredSelected ? '取消全选' : `全选${keyword ? '当前' : ''}`),
+          selectedCount > 0
+            ? h(Button, {
+              size: 'sm',
+              disabled: Boolean(busy),
+              onClick: () => setSelected(new Set()),
+              title: '清除已勾选的表',
+            }, '清除选择')
+            : null,
+          h(Button, {
+            size: 'sm',
+            icon: 'refresh',
+            disabled: !workspace || Boolean(busy) || selectedCount === 0,
+            onClick: () => { void refreshFromDb(selectedTables) },
+            title: '手动触发：从当前项目的数据库重新读取所选表的字段结构并保存；保留已有 AI 业务说明',
+          }, busy === 'refresh' ? '查库更新中…' : `查库更新${selectedCount ? `（${selectedCount}）` : ''}`),
+          selectedCount > 0
+            ? h('span', { className: 'cc-common-selectinfo' }, `已选 ${selectedCount} 张`)
+            : null,
           h('span', { className: 'cc-common-toolbar-gap' }),
           h(Button, {
             size: 'sm',
@@ -4052,7 +4159,7 @@ window.__ModuleLoader__.load({
                 h('span', null, dbTest.message))
               : null,
             h('p', { className: 'cc-config-help' },
-              '「链接数据库」按使用频率取前 100 张表（MySQL 按数据行数排序），调用当前 DSH 模型分析业务用途后合并保存；「检索代码」按实体类模拟表结构，同名表始终以数据库结构为准。两种获取都只在你点击按钮时执行。'))
+              '「链接数据库」按使用频率取前 100 张表（MySQL 按数据行数排序），调用当前 DSH 模型分析业务用途后合并保存；「检索代码」按实体类模拟表结构，同名表始终以数据库结构为准；「查库更新」只重读已选表的字段结构（表里新增/改名的字段会同步过来，已有 AI 业务说明保留）。三种操作都只在你点击按钮时执行。'))
           : null,
 
         editor
@@ -14648,6 +14755,10 @@ window.__ModuleLoader__.load({
       .cc-common-list { display: flex; flex-direction: column; gap: 8px; }
       .cc-common-item { border: 1px solid var(--cc-line); border-radius: 11px; background: var(--cc-raised); padding: 9px 11px; display: flex; flex-direction: column; gap: 6px; }
       .cc-common-item.is-open { border-color: color-mix(in srgb, var(--cc-accent) 35%, var(--cc-line)); }
+      .cc-common-item.is-selected { border-color: color-mix(in srgb, var(--cc-accent) 45%, var(--cc-line)); background: color-mix(in srgb, var(--cc-accent) 4%, var(--cc-raised)); }
+      .cc-common-check { width: 14px; height: 14px; flex: none; margin: 0 2px 0 0; accent-color: var(--cc-accent); cursor: pointer; }
+      .cc-common-check:disabled { cursor: default; opacity: .6; }
+      .cc-common-selectinfo { font-size: 11.5px; font-weight: 650; color: var(--cc-accent); white-space: nowrap; }
       .cc-common-itemhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .cc-common-toggle { appearance: none; border: 0; background: transparent; padding: 0; display: inline-flex; align-items: center; gap: 5px; color: var(--cc-ink); cursor: pointer; font: inherit; min-width: 0; }
       .cc-common-chev { color: var(--cc-muted); transition: transform .15s ease; }

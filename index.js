@@ -459,6 +459,14 @@ export function apply(ctx, config = {}) {
     return json(await service.scanCodeTables({ workspace: body.workspace }, request.signal))
   })
 
+  route('/common-tables/refresh', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.refreshCommonTables({
+      workspace: body.workspace,
+      tables: body.tables,
+    }))
+  })
+
   route('/common-tables/database', 'GET', async request => {
     const workspace = new URL(request.url, 'http://localhost').searchParams.get('workspace') || ''
     return json(await service.databaseConfig({ workspace }))

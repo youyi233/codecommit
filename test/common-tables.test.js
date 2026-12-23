@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { createServer } from 'node:net'
 import { createConfigStore } from '../lib/config.js'
 import { createCodeCommitService } from '../lib/service.js'
-import { createDatabaseConfigStore, normalizeDbConfig, publicDbConfig } from '../lib/database.js'
+import { createDatabaseConfigStore, introspectSelectedTables, normalizeDbConfig, publicDbConfig } from '../lib/database.js'
 import { normalizeStorageSettings, resolveCommonTablesPath } from '../lib/config-sync.js'
 import {
   mergeIncomingTables,
@@ -292,6 +293,169 @@ test('service common tables: manual save, database precedence, git sync in separ
     await assert.rejects(service.linkDatabaseTables({ workspace }), error => error.code === 'DB_NOT_CONFIGURED')
     await assert.rejects(service.saveCommonTable({ workspace, table: { name: '' } }), error => error.code === 'INVALID_TABLE_NAME')
   } finally {
+    await removeDir(root)
+  }
+})
+
+// ---- fake MySQL server (mysql_native_password + text result sets) ----------
+
+function lenEncString(value) {
+  const bytes = Buffer.from(String(value), 'utf8')
+  return Buffer.concat([Buffer.from([bytes.length & 0xff]), bytes])
+}
+
+function mysqlPacket(seq, payload) {
+  const head = Buffer.alloc(4)
+  head.writeUIntLE(payload.length, 0, 3)
+  head[3] = seq & 0xff
+  return Buffer.concat([head, payload])
+}
+
+async function startFakeMysql() {
+  const queries = []
+  const seed = Buffer.from('0123456789abcdefghij')
+  const handshake = Buffer.concat([
+    Buffer.from([0x0a]),
+    Buffer.from('8.0.0-fake\0', 'utf8'),
+    Buffer.from([1, 0, 0, 0]),
+    seed.subarray(0, 8),
+    Buffer.from([0x00]),
+    Buffer.from([0x82, 0xa2]),
+    Buffer.from([45]),
+    Buffer.from([0x02, 0x00]),
+    Buffer.from([0x0f, 0x80]),
+    Buffer.from([21]),
+    Buffer.alloc(10),
+    Buffer.concat([seed.subarray(8, 20), Buffer.from([0x00])]),
+    Buffer.from('mysql_native_password\0', 'utf8'),
+  ])
+  const server = createServer(socket => {
+    let buffer = Buffer.alloc(0)
+    let authed = false
+    const send = (seq, payload) => socket.write(mysqlPacket(seq, payload))
+    const sendResult = (columns, rows) => {
+      let seq = 1
+      send(seq++, Buffer.from([columns.length]))
+      for (const name of columns) {
+        send(seq++, Buffer.concat([
+          lenEncString('def'), lenEncString(''), lenEncString(''), lenEncString(''), lenEncString(name), lenEncString(''),
+          Buffer.from([0x0c]),
+          Buffer.alloc(12),
+        ]))
+      }
+      send(seq++, Buffer.from([0xfe, 0x00, 0x00, 0x02, 0x00]))
+      for (const row of rows) {
+        send(seq++, Buffer.concat(row.map(value => (value === null ? Buffer.from([0xfb]) : lenEncString(value)))))
+      }
+      send(seq++, Buffer.from([0xfe, 0x00, 0x00, 0x02, 0x00]))
+    }
+    send(0, handshake)
+    socket.on('data', chunk => {
+      buffer = Buffer.concat([buffer, chunk])
+      while (buffer.length >= 4) {
+        const size = buffer.readUIntLE(0, 3)
+        if (buffer.length < 4 + size) break
+        const payload = buffer.subarray(4, 4 + size)
+        buffer = buffer.subarray(4 + size)
+        if (!authed) {
+          authed = true
+          send(2, Buffer.from([0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]))
+          continue
+        }
+        if (payload[0] === 0x01) {
+          socket.end()
+          continue
+        }
+        if (payload[0] !== 0x03) continue
+        const sql = payload.subarray(1).toString('utf8')
+        queries.push(sql)
+        if (sql.includes('information_schema.COLUMNS')) {
+          sendResult(['TABLE_SCHEMA', 'TABLE_NAME', 'COLUMN_NAME', 'COLUMN_TYPE', 'IS_NULLABLE', 'COLUMN_COMMENT'], [
+            ['mall', 'mall_order', 'id', 'bigint', 'NO', '主键'],
+            ['mall', 'mall_order', 'order_no', 'varchar(64)', 'YES', '订单号'],
+          ])
+        } else if (sql.includes('information_schema.TABLES')) {
+          sendResult(['TABLE_SCHEMA', 'TABLE_NAME', 'TABLE_COMMENT'], [['mall', 'mall_order', '订单主表']])
+        } else {
+          send(1, Buffer.from([0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]))
+        }
+      }
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  return {
+    port: server.address().port,
+    queries,
+    close: () => new Promise(resolve => server.close(resolve)),
+  }
+}
+
+test('introspectSelectedTables reads live columns and reports missing tables', async () => {
+  const fake = await startFakeMysql()
+  try {
+    const result = await introspectSelectedTables({
+      type: 'mysql', host: '127.0.0.1', port: String(fake.port), database: 'mall', user: 'tester', password: 'secret',
+    }, [{ name: 'mall_order', schema: 'mall' }, { name: 'ghost_table', schema: 'mall' }])
+    assert.equal(result.tables.length, 1)
+    const table = result.tables[0]
+    assert.equal(table.name, 'mall_order')
+    assert.equal(table.source, 'database')
+    assert.equal(table.comment, '订单主表')
+    assert.deepEqual(table.columns.map(column => column.name), ['id', 'order_no'])
+    assert.equal(table.columns[1].comment, '订单号')
+    assert.deepEqual(result.missing, ['ghost_table'])
+    assert.ok(fake.queries.some(sql => sql.includes('mall_order') && sql.includes('ghost_table')))
+  } finally {
+    await fake.close()
+  }
+})
+
+test('service refreshCommonTables updates selected tables from database and keeps AI notes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-refresh-'))
+  const fake = await startFakeMysql()
+  try {
+    const workspace = join(root, 'workspace')
+    await mkdir(workspace, { recursive: true })
+    const service = createCodeCommitService({
+      ctx: serviceContext(workspace),
+      options: {
+        configPath: join(root, 'local', 'config.json'),
+        databasesPath: join(root, 'local', 'databases.json'),
+        preferenceSyncDelayMs: 60_000,
+      },
+    })
+    await service.saveCommonTable({
+      workspace,
+      table: {
+        name: 'mall_order',
+        schema: 'mall',
+        comment: '旧注释',
+        aiDescription: '订单主表业务说明',
+        columns: [{ name: 'old_col', type: 'varchar(10)' }],
+      },
+    })
+    await service.saveCommonTable({ workspace, table: { name: 'keep_me', schema: 'mall', columns: [] } })
+    await assert.rejects(service.refreshCommonTables({ workspace, tables: [{ name: 'mall_order' }] }), error => error.code === 'DB_NOT_CONFIGURED')
+    await service.saveProjectDatabase({
+      workspace,
+      config: { type: 'mysql', host: '127.0.0.1', port: String(fake.port), database: 'mall', user: 'tester', password: 'secret' },
+    })
+    await assert.rejects(service.refreshCommonTables({ workspace, tables: [] }), error => error.code === 'NO_TABLES_SELECTED')
+
+    const result = await service.refreshCommonTables({
+      workspace,
+      tables: [{ name: 'mall_order', schema: 'mall' }, { name: 'ghost_table', schema: 'mall' }],
+    })
+    assert.equal(result.summary.refreshed, 1)
+    assert.deepEqual(result.missing, ['ghost_table'])
+    const refreshed = result.tables.find(table => table.name === 'mall_order')
+    assert.equal(refreshed.source, 'database')
+    assert.equal(refreshed.comment, '订单主表')
+    assert.equal(refreshed.aiDescription, '订单主表业务说明')
+    assert.deepEqual(refreshed.columns.map(column => column.name), ['id', 'order_no'])
+    assert.ok(result.tables.some(table => table.name === 'keep_me'))
+  } finally {
+    await fake.close()
     await removeDir(root)
   }
 })
