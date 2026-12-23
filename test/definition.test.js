@@ -36,6 +36,19 @@ async function makeRepo() {
     '',
   ].join('\n'), 'utf8')
   await writeFile(join(root, 'src', 'SpecialThing.java'), '// no class declaration\n', 'utf8')
+  // Windows working copies keep CRLF, and `git grep` echoes the CR before the
+  // newline; every match must still be parsed.
+  await writeFile(join(root, 'src', 'WindowsStyle.java'), [
+    'class WindowsStyle {',
+    '  void call() {',
+    '    helper();',
+    '  }',
+    '  void helper() {',
+    '    return;',
+    '  }',
+    '}',
+    '',
+  ].join('\r\n'), 'utf8')
   git(root, 'add', '--', 'src')
   git(root, 'commit', '-m', 'initial')
   return root
@@ -76,6 +89,24 @@ test('finds class, method, and field definitions in a Java repository', async ()
     assert.equal(field.definitions[0].path, 'src/Config.java')
     assert.equal(field.definitions[0].line, 3)
     assert.equal(field.definitions[0].kind, 'field')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('finds declarations in CRLF files', async () => {
+  const root = await makeRepo()
+  try {
+    const result = await findDefinitions({
+      repos: [{ path: root, kind: 'git' }],
+      currentRepo: root,
+      currentPath: 'src/WindowsStyle.java',
+      line: 3,
+      word: 'helper',
+    })
+    assert.equal(result.definitions[0].path, 'src/WindowsStyle.java')
+    assert.equal(result.definitions[0].line, 5)
+    assert.equal(result.definitions[0].kind, 'method')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

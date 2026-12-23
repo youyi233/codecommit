@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.81.0] - 2026-12-23
+
+### Added
+
+- **代码查看支持鼠标侧键返回**：文件查看器里按鼠标侧键（返回键 / X1）现在和标题栏「← 返回」一致，回到 Ctrl+点击跳转前的位置，并阻止浏览器/外壳把侧键当成页面后退直接退出去。
+
+### Fixed
+
+- **Ctrl+左键点击方法无法定位声明**：修复两个问题：
+  - Windows 下 Java 等 CRLF 文件里，`git grep` 输出行尾带 `\r`，解析正则把整行都丢掉了，导致定义查找返回空；现在先去掉行尾 `\r` 再解析。
+  - 同类里的方法声明被其他模块/测试里的同名方法（如测试覆写）拖累成「多个候选」，只显示候选列表而不跳转；现在点击的标识符若在当前打开的文件中有声明，直接跳到该类/方法声明处，同名重载再按调用处的实参个数区分。同文件没有声明时才回到原来的候选列表。
+  - 顺带修复接口方法 / 包级私有方法（无 `public` 等修饰符、返回泛型或数组）的 grep 正则字符类写法在 POSIX 下匹配不到的问题。
+
 ## [1.80.0] - 2026-12-23
 
 ### Added

@@ -390,6 +390,77 @@ window.__ModuleLoader__.load({
     }
     // #endregion repo-sort
 
+    // #region definition-pick
+    // Ctrl+click should land on the declaration the user means. A declaration
+    // in the file already open (same class) wins over same-named methods in
+    // other modules/tests; overloads in that file are narrowed by the argument
+    // count at the click site.
+    function definitionViewerPath(value) {
+      return String(value || '').replace(/\\/g, '/')
+    }
+
+    function definitionArity(text, word) {
+      const source = String(text || '')
+      const name = String(word || '')
+      if (!name) return -1
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const pattern = new RegExp(`(^|[^A-Za-z0-9_$])${escaped}\\s*\\(`, 'g')
+      let match
+      while ((match = pattern.exec(source))) {
+        const open = match.index + match[0].length - 1
+        let depth = 0
+        let commas = 0
+        let hasValue = false
+        for (let index = open; index < source.length; index += 1) {
+          const char = source[index]
+          if (char === '(') {
+            depth += 1
+          } else if (char === ')') {
+            depth -= 1
+            if (depth === 0) return hasValue ? commas + 1 : 0
+          } else if (depth === 1) {
+            if (char === ',') commas += 1
+            else if (!/\s/.test(char)) hasValue = true
+          }
+        }
+      }
+      return -1
+    }
+
+    function sameDefinitionFile(definition, context) {
+      if (!definition) return false
+      if (definitionViewerPath(definition.repo) !== definitionViewerPath(context.repo)) return false
+      if (definitionViewerPath(definition.path) !== definitionViewerPath(context.path)) return false
+      if (context.jar) {
+        return definition.jar === context.jar && definition.jarEntry === context.jarEntry
+      }
+      return true
+    }
+
+    function pickDirectDefinition(definitions, context = {}) {
+      const list = Array.isArray(definitions) ? definitions.filter(Boolean) : []
+      if (list.length === 0) return null
+      if (list.length === 1) return list[0]
+      const top = list[0]
+      const sameFile = list.filter(item => sameDefinitionFile(item, context))
+      if (sameFile.length > 0) {
+        if (sameFile.length === 1) return sameFile[0]
+        const word = context.word || ''
+        const methods = sameFile.filter(item => item.kind === 'method' || item.kind === 'function')
+        let pool = methods.length > 0 ? methods : sameFile
+        const arity = definitionArity(context.lineText, word)
+        if (arity >= 0) {
+          const matching = pool.filter(item => definitionArity(item.preview, word) === arity)
+          if (matching.length > 0) pool = matching
+        }
+        return pool.includes(top) ? top : pool[0]
+      }
+      const sameKind = list.filter(item => item.kind === top.kind)
+      if ((top.kind === 'class' || top.kind === 'field') && sameKind.length === 1) return top
+      return null
+    }
+    // #endregion definition-pick
+
     function freshnessOf(mtime) {
       const time = Number(mtime) || 0
       if (!time) return FRESH_OLD
@@ -10871,6 +10942,32 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('keydown', onKey)
       }, [canBack, onBack])
 
+      // Mouse side buttons (X1 = button 3) are "back" in browsers. Swallow the
+      // event so the webview does not navigate away and drive the same
+      // navigation stack as the "← 返回" button.
+      useEffect(() => {
+        const isBackButton = event => event.button === 3
+        const swallow = event => {
+          if (!isBackButton(event)) return
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        const goBack = event => {
+          if (!isBackButton(event)) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (canBack && typeof onBack === 'function') onBack()
+        }
+        window.addEventListener('mousedown', swallow, true)
+        window.addEventListener('mouseup', goBack, true)
+        window.addEventListener('auxclick', swallow, true)
+        return () => {
+          window.removeEventListener('mousedown', swallow, true)
+          window.removeEventListener('mouseup', goBack, true)
+          window.removeEventListener('auxclick', swallow, true)
+        }
+      }, [canBack, onBack])
+
       useEffect(() => {
         let active = true
         // A switch to another plugin unmounts the viewer. Restore an unsaved
@@ -10981,12 +11078,16 @@ window.__ModuleLoader__.load({
             word,
             lineText: lineText || '',
           })
-          const top = result.definitions[0]
-          const sameKind = top ? result.definitions.filter(item => item.kind === top.kind) : []
-          const direct = result.definitions.length === 1
-            || (top && (top.kind === 'class' || top.kind === 'field') && sameKind.length === 1)
+          const direct = pickDirectDefinition(result.definitions, {
+            repo: state.repo,
+            path: jarMode ? (state.virtualPath || state.path) : state.path,
+            jar: jarMode ? state.jar : '',
+            jarEntry: jarMode ? state.jarEntry : '',
+            word,
+            lineText: lineText || '',
+          })
           if (direct) {
-            onJump(result.definitions[0])
+            onJump(direct)
             setLookup(null)
             return
           }
@@ -11085,7 +11186,7 @@ window.__ModuleLoader__.load({
               canBack ? h(Button, {
                 size: 'sm',
                 onClick: onBack,
-                title: '回到跳转前的位置（Alt+←）',
+                title: '回到跳转前的位置（Alt+← / 鼠标侧键返回）',
               }, '← 返回') : null,
               editing ? null : h('button', {
                 type: 'button',
