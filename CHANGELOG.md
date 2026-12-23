@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.80.0] - 2026-12-23
+
+### Added
+
+- **设置页支持查看和切换 AI 模型**：新增「AI 模型」卡片，展示 DSH 当前默认模型（提供方 / 模型 / 推理强度）以及所有可用提供方和模型列表，可直接下拉切换并保存。切换写入 DSH 的 `agentDefaultModel` 默认选择，插件里的 AI 写提交说明（单个 / 批量）、AI 合并冲突、页面模拟 AI 模拟数据立即跟随新模型；提供方模型列表读取失败会显示原因，无法持久化的部署会明确提示而不是假装成功。
+- 新增路由 `GET /ai/models`、`POST /ai/model`，服务方法 `aiModelCatalog()` / `setAiModel()`。
+
 ## [1.79.3] - 2026-12-23
 
 ### Changed

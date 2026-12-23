@@ -5748,6 +5748,12 @@ window.__ModuleLoader__.load({
       const [syncing, setSyncing] = useState(false)
       const [testResult, setTestResult] = useRemembered('config.testResult', null)
       const [saveNotice, setSaveNotice] = useRemembered('config.saveNotice', null)
+      const [aiCatalog, setAiCatalog] = useRemembered('config.aiCatalog', null)
+      const [aiProvider, setAiProvider] = useRemembered('config.aiProvider', '')
+      const [aiModel, setAiModel] = useRemembered('config.aiModel', '')
+      const [aiLoading, setAiLoading] = useState(false)
+      const [aiSaving, setAiSaving] = useState(false)
+      const [aiNotice, setAiNotice] = useRemembered('config.aiNotice', null)
 
       useEffect(() => {
         // Unsaved Maven settings / storage edits survive switching to another
@@ -5778,6 +5784,61 @@ window.__ModuleLoader__.load({
           .finally(() => { if (active) setLoading(false) })
         return () => { active = false }
       }, [workspace])
+
+      // Global model selection: independent from the Maven config above and
+      // shared by every AI feature of the plugin (commit messages, conflict
+      // suggestions, page-sim mock data).
+      async function loadAiModels() {
+        setAiLoading(true)
+        try {
+          const result = await api('/ai/models')
+          setAiCatalog(result)
+          const current = result?.current || {}
+          const provider = current.provider || result?.providers?.[0]?.id || ''
+          const models = result?.providers?.find(item => item.id === provider)?.models || []
+          const model = current.provider === provider && current.model
+            ? current.model
+            : (models[0]?.id || current.model || '')
+          setAiProvider(provider)
+          setAiModel(model)
+          setAiNotice(null)
+        } catch (modelError) {
+          setAiNotice({ tone: 'bad', text: `读取模型列表失败：${modelError.message}` })
+        } finally {
+          setAiLoading(false)
+        }
+      }
+
+      useEffect(() => {
+        void loadAiModels()
+      }, [])
+
+      function pickAiProvider(nextProvider) {
+        setAiProvider(nextProvider)
+        const models = aiCatalog?.providers?.find(item => item.id === nextProvider)?.models || []
+        setAiModel(current => (models.some(item => item.id === current) ? current : (models[0]?.id || '')))
+        setAiNotice(null)
+      }
+
+      async function switchAiModel() {
+        if (aiSaving || !aiProvider || !aiModel) return
+        setAiSaving(true)
+        setAiNotice(null)
+        try {
+          const result = await api('/ai/model', { provider: aiProvider, model: aiModel })
+          setAiCatalog(result)
+          setAiProvider(result?.current?.provider || aiProvider)
+          setAiModel(result?.current?.model || aiModel)
+          setAiNotice({
+            tone: 'ok',
+            text: `已切换到 ${result?.current?.provider}/${result?.current?.model}，后续 AI 写提交说明、解决冲突、模拟数据都会用这个模型。`,
+          })
+        } catch (modelError) {
+          setAiNotice({ tone: 'bad', text: modelError.message })
+        } finally {
+          setAiSaving(false)
+        }
+      }
 
       function setGlobalField(key, value) {
         setGlobalValues(current => ({ ...current, [key]: value }))
@@ -6066,6 +6127,68 @@ window.__ModuleLoader__.load({
             candidate.localRepository || '无本地仓库',
             candidate.remoteRepository ? ` · ${candidate.remoteRepository}` : '',
             candidate.kind === 'maven-wrapper' ? ' · Maven Wrapper' : '')))) : null,
+        (() => {
+          const providers = Array.isArray(aiCatalog?.providers) ? aiCatalog.providers : []
+          const providerEntry = providers.find(item => item.id === aiProvider) || null
+          const models = Array.isArray(providerEntry?.models) ? providerEntry.models : []
+          const current = aiCatalog?.current || null
+          const currentLabel = current
+            ? `${current.provider}/${current.model}${current.reasoningEffort ? `（推理强度 ${current.reasoningEffort}）` : ''}`
+            : ''
+          const dirty = Boolean(aiProvider && aiModel && (!current || current.provider !== aiProvider || current.model !== aiModel))
+          return h('section', { className: 'cc-config-card cc-ai-model-card' },
+            h('div', { className: 'cc-config-section-head' },
+              h('h3', null, 'AI 模型'),
+              h('span', {
+                className: 'cc-storage-badge',
+                'data-tone': aiCatalog ? (aiCatalog.ai ? 'ok' : 'warn') : 'muted',
+                title: aiCatalog?.ai ? 'AI 功能可用' : '未检测到可用的默认模型或 LLM 服务',
+              }, aiCatalog ? (aiCatalog.ai ? 'AI 可用' : 'AI 不可用') : (aiLoading ? '读取中…' : '未知'))),
+            h('p', { className: 'cc-config-help' },
+              '插件里的 AI 写提交说明、冲突解决建议、页面模拟模拟数据都使用 DSH 的默认模型。这里可以查看当前模型并切换；修改的是 DSH 全局默认模型，之后新建的会话也生效。'),
+            h('div', { className: 'cc-ai-model-current' },
+              h(Icon, { name: 'sparkle', size: 14 }),
+              h('span', null, '当前默认模型：'),
+              h('strong', null, currentLabel || '未设置'),
+              current?.reasoningEffort ? h('span', { className: 'cc-muted' }, `推理强度 ${current.reasoningEffort}`) : null),
+            aiLoading && !aiCatalog
+              ? h('div', { className: 'cc-ai-model-empty' }, h(Spinner, { label: '读取可用模型…' }))
+              : !aiCatalog
+                ? h('div', { className: 'cc-ai-model-empty' },
+                  h('span', { className: 'cc-muted' }, '暂时拿不到模型列表。'),
+                  h(Button, { size: 'sm', icon: 'refresh', onClick: loadAiModels, disabled: aiLoading }, aiLoading ? '读取中…' : '重试'))
+                : providers.length === 0
+                  ? h('div', { className: 'cc-ai-model-empty' }, h('span', { className: 'cc-muted' }, 'DSH 没有返回可选模型，请先在 DSH 设置里配置模型提供方。'))
+                  : h('div', { className: 'cc-ai-model-picker' },
+                    h('label', { className: 'cc-ai-model-field' },
+                      h('span', null, '提供方'),
+                      h('select', {
+                        value: aiProvider,
+                        onChange: event => pickAiProvider(event.target.value),
+                        'aria-label': '选择模型提供方',
+                      }, providers.map(item => h('option', { key: item.id, value: item.id }, item.label && item.label !== item.id ? `${item.label}（${item.id}）` : item.id)))),
+                    h('label', { className: 'cc-ai-model-field' },
+                      h('span', null, '模型'),
+                      h('select', {
+                        value: aiModel,
+                        onChange: event => { setAiModel(event.target.value); setAiNotice(null) },
+                        'aria-label': '选择模型',
+                        disabled: models.length === 0,
+                      }, models.length === 0
+                        ? h('option', { value: '' }, providerEntry?.error ? `模型列表读取失败：${providerEntry.error}` : '没有可选模型')
+                        : models.map(item => h('option', { key: item.id, value: item.id }, item.label && item.label !== item.id ? `${item.label}（${item.id}）` : item.id)))),
+                    h(Button, {
+                      size: 'sm',
+                      tone: dirty ? 'primary' : undefined,
+                      icon: 'sparkle',
+                      onClick: switchAiModel,
+                      disabled: aiSaving || !aiProvider || !aiModel || !dirty,
+                    }, aiSaving ? '切换中…' : (dirty ? '切换模型' : '当前模型'))),
+            providerEntry?.error ? h('div', { className: 'cc-ai-model-warn' }, h(Icon, { name: 'alert', size: 13 }), h('span', null, `该提供方的模型列表读取失败：${providerEntry.error}`)) : null,
+            aiNotice ? h('div', { className: `cc-ai-model-note is-${aiNotice.tone}` },
+              h(Icon, { name: aiNotice.tone === 'ok' ? 'check' : 'alert', size: 13 }),
+              h('span', null, aiNotice.text)) : null)
+        })(),
         h('section', { className: 'cc-config-card' },
           h('div', { className: 'cc-config-section-head' },
             h('h3', null, '默认配置'),
@@ -13725,6 +13848,20 @@ window.__ModuleLoader__.load({
       .cc-storage-badge[data-tone=ok] { color: var(--cc-ok); border-color: color-mix(in srgb, var(--cc-ok) 35%, var(--cc-line)); background: var(--cc-ok-soft); }
       .cc-storage-badge[data-tone=warn] { color: var(--cc-warn); border-color: color-mix(in srgb, var(--cc-warn) 40%, var(--cc-line)); background: var(--cc-warn-soft); }
       .cc-storage-badge[data-tone=bad] { color: var(--cc-danger); border-color: color-mix(in srgb, var(--cc-danger) 35%, var(--cc-line)); background: var(--cc-danger-soft); }
+      .cc-ai-model-current { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--cc-accent) 25%, var(--cc-line)); border-radius: 8px; background: var(--cc-accent-soft); color: var(--cc-accent); font-size: 11.5px; }
+      .cc-ai-model-current strong { color: var(--cc-ink); font-weight: 650; }
+      .cc-ai-model-current .cc-muted { color: var(--cc-muted); }
+      .cc-ai-model-picker { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto; gap: 10px; align-items: end; }
+      .cc-ai-model-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+      .cc-ai-model-field > span { font-size: 11px; font-weight: 650; color: var(--cc-faint); }
+      .cc-ai-model-field select { width: 100%; height: 32px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); color: var(--cc-ink); padding: 0 8px; outline: none; font-size: 12px; }
+      .cc-ai-model-field select:focus { border-color: var(--cc-accent); box-shadow: 0 0 0 2px var(--cc-accent-soft); }
+      .cc-ai-model-field select:disabled { opacity: .6; }
+      .cc-ai-model-empty { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; }
+      .cc-ai-model-warn { display: flex; align-items: center; gap: 6px; color: var(--cc-warn); font-size: 11px; }
+      .cc-ai-model-note { display: flex; align-items: center; gap: 7px; padding: 8px 10px; border: 1px solid var(--cc-line); border-radius: 8px; font-size: 11.5px; overflow-wrap: anywhere; }
+      .cc-ai-model-note.is-ok { border-color: color-mix(in srgb, var(--cc-ok) 35%, var(--cc-line)); background: var(--cc-ok-soft); color: var(--cc-ok); }
+      .cc-ai-model-note.is-bad { border-color: color-mix(in srgb, var(--cc-danger) 35%, var(--cc-line)); background: var(--cc-danger-soft); color: var(--cc-danger); }
       .cc-config-help { margin: 0; color: var(--cc-muted); font-size: 11.5px; line-height: 1.55; }
       .cc-config-save-note { display: flex; align-items: center; gap: 7px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--cc-accent) 30%, var(--cc-line)); border-radius: 8px; background: var(--cc-accent-soft); color: var(--cc-accent); font-size: 11.5px; overflow-wrap: anywhere; }
       .cc-config-save-note.is-ok { border-color: color-mix(in srgb, var(--cc-ok) 35%, var(--cc-line)); background: var(--cc-ok-soft); color: var(--cc-ok); }
@@ -14673,6 +14810,8 @@ window.__ModuleLoader__.load({
         .cc-view-tabs { order: 3; flex: 1 1 100%; justify-content: center; }
         .cc-search-hints { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .cc-config-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .cc-ai-model-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .cc-ai-model-picker > button { grid-column: 1 / -1; justify-self: start; }
       }
       @media (max-width: 760px) {
         .cc-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(128px, 30%) minmax(0, 1fr); }
@@ -14705,6 +14844,8 @@ window.__ModuleLoader__.load({
         .cc-batch-commit { position: static; }
         .cc-config { padding: 12px 12px 28px; }
         .cc-config-grid { grid-template-columns: minmax(0, 1fr); }
+        .cc-ai-model-picker { grid-template-columns: minmax(0, 1fr); }
+        .cc-ai-model-picker > button { grid-column: auto; }
         .cc-config-span2 { grid-column: auto; }
         .cc-maven-grid { grid-template-columns: minmax(0, 1fr); }
         .cc-maven-card { width: 96%; height: 88vh; }

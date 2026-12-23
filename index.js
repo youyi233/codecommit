@@ -281,6 +281,13 @@ export function apply(ctx, config = {}) {
 
   route('/health', 'GET', async () => json(await service.health()))
 
+  route('/ai/models', 'GET', async () => json(await service.aiModelCatalog()))
+
+  route('/ai/model', 'POST', async request => {
+    const body = await readJson(request)
+    return json(await service.setAiModel({ provider: body.provider, model: body.model }))
+  })
+
   route('/workspaces', 'GET', async () => json({
     workspaces: await service.listWorkspaces(),
   }))
