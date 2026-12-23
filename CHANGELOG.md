@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.79.2] - 2026-12-23
+
+### Changed
+
+- **仓库列表排序：有改动的仓库优先排前面**：左侧仓库列表和批量提交面板里的仓库现在按改动量排序——有本地改动（含冲突）的仓库置顶，按改动文件数从多到少排，没有改动的仓库保持原来的路径顺序。找要提交的仓库不用再往下翻。
+
 ## [1.79.1] - 2026-12-23
 
 ### Fixed

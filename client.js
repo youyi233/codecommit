@@ -362,6 +362,28 @@ window.__ModuleLoader__.load({
       return null
     }
 
+    // #region repo-sort
+    // Repos with uncommitted changes / conflicts float to the top of the repo
+    // list (most changed first) so the next thing to commit is always in view.
+    // Ties keep the scan order (alphabetical by path).
+    function repoChangedCount(item) {
+      const counts = item && item.counts ? item.counts : {}
+      return Math.max(0, Number(counts.changed) || 0) + Math.max(0, Number(counts.conflicted) || 0)
+    }
+
+    function sortReposByChanges(list) {
+      const items = Array.isArray(list) ? list : []
+      return items
+        .map((item, index) => ({ item, index, changed: repoChangedCount(item) }))
+        .sort((left, right) => {
+          if ((left.changed > 0) !== (right.changed > 0)) return left.changed > 0 ? -1 : 1
+          if (left.changed !== right.changed) return right.changed - left.changed
+          return left.index - right.index
+        })
+        .map(entry => entry.item)
+    }
+    // #endregion repo-sort
+
     function freshnessOf(mtime) {
       const time = Number(mtime) || 0
       if (!time) return FRESH_OLD
@@ -3483,7 +3505,7 @@ window.__ModuleLoader__.load({
 
       const repos = scan?.repos || EMPTY_REPOS
       const hiddenRepoSet = new Set(hiddenRepos)
-      const visibleRepos = showHiddenRepos ? repos : repos.filter(item => !hiddenRepoSet.has(item.path))
+      const visibleRepos = sortReposByChanges(showHiddenRepos ? repos : repos.filter(item => !hiddenRepoSet.has(item.path)))
       const hiddenRepoCount = repos.filter(item => hiddenRepoSet.has(item.path)).length
       const repo = visibleRepos.find(item => item.path === selectedRepoPath) || null
       const files = repo?.files || []
