@@ -2081,6 +2081,7 @@ window.__ModuleLoader__.load({
             artifactId: match.artifactId,
             version: info.version,
             preferLatest: false,
+            fileName: info.jarFile || '',
           })
           const buildText = result.builtAtText || (result.builtAt != null ? formatBuildTime(result.builtAt) : '')
           const parts = [result.upToDate
@@ -2271,14 +2272,42 @@ window.__ModuleLoader__.load({
         const matchedCount = remoteMatches.length
         const localMatches = (currentRemote?.localMatches || []).filter(match => !declaredIds.has(match.id))
         const localCount = localMatches.length
-        const renderLocalMatch = match => {
+        const remoteById = new Map(remoteMatches.map(match => [match.id, match]))
+        // 本地兜底行原本只能选本地已缓存的版本；远程搜索已经拿到同坐标的
+        // 全部版本（含本地还没有的），合并进下拉，选未缓存版本也能直接拉取。
+        const mergeLocalMatch = rawMatch => {
+          const remoteMatch = remoteById.get(rawMatch.id)
+          const localVersions = (rawMatch.versions || []).map(item => ({ ...item, installed: true }))
+          if (!remoteMatch || !Array.isArray(remoteMatch.versions) || remoteMatch.versions.length === 0) {
+            return { ...rawMatch, versions: localVersions }
+          }
+          const seen = new Set(localVersions.map(item => item.version))
+          const extraVersions = remoteMatch.versions
+            .filter(item => !seen.has(item.version))
+            .map(item => ({
+              ...item,
+              installed: Boolean(item.installed),
+              ...(item.installed ? {} : { builtAtText: '', builtAt: null }),
+              buildSource: '',
+              buildCommit: '',
+              buildBranch: '',
+            }))
+          return { ...rawMatch, versions: [...localVersions, ...extraVersions] }
+        }
+        const renderLocalMatch = rawMatch => {
+          const match = mergeLocalMatch(rawMatch)
           const info = versionInfo(match) || match.versions?.[0] || null
-          const buildText = info?.builtAtText || (info?.builtAt != null ? formatBuildTime(info.builtAt) : '')
-          const buildTitle = [
-            '构建时间读取 jar 内的构建信息',
-            info?.buildSource ? `来源：${info.buildSource}` : '',
-            info?.buildCommit ? `Git：${info.buildCommit}${info.buildBranch ? ` (${info.buildBranch})` : ''}` : '',
-          ].filter(Boolean).join(' · ')
+          const installed = Boolean(info?.installed)
+          const buildText = installed
+            ? (info?.builtAtText || (info?.builtAt != null ? formatBuildTime(info.builtAt) : ''))
+            : ''
+          const buildTitle = installed
+            ? [
+              '构建时间读取 jar 内的构建信息',
+              info?.buildSource ? `来源：${info.buildSource}` : '',
+              info?.buildCommit ? `Git：${info.buildCommit}${info.buildBranch ? ` (${info.buildBranch})` : ''}` : '',
+            ].filter(Boolean).join(' · ')
+            : '本地 Maven 仓库还没有这个版本，点「拉取」下载到本地'
           return h('div', { key: `local:${match.id}`, className: 'cc-third-row' },
             h('span', null),
             h('span', { className: 'cc-third-icon' }, h(Icon, { name: 'package', size: 16 })),
@@ -2294,30 +2323,34 @@ window.__ModuleLoader__.load({
                 value: info?.version || '',
                 disabled: busy,
                 'aria-label': `${match.artifactId} 本地版本`,
-                title: '选择要打包的版本',
+                title: '选择要打包或拉取的版本',
                 onChange: event => setChosenVersions(current => ({ ...current, [match.id]: event.target.value })),
               }, (match.versions || []).map(item => h('option', { key: item.version, value: item.version },
-                `${item.version} · 本地`))),
+                `${item.version} · ${item.installed ? '本地' : '未缓存'}`))),
               h('div', { className: 'cc-third-build' + (buildText ? '' : ' is-unknown'), title: buildTitle },
                 h('span', null, '构建'),
-                h('strong', null, buildText || '未识别到构建时间'))),
+                h('strong', null, installed ? (buildText || '未识别到构建时间') : '未缓存'))),
             h('div', { className: 'cc-third-status' },
-              h('span', { className: 'cc-third-state is-ok', title: '本地 Maven 仓库已有' }, '本地')),
+              installed
+                ? h('span', { className: 'cc-third-state is-ok', title: '本地 Maven 仓库已有' }, '本地')
+                : h('span', { className: 'cc-third-state is-missing', title: '本地 Maven 仓库还没有这个版本，点「拉取」下载到本地' }, '未缓存')),
             h('div', { className: 'cc-third-actions' },
               h('button', {
                 type: 'button',
                 className: 'cc-btn cc-btn-default cc-btn-sm',
                 disabled: busy || !info,
                 title: info
-                  ? `从远程仓库重新拉取 ${match.groupId}:${match.artifactId}:${info.version} 并覆盖本地 jar（同版本重建包也会更新）`
+                  ? (installed
+                    ? `从远程仓库重新拉取 ${match.groupId}:${match.artifactId}:${info.version} 并覆盖本地 jar（同版本重建包也会更新）`
+                    : `从远程仓库拉取 ${match.groupId}:${match.artifactId}:${info.version} 到本地 Maven 仓库`)
                   : '没有可拉取的版本',
                 onClick: () => { void pullLocalMatch(match, info) },
               }, pulling === `localpull:${match.id}` ? '拉取中…' : '拉取'),
               h('button', {
                 type: 'button',
                 className: 'cc-btn cc-btn-default cc-btn-sm',
-                disabled: busy || !info,
-                title: '只把这个 jar 打包到桌面\\更新包',
+                disabled: busy || !info || !installed,
+                title: !installed ? '先拉取到本地 Maven 仓库' : '只把这个 jar 打包到桌面\\更新包',
                 onClick: () => { void pack([match], `local:${match.id}`) },
               }, packing === `local:${match.id}` ? '打包中…' : '打包')))
         }

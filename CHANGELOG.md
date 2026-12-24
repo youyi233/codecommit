@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.87.0] - 2026-12-24
+
+### Changed
+
+- **本地 Maven 仓库兜底行可选远程版本**：本地兜底行的版本下拉原来只列本地已缓存版本（例如 `epoint-designengine-api` 本地只有 `10.1.0-jakarta-beta` 一个选项，拉不到其它版本）。现在合并远程同坐标的完整版本列表并标注「未缓存」，选中未缓存版本可直接点 **拉取**；未缓存版本禁用 **打包** 并提示先拉取。拉取本地行时一并传递远程 jar 文件名（classifier）。
+
 ## [1.86.0] - 2026-12-24
 
 ### Fixed
