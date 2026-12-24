@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.88.1] - 2026-12-24
+
+### Fixed
+
+- **提交记录 tab 卡在「读取提交记录…」**：请求进行中切走 tab/面板时，加载标志留在跨卸载的 remembered 状态里且请求结果被丢弃，回来时 effect 误判为已加载而直接返回，spinner 永不结束。现在只有「已有数据且不在加载中」才跳过重载，中断的加载会自动重新拉取，同时清掉卡住的 detailLoading / loadingMore。
+
 ## [1.88.0] - 2026-12-24
 
 ### Added

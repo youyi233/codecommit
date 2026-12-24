@@ -8824,7 +8824,13 @@ window.__ModuleLoader__.load({
         // flight while unmounted keeps writing there too), so do not reload
         // and jump back to the first commit.
         const key = `${repo.path}|${repo.kind}|${branch}|${repo.kind === 'git' ? search : ''}`
-        if (historyRuntime.listKey === key && (rememberedState.get('history.data') || rememberedState.get('history.loading'))) {
+        // A fetch interrupted by unmount leaves its loading flag true in the
+        // store (the stale response is dropped by `seq`), so only a loaded
+        // page that is not stuck mid-flight allows skipping the reload.
+        if (historyRuntime.listKey === key
+          && rememberedState.get('history.data')
+          && !rememberedState.get('history.loading')) {
+          if (rememberedState.get('history.loadingMore')) setLoadingMore(false)
           return undefined
         }
         historyRuntime.listKey = key
@@ -8843,7 +8849,10 @@ window.__ModuleLoader__.load({
           return undefined
         }
         const key = `${repo.path}|${selected.hash}`
-        if (historyRuntime.detailKey === key && rememberedState.get('history.detail')) return undefined
+        if (historyRuntime.detailKey === key && rememberedState.get('history.detail')) {
+          if (rememberedState.get('history.detailLoading')) setDetailLoading(false)
+          return undefined
+        }
         historyRuntime.detailKey = key
         let active = true
         setDetailLoading(true)
