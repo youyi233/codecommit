@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.86.0] - 2026-12-24
+
+### Fixed
+
+- **远程搜索缺少旧版本**：Nexus 3 搜索接口只返回一页命中（按最新版本排序），`1.1.1-beta1` 这类旧版本根本不在结果里。现在对每个搜索命中构件再读一次 `maven-metadata.xml` 合并完整版本列表（排除 `-SNAPSHOT`，搜索词本身含 snapshot 时除外），远程版本下拉不再缺版本，默认版本也不会落到 SNAPSHOT。
+
+### Added
+
+- **本地仓库结果也可「拉取」**：本地 Maven 仓库区域的每一行新增「拉取」按钮，按当前选中版本从远程仓库重新拉取并覆盖本地 jar（同版本重建包也会更新构建时间），完成后自动刷新列表。
+
 ## [1.85.0] - 2026-12-24
 
 ### Added

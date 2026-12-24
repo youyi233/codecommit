@@ -2069,6 +2069,39 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function pullLocalMatch(match, info) {
+        if (!match || !info || packing || pulling) return
+        const label = `localpull:${match.id}`
+        setPulling(label)
+        setNote({ tone: 'ok', text: `正在从远程仓库重新拉取 ${match.artifactId}:${info.version}…` })
+        try {
+          const result = await api('/thirdparty-jars/pull', {
+            workspace,
+            groupId: match.groupId,
+            artifactId: match.artifactId,
+            version: info.version,
+            preferLatest: false,
+          })
+          const buildText = result.builtAtText || (result.builtAt != null ? formatBuildTime(result.builtAt) : '')
+          const parts = [result.upToDate
+            ? `${result.artifactId}:${result.version} 本地已是最新（与远程 sha1 一致）`
+            : `已重新拉取到本地 Maven 仓库：${result.groupId || match.groupId}:${result.artifactId}:${result.version}`]
+          parts.push(buildText ? `构建时间 ${buildText}${result.buildSource ? `（${result.buildSource}）` : ''}` : '未识别到构建时间')
+          if (result.warnings?.length) parts.push(result.warnings[0])
+          setNote({ tone: 'ok', text: parts.join(' · '), path: result.path })
+          showToast?.(
+            `已重新拉取 ${result.artifactId}:${result.version}${buildText ? `（构建 ${buildText}）` : ''}`,
+            'success',
+          )
+          await runRemoteSearch(query, true)
+        } catch (pullError) {
+          setNote({ tone: 'error', text: `拉取失败：${pullError.message}` })
+          showToast?.(`拉取失败：${pullError.message}`, 'error')
+        } finally {
+          setPulling('')
+        }
+      }
+
       async function openFolder(path) {
         try {
           const result = await api('/reveal', { path })
@@ -2271,6 +2304,15 @@ window.__ModuleLoader__.load({
             h('div', { className: 'cc-third-status' },
               h('span', { className: 'cc-third-state is-ok', title: '本地 Maven 仓库已有' }, '本地')),
             h('div', { className: 'cc-third-actions' },
+              h('button', {
+                type: 'button',
+                className: 'cc-btn cc-btn-default cc-btn-sm',
+                disabled: busy || !info,
+                title: info
+                  ? `从远程仓库重新拉取 ${match.groupId}:${match.artifactId}:${info.version} 并覆盖本地 jar（同版本重建包也会更新）`
+                  : '没有可拉取的版本',
+                onClick: () => { void pullLocalMatch(match, info) },
+              }, pulling === `localpull:${match.id}` ? '拉取中…' : '拉取'),
               h('button', {
                 type: 'button',
                 className: 'cc-btn cc-btn-default cc-btn-sm',

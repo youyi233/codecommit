@@ -1,10 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { readZipEntry, readZipIndex } from '../lib/jar-source.js'
-import { packThirdPartyJars, resolveThirdPartyPackDirectory, scanThirdPartyJars, searchLocalRepositoryArtifacts } from '../lib/third-party-jars.js'
+import { packThirdPartyJars, resolveThirdPartyPackDirectory, scanThirdPartyJars, searchLocalRepositoryArtifacts, searchRemoteThirdPartyDependencies } from '../lib/third-party-jars.js'
 
 const PARENT = `<project>
   <modelVersion>4.0.0</modelVersion>
@@ -274,5 +276,47 @@ test('local repository fallback search finds cached jars missing from every pom'
     assert.equal(missingRoot.total, 0)
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('remote search merges maven-metadata versions that the Nexus search page missed', async () => {
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1')
+    if (url.pathname === '/nexus/service/rest/v1/search') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        items: [{
+          format: 'maven2',
+          group: 'com.epoint.frame',
+          name: 'epoint-designengine-action',
+          version: '1.3.0',
+          assets: [{ path: 'com/epoint/frame/epoint-designengine-action/1.3.0/epoint-designengine-action-1.3.0.jar' }],
+        }],
+      }))
+      return
+    }
+    if (url.pathname === '/nexus/content/groups/public/com/epoint/frame/epoint-designengine-action/maven-metadata.xml') {
+      res.writeHead(200, { 'Content-Type': 'application/xml' })
+      res.end('<metadata><versioning><versions>'
+        + '<version>1.1.0</version><version>1.1.1-beta1</version><version>1.3.0</version><version>2.0.0-SNAPSHOT</version>'
+        + '</versions></versioning></metadata>')
+      return
+    }
+    res.writeHead(404)
+    res.end('not found')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const { port } = server.address()
+    const repositories = [{ url: `http://127.0.0.1:${port}/nexus/content/groups/public/` }]
+    const found = await searchRemoteThirdPartyDependencies({ query: 'epoint-designengine', repositories, roots: [] })
+    assert.equal(found.total, 1)
+    const versions = found.matches[0].versions.map(item => item.version)
+    assert.deepEqual(versions, ['1.3.0', '1.1.1-beta1', '1.1.0'])
+    assert.equal(found.matches[0].defaultVersion, '1.3.0')
+    assert.equal(found.matches[0].versions.find(item => item.version === '1.1.1-beta1').installed, false)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
   }
 })
