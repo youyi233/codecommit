@@ -1686,13 +1686,48 @@ window.__ModuleLoader__.load({
           ...(dep.versions || []).map(item => item.version),
         ].some(value => String(value || '').toLowerCase().includes(keyword)))
       }, [dependencies, keyword])
-      const filteredSelectable = useMemo(() => new Set(filtered.map(dep => dep.id)), [filtered])
-      const allFilteredSelected = filtered.length > 0 && filtered.every(dep => selected.has(dep.id))
-      const someFilteredSelected = filtered.some(dep => selected.has(dep.id))
-
       const remoteEligible = keyword.length >= 2
       const currentRemote = remote && String(remote.query || '').toLowerCase() === keyword ? remote : null
       const remoteMatches = currentRemote?.matches || []
+      const remoteById = new Map(remoteMatches.map(match => [match.id, match]))
+      // 本地 Maven 仓库兜底行：远程搜索已经拿到同坐标的全部版本（含本地还没有的），
+      // 合并进版本表，版本下拉、勾选打包和已选清单都基于这份合并结果。
+      const mergeLocalMatch = rawMatch => {
+        const remoteMatch = remoteById.get(rawMatch.id)
+        const localVersions = (rawMatch.versions || []).map(item => ({ ...item, installed: true }))
+        if (!remoteMatch || !Array.isArray(remoteMatch.versions) || remoteMatch.versions.length === 0) {
+          return { ...rawMatch, versions: localVersions }
+        }
+        const seen = new Set(localVersions.map(item => item.version))
+        const extraVersions = remoteMatch.versions
+          .filter(item => !seen.has(item.version))
+          .map(item => ({
+            ...item,
+            installed: Boolean(item.installed),
+            ...(item.installed ? {} : { builtAtText: '', builtAt: null }),
+            buildSource: '',
+            buildCommit: '',
+            buildBranch: '',
+          }))
+        return { ...rawMatch, versions: [...localVersions, ...extraVersions] }
+      }
+      const selectableLocalMatches = (currentRemote?.localMatches || [])
+        .filter(match => !declaredIds.has(match.id))
+        .map(mergeLocalMatch)
+      // 勾选过的本地兜底构件换搜索词后仍保留在已选清单里。
+      const pickedLocalRef = useRef(new Map())
+      useEffect(() => {
+        pickedLocalRef.current.clear()
+      }, [workspace])
+      for (const match of selectableLocalMatches) pickedLocalRef.current.set(match.id, match)
+      const filteredSelectable = new Set([
+        ...filtered.map(dep => dep.id),
+        ...selectableLocalMatches.map(match => match.id),
+      ])
+      const allFilteredSelected = filteredSelectable.size > 0
+        && [...filteredSelectable].every(id => selected.has(id))
+      const someFilteredSelected = filteredSelectable.size > 0
+        && [...filteredSelectable].some(id => selected.has(id))
 
       async function runRemoteSearch(rawQuery, force = false) {
         const raw = String(rawQuery ?? query).trim()
@@ -2143,7 +2178,11 @@ window.__ModuleLoader__.load({
             })))
       }
 
-      const selectedDeps = dependencies.filter(dep => selected.has(dep.id))
+      const selectedLocalDeps = [...pickedLocalRef.current.values()].filter(dep => selected.has(dep.id))
+      const selectedDeps = [
+        ...dependencies.filter(dep => selected.has(dep.id)),
+        ...selectedLocalDeps,
+      ]
       const selectedRows = selectedDeps.map(dep => ({ dep, info: versionInfo(dep) }))
       const selectedReady = selectedRows.filter(row => row.info?.installed)
       const selectedBytes = selectedReady.reduce((sum, row) => sum + (row.info?.size || 0), 0)
@@ -2270,32 +2309,10 @@ window.__ModuleLoader__.load({
         const busy = Boolean(packing) || Boolean(pulling)
         const warnings = currentRemote?.warnings || []
         const matchedCount = remoteMatches.length
-        const localMatches = (currentRemote?.localMatches || []).filter(match => !declaredIds.has(match.id))
+        const localMatches = selectableLocalMatches
         const localCount = localMatches.length
-        const remoteById = new Map(remoteMatches.map(match => [match.id, match]))
-        // 本地兜底行原本只能选本地已缓存的版本；远程搜索已经拿到同坐标的
-        // 全部版本（含本地还没有的），合并进下拉，选未缓存版本也能直接拉取。
-        const mergeLocalMatch = rawMatch => {
-          const remoteMatch = remoteById.get(rawMatch.id)
-          const localVersions = (rawMatch.versions || []).map(item => ({ ...item, installed: true }))
-          if (!remoteMatch || !Array.isArray(remoteMatch.versions) || remoteMatch.versions.length === 0) {
-            return { ...rawMatch, versions: localVersions }
-          }
-          const seen = new Set(localVersions.map(item => item.version))
-          const extraVersions = remoteMatch.versions
-            .filter(item => !seen.has(item.version))
-            .map(item => ({
-              ...item,
-              installed: Boolean(item.installed),
-              ...(item.installed ? {} : { builtAtText: '', builtAt: null }),
-              buildSource: '',
-              buildCommit: '',
-              buildBranch: '',
-            }))
-          return { ...rawMatch, versions: [...localVersions, ...extraVersions] }
-        }
-        const renderLocalMatch = rawMatch => {
-          const match = mergeLocalMatch(rawMatch)
+        const renderLocalMatch = match => {
+          const checked = selected.has(match.id)
           const info = versionInfo(match) || match.versions?.[0] || null
           const installed = Boolean(info?.installed)
           const buildText = installed
@@ -2308,8 +2325,14 @@ window.__ModuleLoader__.load({
               info?.buildCommit ? `Git：${info.buildCommit}${info.buildBranch ? ` (${info.buildBranch})` : ''}` : '',
             ].filter(Boolean).join(' · ')
             : '本地 Maven 仓库还没有这个版本，点「拉取」下载到本地'
-          return h('div', { key: `local:${match.id}`, className: 'cc-third-row' },
-            h('span', null),
+          return h('div', { key: `local:${match.id}`, className: 'cc-third-row' + (checked ? ' is-checked' : '') },
+            h('label', { className: 'cc-third-check', title: checked ? '取消勾选' : '勾选以打包' },
+              h('input', {
+                type: 'checkbox',
+                checked,
+                onChange: () => toggleDep(match.id),
+                'aria-label': `勾选 ${match.artifactId}`,
+              })),
             h('span', { className: 'cc-third-icon' }, h(Icon, { name: 'package', size: 16 })),
             h('div', { className: 'cc-third-main' },
               h('div', { className: 'cc-third-title' },
@@ -2523,7 +2546,7 @@ window.__ModuleLoader__.load({
                     data.requirementUnmetCount > 0
                       ? stat('要求未满足', data.requirementUnmetCount, 'bad')
                       : null),
-                  h('div', { className: 'cc-third-body' + (selected.size > 0 ? ' has-pick' : '') },
+                  h('div', { className: 'cc-third-body' + (selectedRows.length > 0 ? ' has-pick' : '') },
                     h('div', { className: 'cc-third-main' },
                   h('div', { className: 'cc-third-toolbar' },
                     h('label', { className: 'cc-search cc-third-search' },
@@ -2551,13 +2574,13 @@ window.__ModuleLoader__.load({
                           if (element) element.indeterminate = !allFilteredSelected && someFilteredSelected
                         },
                         onChange: toggleAllFiltered,
-                        disabled: filtered.length === 0,
+                        disabled: filteredSelectable.size === 0,
                         'aria-label': '全选三方 jar 包',
                       }),
                       h('span', null, keyword
-                        ? `全选筛选结果（${formatCount(filtered.length)}）`
-                        : `全选（${formatCount(dependencies.length)}）`)),
-                    selected.size > 0
+                        ? `全选筛选结果（${formatCount(filteredSelectable.size)}）`
+                        : `全选（${formatCount(filteredSelectable.size)}）`)),
+                    selectedRows.length > 0
                       ? h('button', {
                         type: 'button',
                         className: 'cc-path-toggle',
@@ -2609,16 +2632,16 @@ window.__ModuleLoader__.load({
                     renderSelectedTray()),
                   h('div', { className: 'cc-third-packbar' },
                     h('div', { className: 'cc-third-packinfo' },
-                      h('strong', null, selected.size > 0
-                        ? `已选 ${formatCount(selected.size)} 个依赖`
+                      h('strong', null, selectedRows.length > 0
+                        ? `已选 ${formatCount(selectedRows.length)} 个依赖`
                         : '勾选依赖后打包'),
-                      h('span', null, selected.size > 0
+                      h('span', null, selectedRows.length > 0
                         ? (selectedMissing > 0
                           ? `${selectedReady.length} 个本地可用（${formatBytes(selectedBytes)}），${selectedMissing} 个版本未缓存`
                           : `全部本地可用，共 ${formatBytes(selectedBytes)}`)
                         : '选择版本后一键打成 zip 放到桌面\\更新包，zip 内按 artifactId-version.jar 平铺')),
                     h('div', { className: 'cc-third-packactions' },
-                      selected.size > 0
+                      selectedRows.length > 0
                         ? h('button', {
                           type: 'button',
                           className: 'cc-path-toggle',
@@ -2629,11 +2652,11 @@ window.__ModuleLoader__.load({
                       h(Button, {
                         tone: 'primary',
                         icon: 'download',
-                        disabled: selected.size === 0 || Boolean(packing) || Boolean(pulling),
+                        disabled: selectedRows.length === 0 || Boolean(packing) || Boolean(pulling),
                         onClick: () => { void pack(selectedDeps, 'selected') },
                       }, packing === 'selected'
                         ? '打包中…'
-                        : `打包到更新包${selected.size > 0 ? `（${formatCount(selected.size)}）` : ''}`))))
+                        : `打包到更新包${selectedRows.length > 0 ? `（${formatCount(selectedRows.length)}）` : ''}`))))
                 : null,
         reqEdit
           ? h('div', {

@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.88.0] - 2026-12-24
+
+### Added
+
+- **本地仓库兜底行支持勾选打包**：POM 未声明的本地 Maven 仓库构件（如 `epoint-designengine-*`）原来没有复选框，无法和 POM 依赖一起打包。现在每行带复选框、选中行高亮，工具条「全选筛选结果」也会把筛出的兜底构件算进去；勾选结果进入已选清单和底部打包，换搜索词后已勾选的构件保留（切换工作区时清空），未缓存版本会和 POM 依赖一样计为「未缓存」并在打包时跳过。
+
 ## [1.87.0] - 2026-12-24
 
 ### Changed
