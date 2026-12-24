@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { readZipEntry, readZipIndex } from '../lib/jar-source.js'
-import { packThirdPartyJars, resolveThirdPartyPackDirectory, scanThirdPartyJars } from '../lib/third-party-jars.js'
+import { packThirdPartyJars, resolveThirdPartyPackDirectory, scanThirdPartyJars, searchLocalRepositoryArtifacts } from '../lib/third-party-jars.js'
 
 const PARENT = `<project>
   <modelVersion>4.0.0</modelVersion>
@@ -229,6 +229,49 @@ test('rejects invalid coordinates and packages with no local jars', async () => 
       }),
       error => error.code === 'THIRDPARTY_JAR_NONE',
     )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('local repository fallback search finds cached jars missing from every pom', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-thirdparty-local-'))
+  try {
+    const m2 = join(root, 'm2')
+    await putJar(m2, 'com.epoint.frame', 'epoint-designengine-action', '1.1.1-beta1', 'a')
+    await putJar(m2, 'com.epoint.frame', 'epoint-designengine-action', '10.1.1-jakarta-beta', 'b')
+    await putJar(m2, 'com.epoint.frame', 'epoint-designengine-service', '1.1.1-beta1', 'c')
+    await putJar(m2, 'org.other', 'unrelated', '1.0.0', 'd')
+
+    const found = await searchLocalRepositoryArtifacts({ query: 'epoint-designengine', roots: [m2] })
+    assert.equal(found.total, 2)
+    const action = found.matches.find(item => item.artifactId === 'epoint-designengine-action')
+    assert.ok(action)
+    assert.equal(action.groupId, 'com.epoint.frame')
+    assert.equal(action.source, 'local-repository')
+    assert.equal(action.versions.length, 2)
+    assert.ok(action.versions.some(item => item.version === '1.1.1-beta1'))
+    assert.ok(action.versions.some(item => item.version === '10.1.1-jakarta-beta'))
+    assert.ok(action.versions.every(item => item.installed === true && item.builtAtText === ''))
+    assert.ok(action.versions.some(item => item.version === action.defaultVersion))
+
+    const byCoordinate = await searchLocalRepositoryArtifacts({
+      query: 'com.epoint.frame:epoint-designengine-service',
+      roots: [m2],
+    })
+    assert.deepEqual(byCoordinate.matches.map(item => item.artifactId), ['epoint-designengine-service'])
+
+    const excluded = await searchLocalRepositoryArtifacts({
+      query: 'epoint-designengine',
+      roots: [m2],
+      exclude: ['com.epoint.frame:epoint-designengine-service'],
+    })
+    assert.deepEqual(excluded.matches.map(item => item.artifactId), ['epoint-designengine-action'])
+
+    const none = await searchLocalRepositoryArtifacts({ query: 'no-such-artifact', roots: [m2] })
+    assert.equal(none.total, 0)
+    const missingRoot = await searchLocalRepositoryArtifacts({ query: 'x', roots: [join(root, 'nope')] })
+    assert.equal(missingRoot.total, 0)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

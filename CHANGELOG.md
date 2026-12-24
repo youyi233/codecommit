@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.85.0] - 2026-12-24
+
+### Added
+
+- **三方依赖搜索支持本地仓库兜底**：关键词在 POM 直接声明的依赖里没有匹配时，会遍历本地 Maven 仓库目录按 `artifactId` / `groupId` / `groupId:artifactId` 查找已经缓存的构件，结果列在「本地 Maven 仓库」区域（含版本下拉、构建时间、打包），可发现 POM 未直接声明的传递依赖（如 `epoint-designengine-*`）。`POST /thirdparty-jars/search` 响应新增 `localMatches` / `localTotal` / `localTruncated` / `localRepositories` 字段。
+
 ## [1.84.0] - 2026-12-24
 
 ### Fixed

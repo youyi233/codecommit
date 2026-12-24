@@ -1645,6 +1645,7 @@ window.__ModuleLoader__.load({
       }, [workspace, reloadTick])
 
       const dependencies = data?.dependencies || []
+      const declaredIds = useMemo(() => new Set(dependencies.map(dep => dep.id)), [dependencies])
 
       useEffect(() => {
         if (!data) return
@@ -2235,12 +2236,57 @@ window.__ModuleLoader__.load({
         const busy = Boolean(packing) || Boolean(pulling)
         const warnings = currentRemote?.warnings || []
         const matchedCount = remoteMatches.length
+        const localMatches = (currentRemote?.localMatches || []).filter(match => !declaredIds.has(match.id))
+        const localCount = localMatches.length
+        const renderLocalMatch = match => {
+          const info = versionInfo(match) || match.versions?.[0] || null
+          const buildText = info?.builtAtText || (info?.builtAt != null ? formatBuildTime(info.builtAt) : '')
+          const buildTitle = [
+            '构建时间读取 jar 内的构建信息',
+            info?.buildSource ? `来源：${info.buildSource}` : '',
+            info?.buildCommit ? `Git：${info.buildCommit}${info.buildBranch ? ` (${info.buildBranch})` : ''}` : '',
+          ].filter(Boolean).join(' · ')
+          return h('div', { key: `local:${match.id}`, className: 'cc-third-row' },
+            h('span', null),
+            h('span', { className: 'cc-third-icon' }, h(Icon, { name: 'package', size: 16 })),
+            h('div', { className: 'cc-third-main' },
+              h('div', { className: 'cc-third-title' },
+                h('strong', { title: match.id }, match.artifactId)),
+              h('div', { className: 'cc-third-coords', title: match.groupId }, match.groupId),
+              h('div', { className: 'cc-third-repos' },
+                h('span', { className: 'cc-third-repo', title: '项目 pom.xml 没有直接声明，但本地 Maven 仓库里有这个构件' }, '本地仓库 · 未在 POM 声明'))),
+            h('div', { className: 'cc-third-version' },
+              h('select', {
+                className: 'cc-third-select',
+                value: info?.version || '',
+                disabled: busy,
+                'aria-label': `${match.artifactId} 本地版本`,
+                title: '选择要打包的版本',
+                onChange: event => setChosenVersions(current => ({ ...current, [match.id]: event.target.value })),
+              }, (match.versions || []).map(item => h('option', { key: item.version, value: item.version },
+                `${item.version} · 本地`))),
+              h('div', { className: 'cc-third-build' + (buildText ? '' : ' is-unknown'), title: buildTitle },
+                h('span', null, '构建'),
+                h('strong', null, buildText || '未识别到构建时间'))),
+            h('div', { className: 'cc-third-status' },
+              h('span', { className: 'cc-third-state is-ok', title: '本地 Maven 仓库已有' }, '本地')),
+            h('div', { className: 'cc-third-actions' },
+              h('button', {
+                type: 'button',
+                className: 'cc-btn cc-btn-default cc-btn-sm',
+                disabled: busy || !info,
+                title: '只把这个 jar 打包到桌面\\更新包',
+                onClick: () => { void pack([match], `local:${match.id}`) },
+              }, packing === `local:${match.id}` ? '打包中…' : '打包')))
+        }
         return h('div', { className: 'cc-third-remote' },
           h('div', { className: 'cc-third-remote-head' },
             h('div', null,
-              h('strong', null, matchedCount > 0
-                ? `本地没有匹配，远程仓库找到 ${formatCount(currentRemote.total || matchedCount)} 个构件`
-                : (remoteLoading ? `正在远程仓库搜索「${query.trim()}」…` : `远程仓库搜索「${query.trim()}」`)),
+              h('strong', null, localCount > 0
+                ? `POM 未声明，本地 Maven 仓库找到 ${formatCount(localCount)} 个构件${matchedCount > 0 ? ` · 远程仓库 ${formatCount(currentRemote.total || matchedCount)} 个` : ''}`
+                : matchedCount > 0
+                  ? `本地没有匹配，远程仓库找到 ${formatCount(currentRemote.total || matchedCount)} 个构件`
+                  : (remoteLoading ? `正在远程仓库搜索「${query.trim()}」…` : `远程仓库搜索「${query.trim()}」`)),
               h('span', null, currentRemote?.repositories?.length
                 ? `已搜索：${currentRemote.repositories.join('、')}`
                 : (remoteLoading ? '正在请求 settings.xml / pom.xml 里配置的远程仓库' : '搜索范围：settings.xml / pom.xml 里配置的远程仓库'))),
@@ -2260,13 +2306,24 @@ window.__ModuleLoader__.load({
               h(Icon, { name: 'alert', size: 14 }),
               h('span', null, warnings.slice(0, 2).join(' ')))
             : null,
-          remoteLoading && matchedCount === 0
+          remoteLoading && matchedCount === 0 && localCount === 0
             ? h('div', { className: 'cc-third-remote-empty' }, '正在远程仓库里找…')
             : null,
-          !remoteLoading && !remoteError && currentRemote && matchedCount === 0
+          !remoteLoading && !remoteError && currentRemote && matchedCount === 0 && localCount === 0
             ? h('div', { className: 'cc-third-remote-empty' },
               h('span', null, '远程仓库也没有找到匹配的依赖。'),
               h('span', null, '可以换完整 artifactId、groupId，或用 groupId:artifactId 坐标直接查。'))
+            : null,
+          localCount > 0
+            ? h('div', { className: 'cc-third-list cc-third-remote-list' },
+              h('div', { className: 'cc-third-listhead' },
+                h('span', null, ''),
+                h('span', null, ''),
+                h('span', null, `本地 Maven 仓库（${formatCount(localCount)}${currentRemote?.localTruncated ? '，仅显示前 ' + formatCount(localCount) + ' 个' : ''}）`),
+                h('span', null, '版本'),
+                h('span', null, '状态'),
+                h('span', null, '操作')),
+              localMatches.map(renderLocalMatch))
             : null,
           matchedCount > 0
             ? h('div', { className: 'cc-third-list cc-third-remote-list' },
