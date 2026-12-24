@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.89.0] - 2026-12-24
+
+### Added
+
+- **AI 模拟数据支持普通 HTML 报表表格**：`productstat_list.html` 这类页面既没有 mini-datagrid 也没有 Mustache 模板，而是用 `<table>` 表头 + 内联脚本 `epoint.execute('loadStat', …)` 手工拼行，之前点「AI 生成模拟数据」直接报「未检测到表格接口或模板列表绑定」。现在 `detectTableBinding` 会从内联脚本识别查询方法、回调字段、逐行渲染使用的行字段与字段枚举值（如 `salestatuskey` 的 `onsale`/`off`），结合表头列生成提示词；生成后把 `success`、`tabs` 分类计数、`summary` 汇总计数、`pageIndex/pageSize` 写入 list 规则的 `extra`，预览时表格、页签和汇总条都有数据；`extractPageTabs` 优先读取 `<li data-tab>` 作为分类 key。
+
 ## [1.88.1] - 2026-12-24
 
 ### Fixed

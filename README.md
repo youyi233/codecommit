@@ -937,6 +937,8 @@ datagrid 列定义（`field` 字段名、列标题、勾选列 `trueValue/falseV
 `datasets`（保持原有 `actions` 映射不变），保存并直接启动预览。表格会立刻显示真实感数据；
 再次点击可重新生成一批。需要 DSH 已选择可用模型，未配置时会明确提示。
 
+也支持**普通 HTML 表格 + 页面脚本手工渲染**的报表页（如 `productstat_list.html` 商品统计查询）：页面里没有 mini-datagrid 或 Mustache 模板时，会从内联脚本读取 `epoint.execute('方法', …)` 的回调字段和逐行渲染用的行对象字段（如 `productname`、`salestatuskey`），连同表头列、字段枚举值交给模型生成；生成后自动把 `success`、`tabs`（分类计数）、`summary`（汇总条计数）、`pageIndex/pageSize` 算进接口的 `extra`，预览时表格、页签和汇总条都有数据。
+
 ### 2. 预览区
 
 - 页面下拉框选择 `页面目录` 里的 HTML；**查询参数** 可填 `RowGuid=EVAL-0002` 这类参数后回车/失焦生效；

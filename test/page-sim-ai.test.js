@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import {
   buildMockPrompt,
   collectMockTargets,
+  detectTableBinding,
   extractPageSchema,
   generatePageSimMock,
   parseAiMockResponse,
@@ -323,4 +324,103 @@ test('salvages complete rows when the model reply is cut off by the token limit'
   assert.equal(out.templateRows1.length, 1)
   assert.equal(out.templateRows1[0].guid, 'G1')
   assert.equal(out.templateRows1[0].list[0].materialName, '钢材')
+})
+
+const REPORT_TABLE_PAGE = `<!DOCTYPE html>
+<html><head><title>商品统计查询</title></head>
+<body>
+<table class="ps-table"><thead><tr><th>序号</th><th>商品名称</th><th>物料编码</th><th>上架状态</th><th>已销售单数</th></tr></thead>
+<tbody id="statBody"></tbody></table>
+<ul class="ps-tabs">
+  <li data-tab="all">全部商品（<span class="cnt" id="cnt_all">0</span>）</li>
+  <li data-tab="onsale">上架商品（<span class="cnt" id="cnt_onsale">0</span>）</li>
+  <li data-tab="off">下架商品（<span class="cnt" id="cnt_off">0</span>）</li>
+</ul>
+<script>
+epoint.initPage('shproductstataction', null, function () { loadPage(1); });
+function loadPage() {
+  epoint.execute('loadStat', null, JSON.stringify({ pageIndex: 1 }), function (ret) {
+    if (!ret || !ret.success) return;
+    state.pageIndex = ret.pageIndex || 1;
+    state.pageSize = ret.pageSize || 10;
+    var rows = safeParse(ret.rows, []);
+    var summary = safeParse(ret.summary, {});
+    var tabs = safeParse(ret.tabs, {});
+    renderTabs(tabs);
+    renderSummary(summary);
+  });
+}
+function renderSummary(s) {
+  document.getElementById('sumTotal').innerText = s.total || 0;
+  document.getElementById('sumOnsale').innerText = s.onsaleCount || 0;
+  document.getElementById('sumGys').innerText = s.gysCount || 0;
+  document.getElementById('sumOver').innerText = s.overThreeCount || 0;
+}
+function renderTable() {
+  var rows = state.rows || [];
+  var html = [];
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    var onSale = r.salestatuskey === 'onsale';
+    var tag = String(r.overthree) === '1' ? '超3家' : '';
+    html.push('<tr><td>' + r.productname + '</td><td>' + r.materialcode + '</td><td>' + r.gysname + '</td><td>' + Number(r.shelfgyscount) + '</td></tr>');
+  }
+  document.getElementById('statBody').innerHTML = html.join('');
+}
+</script>
+</body></html>`
+
+test('detects hand-rendered HTML report table fields from inline script', () => {
+  const binding = detectTableBinding(REPORT_TABLE_PAGE, '', ['shproductstataction'])
+  assert.ok(binding)
+  assert.equal(binding.method, 'loadStat')
+  assert.equal(binding.action, 'shproductstataction')
+  assert.equal(binding.root, 'rows')
+  assert.equal(binding.idField, 'rowguid')
+  const fields = binding.fields.map(item => item.field)
+  for (const name of ['productname', 'materialcode', 'salestatuskey', 'shelfgyscount', 'overthree', 'rowguid']) {
+    assert.ok(fields.includes(name), name)
+  }
+  assert.deepEqual(binding.enums.salestatuskey, ['onsale'])
+  assert.deepEqual(binding.summaryKeys, ['total', 'onsaleCount', 'gysCount', 'overThreeCount'])
+})
+
+test('generatePageSimMock fills plain report tables and computes tab/summary extras', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pagesim-ai-table-'))
+  try {
+    const page = join(dir, 'productstat_list.html')
+    await writeFile(page, REPORT_TABLE_PAGE, 'utf8')
+    const captures = []
+    const rows = [
+      { rowguid: 'SIM-0001', productname: '钢丝绳', materialcode: 'WL001', gysname: '甲供应商', price: 12.5, salestatuskey: 'onsale', salecount: 3, overthree: '1', shelfgyscount: 4 },
+      { rowguid: 'SIM-0002', productname: '轴承', materialcode: 'WL002', gysname: '乙供应商', price: 8.8, salestatuskey: 'off', salecount: 0, overthree: '0', shelfgyscount: 1 },
+      { rowguid: 'SIM-0003', productname: '焊条', materialcode: 'WL003', gysname: '甲供应商', price: 25, salestatuskey: 'onsale', salecount: 5, overthree: '1', shelfgyscount: 4 },
+    ]
+    const llm = fakeLlm(JSON.stringify({ datasets: { tableRows1: rows } }), captures)
+    const result = await generatePageSimMock({
+      getLlm: () => llm,
+      getModel: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
+      config: { mock: { datasets: {}, actions: { shproductstataction: {} } } },
+      absPath: page,
+    })
+    assert.equal(captures.length, 1)
+    const prompt = captures[0].messages[0].content[0].text
+    assert.match(prompt, /普通 HTML 表格/)
+    assert.match(prompt, /productname/)
+    assert.match(prompt, /loadStat/)
+    assert.match(prompt, /salestatuskey（取值只能是：onsale \/ off）/)
+    const action = result.mock.actions.shproductstataction
+    assert.equal(action.list.method, 'loadStat')
+    assert.equal(action.list.root, 'rows')
+    assert.equal(action.list.dataset, 'tableRows1')
+    assert.equal(result.mock.datasets.tableRows1.length, 3)
+    const extra = action.list.extra
+    assert.equal(extra.success, true)
+    assert.deepEqual(extra.tabs, { all: 3, onsale: 2, off: 1 })
+    assert.deepEqual(extra.summary, { total: 3, onsaleCount: 2, gysCount: 2, overThreeCount: 2 })
+    assert.equal(extra.pageIndex, 1)
+    assert.equal(extra.pageSize, 3)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
