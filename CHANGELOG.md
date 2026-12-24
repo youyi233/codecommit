@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.84.0] - 2026-12-24
+
+### Fixed
+
+- **AI 请求报 `session_id_required`（400）**：DSH 的 DeepSeek 适配器只在 `llm.stream()` 传入 `sessionId` 时发送 `x-deepseek-harness-session-id` 请求头，网关要求必须携带。插件的所有 AI 调用（AI 提交说明、批量提交说明、AI 解决冲突、常用表 AI 分析、页面模拟 AI 生成数据）现在统一传 `sessionId`：优先取服务端最新会话 id，没有可用会话时退回本进程固定的 `codecommit-*` id。
+
 ## [1.83.0] - 2026-12-23
 
 ### Added

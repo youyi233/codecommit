@@ -105,3 +105,20 @@ test('buildBatchCommitPrompt lists every repo and suggestBatchCommit returns one
     error => error.code === 'AI_UNAVAILABLE',
   )
 })
+
+test('AI stream calls forward sessionId so the gateway accepts the request', async () => {
+  const seen = []
+  const llm = {
+    async *stream(options) {
+      seen.push(options.sessionId)
+      yield { type: 'text-delta', text: '<message>更新订单推送逻辑</message>' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  }
+  const getLlm = () => llm
+  const getModel = () => ({ provider: 'p', model: 'm' })
+  await suggestCommit({ getLlm, getModel, diff: '+x', paths: ['x.txt'], history: [], untracked: [], sessionId: 'sess-1' })
+  await suggestBatchCommit({ getLlm, getModel, repos: [{ name: 'r', paths: ['a.js'], diff: '+a' }], sessionId: 'sess-2' })
+  await suggestCommit({ getLlm, getModel, diff: '+x', paths: ['x.txt'], history: [], untracked: [] })
+  assert.deepEqual(seen, ['sess-1', 'sess-2', undefined])
+})
