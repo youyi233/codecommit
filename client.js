@@ -5430,9 +5430,27 @@ window.__ModuleLoader__.load({
       async function updateBranch(branch) {
         const repo = branchState?.repo
         if (!repo) return
-        setBranchState(current => current ? { ...current, busy: `update|${branch}`, error: '' } : null)
+        setBranchState(current => current ? {
+          ...current,
+          busy: `update|${branch}`,
+          error: '',
+          progress: { kind: 'update', status: 'running', steps: [] },
+        } : null)
+        let snapshot = null
+        let failed = false
         try {
-          const result = await api('/branch/update', { repo, branch })
+          snapshot = await runBranchJob('/branch/update/start', { repo, branch }, job => {
+            snapshot = job
+            setBranchState(current => current ? { ...current, progress: job } : null)
+          })
+          if (snapshot.status !== 'done') {
+            failed = true
+            const failure = new Error(snapshot.error || '更新失败')
+            failure.code = snapshot.errorCode
+            failure.detail = snapshot.errorDetail
+            throw failure
+          }
+          const result = snapshot.result || {}
           // Always a fetch first, so "latest" here means "just asked the remote".
           const basis = result.upstreamConfigured ? '' : `（未配上游，按 ${result.upstream} 判断）`
           showToast(
@@ -5442,15 +5460,18 @@ window.__ModuleLoader__.load({
             'success',
           )
         } catch (updateError) {
+          failed = true
           showToast(`${branch} 更新失败：${updateError.message}`, 'error')
         } finally {
           // Reload so the ahead/behind badges reflect the new state instead of
-          // the numbers from when the dialog opened.
+          // the numbers from when the dialog opened. Failed jobs keep their
+          // steps visible so the process can still be inspected.
+          const keep = failed && snapshot ? snapshot : null
           try {
             const data = await api('/branches', { repo })
-            setBranchState(current => current ? { ...current, loading: false, data, busy: '' } : null)
+            setBranchState(current => current ? { ...current, loading: false, data, busy: '', progress: keep } : null)
           } catch {
-            setBranchState(current => current ? { ...current, busy: '' } : null)
+            setBranchState(current => current ? { ...current, busy: '', progress: keep } : null)
           }
         }
       }
@@ -5462,9 +5483,27 @@ window.__ModuleLoader__.load({
       async function syncBranchDialog() {
         const repo = branchState?.repo
         if (!repo) return
-        setBranchState(current => current ? { ...current, busy: 'sync', error: '' } : null)
+        setBranchState(current => current ? {
+          ...current,
+          busy: 'sync',
+          error: '',
+          progress: { kind: 'sync', status: 'running', steps: [] },
+        } : null)
+        let snapshot = null
+        let failed = false
         try {
-          const result = await api('/branch/sync', { repo })
+          snapshot = await runBranchJob('/branch/sync/start', { repo }, job => {
+            snapshot = job
+            setBranchState(current => current ? { ...current, progress: job } : null)
+          })
+          if (snapshot.status !== 'done') {
+            failed = true
+            const failure = new Error(snapshot.error || '同步失败')
+            failure.code = snapshot.errorCode
+            failure.detail = snapshot.errorDetail
+            throw failure
+          }
+          const result = snapshot.result || {}
           const updated = (result.branches || []).filter(item => item.status === 'updated')
           const counts = result.counts || {}
           const notes = []
@@ -5479,13 +5518,15 @@ window.__ModuleLoader__.load({
           if (counts.skipped) notes.push(`${counts.skipped} 个跳过`)
           showToast(notes.join('；'), counts.failed ? 'error' : 'success')
         } catch (syncError) {
+          failed = true
           showToast(`同步分支失败：${syncError.message}`, 'error')
         } finally {
+          const keep = failed && snapshot ? snapshot : null
           try {
             const data = await api('/branches', { repo })
-            setBranchState(current => current ? { ...current, loading: false, data, busy: '' } : null)
+            setBranchState(current => current ? { ...current, loading: false, data, busy: '', progress: keep } : null)
           } catch {
-            setBranchState(current => current ? { ...current, busy: '' } : null)
+            setBranchState(current => current ? { ...current, busy: '', progress: keep } : null)
           }
         }
       }
@@ -7290,6 +7331,51 @@ window.__ModuleLoader__.load({
               : (draftMode === 'git' ? '保存并同步' : '保存配置'))))
     }
 
+    /**
+     * Live view of a branch job: the progress bar plus every step the server
+     * has reported so far (local credential search/verification, fetch, fast
+     * forward). Failed jobs keep their steps on screen with a red mark.
+     */
+    function BranchJobProgress({ job }) {
+      if (!job) return null
+      const steps = job.steps || []
+      const finished = job.status === 'done'
+      const failed = job.status === 'failed'
+      const running = job.status !== 'done' && job.status !== 'failed'
+      const doneCount = steps.filter(step => step.state === 'done').length
+      const pct = finished ? 100 : Math.min(95, Math.round((doneCount / Math.max(steps.length, 4)) * 100))
+      const active = [...steps].reverse().find(step => step.state === 'running')
+      const title = job.kind === 'sync' ? '同步落后分支' : '更新分支'
+      const headline = finished
+        ? (job.kind === 'sync' ? '同步完成' : '更新完成')
+        : failed ? (job.error || '处理失败') : (active?.label || '准备中…')
+      const mark = step => step.state === 'done' ? '✓'
+        : step.state === 'failed' ? '✗'
+          : step.state === 'warn' ? '!'
+            : step.state === 'miss' ? '–' : '…'
+      return h('div', { className: 'cc-job-progress', role: 'status', 'aria-live': 'polite' },
+        h('div', { className: 'cc-batch-progress' },
+          h('div', { className: 'cc-batch-progress-head' },
+            h('span', null, `${title}：${headline}`),
+            h('span', { className: 'cc-batch-progress-pct' }, finished ? '100%' : running ? `${pct}%` : '')),
+          h('div', {
+            className: 'cc-batch-progress-track',
+            role: 'progressbar',
+            'aria-valuemin': 0,
+            'aria-valuemax': 100,
+            'aria-valuenow': pct,
+          }, h('i', {
+            className: running ? 'is-waiting' : '',
+            style: { width: `${Math.max(pct, running ? 6 : 0)}%` },
+          }))),
+        steps.length > 0 ? h('ul', { className: 'cc-job-steps' },
+          steps.map(step => h('li', { key: step.key, className: `is-${step.state}` },
+            h('span', { className: 'cc-job-step-mark', 'aria-hidden': 'true' }, mark(step)),
+            h('span', { className: 'cc-job-step-body' },
+              h('span', null, step.label),
+              step.detail ? h('small', null, step.detail) : null)))) : null)
+    }
+
     function BranchDialog({ state, onClose, onCheckout, onUpdate, onSync, onCreate }) {
       const [query, setQuery] = useState('')
       const [stash, setStash] = useState(false)
@@ -7437,6 +7523,9 @@ window.__ModuleLoader__.load({
         const info = tracking[branch] || {}
         return (info.behind || 0) > 0 && !(info.ahead > 0) && !info.gone
       }).length
+      const progressBlock = state.progress
+        ? h(BranchJobProgress, { job: state.progress })
+        : null
 
       return h('div', { className: 'cc-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '切换分支' },
         h('div', { className: 'cc-overlay-card cc-branch-card' },
@@ -7446,7 +7535,7 @@ window.__ModuleLoader__.load({
               h('p', null, shortPath(state.repo))),
             h('button', { type: 'button', className: 'cc-icon-btn', onClick: onClose, 'aria-label': '关闭分支对话框' },
               h(Icon, { name: 'close', size: 17 }))),
-          h('div', { className: 'cc-branch-body' }, content),
+          h('div', { className: 'cc-branch-body' }, content, progressBlock),
           h('div', { className: 'cc-branch-footer' },
             h('span', { className: 'cc-muted' }, '右键本地分支：从这里新建分支，或拉取最新（先 fetch 再快进，不切换分支）；标记是上次 fetch 的结果。'),
             h('div', { className: 'cc-inline-actions' },
@@ -7692,6 +7781,33 @@ window.__ModuleLoader__.load({
      * branches. One repo's fetch failure stays on that row; the rest continue.
      */
     /**
+     * Start a progress-tracked branch job and poll until it settles.
+     * `onUpdate(job)` fires on every poll so the dialog renders steps live.
+     */
+    async function runBranchJob(startPath, body, onUpdate) {
+      const started = await api(startPath, body)
+      const id = started?.id
+      if (!id) throw new Error('服务端没有返回任务编号。')
+      let job = null
+      for (let attempt = 0; attempt < 2400; attempt += 1) {
+        job = await api('/branch/job', { id })
+        onUpdate?.(job)
+        if (job.status !== 'running') return job
+        await new Promise(resolve => setTimeout(resolve, 250))
+      }
+      throw new Error('分支任务长时间没有结束，请稍后重试。')
+    }
+
+    /** One-line current status inside batch rows: the active or latest step. */
+    function summarizeJobSteps(job) {
+      const steps = job?.steps || []
+      if (steps.length === 0) return job?.error || '处理中…'
+      const active = [...steps].reverse().find(step => step.state === 'running')
+      const pick = active || steps[steps.length - 1]
+      return pick.label || pick.detail || '处理中…'
+    }
+
+    /**
      * Batch branch sync runs a fetch per repository in a client-side loop. To
      * survive switching plugins mid-run, the job lives here instead of inside
      * the dialog component: the dialog only renders its snapshot and can be
@@ -7761,9 +7877,17 @@ window.__ModuleLoader__.load({
           patchBatchSyncRow(row.path, { status: 'skipped', note: 'SVN 工作副本，跳过' })
           continue
         }
-        patchBatchSyncRow(row.path, { status: 'running', note: '先 fetch，再把落后的本地分支快进…' })
+        patchBatchSyncRow(row.path, { status: 'running', note: '查找本机凭据并拉取远程…' })
         try {
-          const result = await api('/branch/sync', { repo: row.path })
+          const job = await runBranchJob('/branch/sync/start', { repo: row.path }, snapshot => {
+            patchBatchSyncRow(row.path, { note: summarizeJobSteps(snapshot) })
+          })
+          if (job.status !== 'done') {
+            const failure = new Error(job.error || '同步失败')
+            failure.code = job.errorCode
+            throw failure
+          }
+          const result = job.result || {}
           const counts = result.counts || {}
           const updated = (result.branches || []).filter(item => item.status === 'updated')
           const notes = []
@@ -15169,6 +15293,16 @@ window.__ModuleLoader__.load({
       .cc-batch-branch-row.is-ok .cc-batch-branch-state { color: var(--cc-ok); }
       .cc-batch-branch-row.is-skip .cc-batch-branch-state { color: var(--cc-faint); }
       .cc-batch-branch-row.is-failed .cc-batch-branch-state, .cc-batch-branch-row.is-failed .cc-batch-branch-msg { color: var(--cc-danger); }
+      .cc-job-progress { display: flex; flex-direction: column; gap: 6px; }
+      .cc-job-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 168px; overflow: auto; }
+      .cc-job-steps li { display: flex; align-items: flex-start; gap: 6px; font-size: 11px; line-height: 1.45; color: var(--cc-muted); }
+      .cc-job-step-mark { flex: none; width: 13px; text-align: center; font-weight: 700; color: var(--cc-muted); }
+      .cc-job-step-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+      .cc-job-step-body small { color: var(--cc-faint); font-size: 10.5px; overflow-wrap: anywhere; }
+      .cc-job-steps li.is-running .cc-job-step-mark, .cc-job-steps li.is-running .cc-job-step-body > span:first-child { color: var(--cc-accent); }
+      .cc-job-steps li.is-done .cc-job-step-mark { color: var(--cc-ok); }
+      .cc-job-steps li.is-warn .cc-job-step-mark { color: var(--cc-warn); }
+      .cc-job-steps li.is-failed .cc-job-step-mark, .cc-job-steps li.is-failed .cc-job-step-body > span:first-child { color: var(--cc-danger); }
       .cc-branch-body { padding: 12px 14px; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
       .cc-branch-stash { display: flex; align-items: flex-start; gap: 7px; font-size: 11.5px; color: var(--cc-muted); cursor: pointer; }
       .cc-branch-stash input { margin-top: 2px; flex: none; }

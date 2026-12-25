@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.90.0] - 2026-12-25
+
+### Added
+
+- **HTTP(S) 远端自动查找并验证本机 Git 凭据**：新增 `lib/git-auth.js`。分支更新/同步、仓库更新、推送、配置同步等所有网络 git 操作前，自动从本机凭据中找可用的一组：Git 凭据助手（GCM 等，`git credential fill`）→ 同一主机另一协议（`http ↔ https` 互换复用，解决本机只存了 `https://host` 而 remote 是 `http://host` 的情况）→ `~/.git-credentials`；每个候选先带凭据做只读 `git ls-remote --heads` 验证，第一个被远端接受的才通过 `-c http.<远端域名>/.extraHeader` 交给 git（只作用于该远端 origin，不写回凭据文件或 git 配置），60 秒内复用已验证结果。凭据全部被拒或不存在时，错误信息会带上「被远端拒绝 / 没找到」的明确提示。
+- **拉取/同步的进度条显示完整处理过程**：新增任务式接口 `/branch/update/start`、`/branch/sync/start`、`/branch/job`。切换分支弹窗点「拉取最新」/「同步落后分支」、以及批量同步时，弹窗内显示进度条与逐步状态（查找本机凭据 → 复用其他协议凭据 → 验证凭据 → 拉取 origin → 快进分支/逐分支结果），失败时保留步骤及原因；批量同步的行内备注同步显示当前步骤。密码不会出现在任何进度、日志或错误文本中。
+
 ## [1.89.1] - 2026-12-25
 
 ### Fixed

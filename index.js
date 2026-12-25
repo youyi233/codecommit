@@ -543,6 +543,23 @@ export function apply(ctx, config = {}) {
     return json(await service.syncBranches({ repo: body.repo, branches: body.branches }))
   })
 
+  // Progress-tracked variants: start returns a job id, the panel polls
+  // /branch/job to show each step (credential lookup, fetch, fast-forward).
+  route('/branch/update/start', 'POST', async request => {
+    const body = await readJson(request)
+    return json(service.startBranchUpdate({ repo: body.repo, branch: body.branch }))
+  })
+
+  route('/branch/sync/start', 'POST', async request => {
+    const body = await readJson(request)
+    return json(service.startBranchSync({ repo: body.repo, branches: body.branches }))
+  })
+
+  route('/branch/job', 'POST', async request => {
+    const body = await readJson(request)
+    return json(service.branchJobStatus({ id: body.id }))
+  })
+
   route('/history', 'POST', async request => {
     const body = await readJson(request)
     return json(await service.history({
