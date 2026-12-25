@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.89.1] - 2026-12-25
+
+### Fixed
+
+- **标准 mini-datagrid 报表页（如 `productstat_list.html`）AI 生成模拟数据后页面仍全 0**：该页是 mini-datagrid（`getDataGridModel`）+ 独立统计接口 `getStatMeta`，但保存的 mock 还是旧版手工表格规则（`list.method: "loadStat"` / `root: "rows"` / `extra.tabs/summary`）。`getDataGridModel` 与 `getStatMeta` 都不命中这些规则，统一返回空 `custom`，于是表格为空、页签与汇总全是 0；再次点 AI 生成也因 action 名重叠而沿用旧规则。现在生成时若识别为 datagrid 页面，会清掉不兼容的 `list.method` / `root` / `extra`（仅保留 `getDataGridModel` / `page_load`）；同时从单元格 `renderer` 脚本补齐隐藏行字段与枚举（`salestatuskey: onsale/off`、`overthree: 1/0`、`shelfgyscount` 数值），避免状态标签和「N 家供应商在架」读不到字段。
+
+### Added
+
+- **mock 规则新增 `meta` 统计接口**：按数据集实时计算页签计数和汇总条，支持 `{all:true}`、`{field, equals/nequals/gt/gte/lt/lte/in, and/or}`、`{distinct:"字段"}`、`{sum:"字段"}`；AI 生成会自动为 `getStatMeta` 创建该规则（总数/上架/下架/供应商去重数/超 3 家商品数随生成的模拟数据变化）。
+
 ## [1.89.0] - 2026-12-24
 
 ### Added

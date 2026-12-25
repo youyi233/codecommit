@@ -424,3 +424,142 @@ test('generatePageSimMock fills plain report tables and computes tab/summary ext
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+const STAT_DATAGRID_PAGE = `<!DOCTYPE html>
+<html><head><title>商品统计查询</title></head>
+<body>
+<ul class="public-types" id="statTabs">
+  <li class="active" data-tab="">全部商品（<span class="cnt" id="cnt_all">0</span>）</li>
+  <li data-tab="onsale">上架商品（<span class="cnt" id="cnt_onsale">0</span>）</li>
+  <li data-tab="off">下架商品（<span class="cnt" id="cnt_off">0</span>）</li>
+</ul>
+<div id="datagrid" class="mini-datagrid" action="getDataGridModel" idField="rowguid">
+  <div property="columns">
+    <div type="indexcolumn">序号</div>
+    <div field="productname" renderer="onProductRenderer">商品名称</div>
+    <div field="gysname">供应商名称</div>
+    <div field="salestatus" renderer="onStatusRenderer">上架状态</div>
+    <div field="salecount" renderer="onSaleCountRenderer">已销售单数</div>
+  </div>
+</div>
+<script>
+epoint.initPage('shproductstataction', null, function () { loadMeta(); });
+function loadMeta() {
+  epoint.execute('getStatMeta', null, JSON.stringify({ tab: 'all' }), function (ret) {
+    var r = normalizeRet(ret);
+    var tabs = safeParse(r.tabs, {});
+    var summary = safeParse(r.summary, {});
+    document.getElementById('cnt_all').innerText = tabs.all || 0;
+    document.getElementById('sumTotal').innerText = summary.total || 0;
+    document.getElementById('sumOnsale').innerText = summary.onsaleCount || 0;
+    document.getElementById('sumOff').innerText = summary.offCount || 0;
+    document.getElementById('sumGys').innerText = summary.gysCount || 0;
+    document.getElementById('sumOver').innerText = summary.overThreeCount || 0;
+  });
+}
+function onProductRenderer(e) {
+  var row = e.record;
+  if (String(row.overthree) === '1' && Number(row.shelfgyscount) > 0) return row.productname + '（' + row.shelfgyscount + '家供应商在架）';
+  return row.productname;
+}
+function onStatusRenderer(e) {
+  var row = e.record;
+  var onSale = row.salestatuskey === 'onsale';
+  return onSale ? '上架中' : '已下架';
+}
+function onSaleCountRenderer(e) { return e.record.salecount == null ? '0' : String(e.record.salecount); }
+</script>
+</body></html>`
+
+test('parses datagrid renderer fields, getStatMeta endpoint and report tab keys', () => {
+  const schema = extractPageSchema(STAT_DATAGRID_PAGE)
+  assert.deepEqual(schema.tabs.map(tab => tab.key), ['all', 'onsale', 'off'])
+  assert.equal(schema.metaMethod, 'getStatMeta')
+  assert.deepEqual(schema.metaSummaryKeys, ['total', 'onsaleCount', 'offCount', 'gysCount', 'overThreeCount'])
+  const columns = schema.grids[0].columns
+  const statusKey = columns.find(column => column.field === 'salestatuskey')
+  assert.ok(statusKey && statusKey.hidden)
+  assert.deepEqual(statusKey.enum, ['onsale', 'off'])
+  const overthree = columns.find(column => column.field === 'overthree')
+  assert.ok(overthree && overthree.hidden)
+  assert.deepEqual(overthree.enum, ['1'])
+  const shelf = columns.find(column => column.field === 'shelfgyscount')
+  assert.ok(shelf && shelf.hidden && shelf.numeric)
+})
+
+test('generatePageSimMock resets stale report rules and fills getDataGridModel + getStatMeta', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pagesim-ai-stat-'))
+  try {
+    const page = join(dir, 'productstat_list.html')
+    await writeFile(page, STAT_DATAGRID_PAGE, 'utf8')
+    const rows = [
+      { rowguid: 'SIM-0001', productname: '钢丝绳 6mm', gysname: '河南甲供应商', salestatus: '上架中', salestatuskey: 'onsale', salecount: 3, overthree: '1', shelfgyscount: 4 },
+      { rowguid: 'SIM-0002', productname: '轴承 6204', gysname: '洛阳乙供应商', salestatus: '已下架', salestatuskey: 'off', salecount: 0, overthree: '0', shelfgyscount: 1 },
+      { rowguid: 'SIM-0003', productname: '焊条 J422', gysname: '河南甲供应商', salestatus: '上架中', salestatuskey: 'onsale', salecount: 5, overthree: '1', shelfgyscount: 4 },
+    ]
+    const captures = []
+    // Old hand-rendered-table rules: list.method/root/extra never answer a datagrid.
+    const config = {
+      basePath: '/qytpframe_cs/productmanage/productstat',
+      pagesDir: dir,
+      mock: {
+        datasets: { oldRows: [{ rowguid: 'OLD-1', salestatus: '上架商品' }] },
+        actions: {
+          shproductstataction: {
+            list: { dataset: 'oldRows', method: 'loadStat', root: 'rows', extra: { tabs: { all: 1 } } },
+          },
+        },
+      },
+    }
+    const llm = fakeLlm(JSON.stringify({ datasets: { oldRows: rows } }), captures)
+    const result = await generatePageSimMock({
+      getLlm: () => llm,
+      getModel: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
+      config,
+      absPath: page,
+    })
+    const prompt = captures[0].messages[0].content[0].text
+    assert.match(prompt, /salestatuskey（渲染器用字段）（只能取这些值：onsale \/ off）/)
+    assert.match(prompt, /overthree（渲染器用字段）（取值 1 或 0）/)
+    const rule = result.mock.actions.shproductstataction
+    assert.deepEqual(rule.list, { dataset: 'oldRows' })
+    assert.equal(rule.meta.method, 'getStatMeta')
+    assert.equal(rule.meta.dataset, 'oldRows')
+    assert.deepEqual(rule.meta.tabs.onsale, { field: 'salestatuskey', equals: 'onsale' })
+    assert.deepEqual(rule.meta.summary.gysCount, { distinct: 'gysname' })
+    assert.deepEqual(rule.meta.summary.overThreeCount, { field: 'overthree', equals: '1' })
+
+    const { createPageSimServer, parsePageSimMock } = await import('../lib/page-sim.js')
+    const srv = createPageSimServer({
+      basePath: config.basePath,
+      pagesDir: dir,
+      port: 0,
+      mock: parsePageSimMock(result.mock),
+    })
+    const started = await srv.start()
+    try {
+      const post = async method => {
+        const res = await fetch(`${started.origin}${config.basePath}/rest/shproductstataction/${method}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: method === 'getDataGridModel' ? 'pageIndex=0&pageSize=20' : JSON.stringify({ tab: 'all' }),
+        })
+        assert.equal(res.status, 200)
+        return res.json()
+      }
+      const grid = await post('getDataGridModel')
+      assert.equal(grid.total, 3)
+      assert.deepEqual(grid.data.map(row => row.rowguid), ['SIM-0001', 'SIM-0002', 'SIM-0003'])
+      const meta = await post('getStatMeta')
+      assert.deepEqual(meta.custom, {
+        success: true,
+        tabs: { all: 3, onsale: 2, off: 1 },
+        summary: { total: 3, onsaleCount: 2, offCount: 1, gysCount: 2, overThreeCount: 2 },
+      })
+    } finally {
+      await srv.stop()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

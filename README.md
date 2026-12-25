@@ -939,6 +939,8 @@ datagrid 列定义（`field` 字段名、列标题、勾选列 `trueValue/falseV
 
 也支持**普通 HTML 表格 + 页面脚本手工渲染**的报表页（如 `productstat_list.html` 商品统计查询）：页面里没有 mini-datagrid 或 Mustache 模板时，会从内联脚本读取 `epoint.execute('方法', …)` 的回调字段和逐行渲染用的行对象字段（如 `productname`、`salestatuskey`），连同表头列、字段枚举值交给模型生成；生成后自动把 `success`、`tabs`（分类计数）、`summary`（汇总条计数）、`pageIndex/pageSize` 算进接口的 `extra`，预览时表格、页签和汇总条都有数据。
 
+标准 **mini-datagrid + 独立统计接口** 的报表页（如 `productstat_list.html` 商品统计查询）同样支持：会从单元格 `renderer` 脚本收集行里实际读取、但没声明成列的字段（如 `salestatuskey`、`overthree`、`shelfgyscount`）以及比较用到的枚举值（`salestatuskey` 只能是 `onsale` / `off`）一起写进提示词；生成后自动把旧版手工表格遗留的 `list.method` / `list.root` / `list.extra` 清掉（否则 `getDataGridModel` 永远拿到空响应、页面全 0），并为 `getStatMeta` 这类统计接口写入 `meta` 规则，按生成的数据实时计算页签计数与汇总条（总数/上架/下架/供应商去重数/超 3 家商品数）。
+
 ### 2. 预览区
 
 - 页面下拉框选择 `页面目录` 里的 HTML；**查询参数** 可填 `RowGuid=EVAL-0002` 这类参数后回车/失焦生效；
@@ -987,6 +989,9 @@ datagrid 列定义（`field` 字段名、列标题、勾选列 `trueValue/falseV
 - `list`：`"数据集名"` 或 `{ "dataset": "...", "gridId": "datagrid" }`。
   `page_load` 返回 `{status, controls:[{id,type:'datagrid',pageIndex,total,data}], custom:{}}`；
   `getDataGridModel` 返回 miniui 要的 `{total, data}`，带 `pageSize` 时按 `pageIndex/pageSize` 分页。
+- `meta`：页面另有统计接口（如 `getStatMeta`）时按数据集实时计算页签计数与汇总条，例如
+  `{ "method": "getStatMeta", "dataset": "rows", "tabs": { "all": { "all": true }, "onsale": { "field": "salestatuskey", "equals": "onsale" } }, "summary": { "total": { "all": true }, "onsaleCount": { "field": "salestatuskey", "equals": "onsale" }, "gysCount": { "distinct": "gysname" } } }`。
+  计数规则支持 `{all:true}`、`{field, equals/nequals/gt/gte/lt/lte/in, and/or}`、`{distinct:"字段"}`、`{sum:"字段"}`；命中 `method` 的请求返回 `custom: { success: true, tabs, summary }`。
 - `detail`：`"数据集名"` 或 `{ "dataset", "param", "key", "fallback" }`。`page_load` 按参数名（默认
   `RowGuid`，兼容 `rowguid/id/guid`）从 URL 查询串、表单参数或编码后的 `params` 里取值；找不到用
   `fallback`，再找不到取第一条；返回放在 `custom` 里。客服列表/采购人列表按 `rowguid` 键即可。
