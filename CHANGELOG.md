@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.90.1] - 2026-12-25
+
+### Added
+
+- **变更里的 HTML 文件支持右键「页面模拟查看」**：在单仓库变更列表、多仓库批量提交的文件列表里，右键 `.html` / `.htm` 文件（未删除、非冲突）会多出「页面模拟查看」菜单项；点击后自动切到「页面模拟」tab 并直接以该文件一键模拟启动（复用已有模拟规则、自动填好页面目录/URL 前缀/接口），不需要再到页面模拟里重新搜索；打开失败时在页面模拟顶部给出原因。批量提交文件行同时补了右键菜单（页面模拟查看 / 查看差异 / 忽略此文件）。
+
 ## [1.90.0] - 2026-12-25
 
 ### Added

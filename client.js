@@ -557,6 +557,11 @@ window.__ModuleLoader__.load({
       return parts.join('/')
     }
 
+    /** Page simulation only previews .html / .htm pages (same rule as the backend). */
+    function isSimulatableHtml(filePath) {
+      return /\.html?$/i.test(String(filePath || '').trim())
+    }
+
     /**
      * `repo` is absolute, `path` is posix-relative; the OS needs one absolute
      * path. Keep the repo's own separator so `D:\x` stays a Windows path.
@@ -2917,7 +2922,7 @@ window.__ModuleLoader__.load({
      * 页面目录、URL 前缀、datagrid、接口与 mock 规则由后端按页面路径自动
      * 推导；端口被占用会自动顺延。原来的手动配置收进「高级设置」折叠区。
      */
-    function PageSimPane({ workspace, showToast }) {
+    function PageSimPane({ workspace, showToast, simTarget, onSimTargetDone }) {
       const [form, setForm] = useRemembered('sim.form', () => ({
         name: '',
         port: '9099',
@@ -3031,11 +3036,16 @@ window.__ModuleLoader__.load({
           setNotice(null)
         }
         const rememberedPages = rememberedState.get('sim.results')
+        const openingDirect = Boolean(simTarget?.absPath)
         const shouldSearch = Boolean(workspace)
+          && !openingDirect
           && (changed || !Array.isArray(rememberedPages) || rememberedPages.length === 0)
         api('/page-sim/status', {}).then(result => {
           if (!active) return
-          applyStatus(result)
+          // When the tab was opened by right-clicking a file, quickStart is
+          // about to start the server; an older "not running" answer must not
+          // overwrite the fresh state and kill the status polling.
+          if (!openingDirect) applyStatus(result)
           const config = result.config || {}
           if (!rememberedState.get('sim.formLoaded')) syncFormFromConfig(config)
           else setForm(current => {
@@ -3075,6 +3085,16 @@ window.__ModuleLoader__.load({
         })
         return () => { active = false }
       }, [workspace])
+
+      // Opened from a file's right-click menu ("页面模拟查看"): start that page
+      // directly so there is no need to search for it again in this tab.
+      useEffect(() => {
+        if (!simTarget?.absPath) return
+        const absPath = simTarget.absPath
+        const name = shortPath(absPath)
+        onSimTargetDone?.()
+        void quickStart({ absPath, file: name, fileName: name, title: name, ready: true })
+      }, [simTarget?.seq])
 
       useEffect(() => {
         if (!runtime.running) return undefined
@@ -4423,6 +4443,7 @@ window.__ModuleLoader__.load({
       const [taskWatch, setTaskWatch] = useRemembered('panel.taskWatch', false)
       const [taskDismissed, setTaskDismissed] = useRemembered('panel.taskDismissed', '')
       const [view, setView] = useRemembered('panel.view', 'search')
+      const [simTarget, setSimTarget] = useState(null)
       const [tab, setTab] = useRemembered('panel.tab', 'changes')
       const [scanTick, setScanTick] = useRemembered('panel.scanTick', 0)
       const [filter, setFilter] = useRemembered('panel.filter', 'all')
@@ -4742,6 +4763,14 @@ window.__ModuleLoader__.load({
         } catch (openError) {
           showToast(openError.message || '打开文件失败', 'error')
         }
+      }
+
+      // Right-click a changed .html/.htm file -> switch to the page-simulation
+      // tab and auto-start that exact page (reusing its saved mock rules).
+      function openInPageSim(absPath) {
+        if (!absPath || !isSimulatableHtml(absPath)) return
+        setSimTarget(current => ({ absPath, seq: (current?.seq || 0) + 1 }))
+        setView('sim')
       }
 
       async function openDiff(file, repoPath = repo?.path) {
@@ -6158,7 +6187,12 @@ window.__ModuleLoader__.load({
                 : view === 'thirdparty'
                   ? h(ThirdPartyJarsPane, { workspace, showToast })
                 : view === 'sim'
-                  ? h(PageSimPane, { workspace, showToast })
+                  ? h(PageSimPane, {
+                    workspace,
+                    showToast,
+                    simTarget,
+                    onSimTargetDone: () => setSimTarget(null),
+                  })
                 : view === 'commons'
                   ? h(CommonTablesPane, { workspace, showToast })
                 : view === 'settings'
@@ -6200,6 +6234,7 @@ window.__ModuleLoader__.load({
                     onBatchSync: () => setBatchSync({ repos: batchRepos }),
                     onAiMessage: suggestBatchMessage,
                     aiError: batchAiError,
+                    onOpenInPageSim: openInPageSim,
                   })
                   : h('div', { className: 'cc-changes-view' },
               !scan && scanning ? h('div', { className: 'cc-center' }, h(Spinner, { label: '正在扫描工作区…' })) : null,
@@ -6301,6 +6336,7 @@ window.__ModuleLoader__.load({
                   },
                   onDiff: openDiff,
                   onOpenFile: file => { void openLocalFile(file) },
+                  onOpenInPageSim: file => openInPageSim(joinRepoPath(repo.path, file.path)),
                   onIgnore: openIgnore,
                   onIgnoreByExt: openIgnoreByExt,
                   onRestore: restoreFiles,
@@ -11241,7 +11277,7 @@ window.__ModuleLoader__.load({
       onOpenRepo, onToggleRepo, onToggleAll, onToggleFile, onResolveConflict,
       onDiff, onIgnore, onCommit, onCommitPush, onPush, onClear,
       onBatchPick, onBatchMaven, onBatchBranch, onBatchSync,
-      onAiMessage, aiError,
+      onAiMessage, aiError, onOpenInPageSim,
     }) {
       const selectedCount = repos.reduce((sum, repo) => sum + (selection[repo.path]?.size || 0), 0)
       const conflictCount = repos.reduce((sum, repo) => sum + (repo.counts?.conflicted || 0), 0)
@@ -11304,6 +11340,7 @@ window.__ModuleLoader__.load({
             onResolve: () => onResolveConflict(repo.path),
             onDiff: file => onDiff(file, repo.path),
             onIgnore: file => onIgnore(file, repo.path),
+            onOpenInPageSim: file => onOpenInPageSim?.(joinRepoPath(repo.path, file.path)),
           }))),
         h('div', { className: 'cc-batch-commit' },
           h('textarea', {
@@ -11347,8 +11384,20 @@ window.__ModuleLoader__.load({
 
     function BatchRepo({
       repo, selected, busy, onOpen, onRemove, onToggleAll, onToggleFile,
-      onResolve, onDiff, onIgnore,
+      onResolve, onDiff, onIgnore, onOpenInPageSim,
     }) {
+      const [fileMenu, setFileMenu] = useState(null)
+      useEffect(() => {
+        if (!fileMenu) return undefined
+        const close = () => setFileMenu(null)
+        const onKey = event => { if (event.key === 'Escape') close() }
+        window.addEventListener('pointerdown', close)
+        window.addEventListener('keydown', onKey)
+        return () => {
+          window.removeEventListener('pointerdown', close)
+          window.removeEventListener('keydown', onKey)
+        }
+      }, [fileMenu])
       const files = repo.files || []
       const committable = files.filter(file => !file.conflicted)
       const allSelected = committable.length > 0 && committable.every(file => selected.has(file.path))
@@ -11380,6 +11429,11 @@ window.__ModuleLoader__.load({
             visibleFiles.map(file => h('div', {
               key: file.path,
               className: 'cc-batch-file' + (selected.has(file.path) ? ' is-selected' : '') + (file.conflicted ? ' is-conflict' : ''),
+              onContextMenu: event => {
+                event.preventDefault()
+                event.stopPropagation()
+                setFileMenu({ file, x: event.clientX, y: event.clientY })
+              },
             },
             file.conflicted
               ? h('span', { className: 'cc-check cc-check-lock' }, h(Icon, { name: 'alert', size: 13 }))
@@ -11412,7 +11466,46 @@ window.__ModuleLoader__.load({
             }, h(Icon, { name: 'eyeOff', size: 14 })) : null))),
         files.length > visibleFiles.length
           ? h('div', { className: 'cc-batch-more' }, `只显示前 ${visibleFiles.length} 个文件；打开仓库可查看全部。`)
-          : null)
+          : null,
+        fileMenu ? h('div', {
+          className: 'cc-context-menu',
+          role: 'menu',
+          'aria-label': `${shortPath(fileMenu.file.path)} 的文件操作`,
+          style: {
+            left: Math.max(8, Math.min(fileMenu.x, window.innerWidth - 240)),
+            top: Math.max(8, Math.min(fileMenu.y, window.innerHeight - 220)),
+          },
+          onClick: event => event.stopPropagation(),
+          onPointerDown: event => event.stopPropagation(),
+          onContextMenu: event => { event.preventDefault(); event.stopPropagation() },
+        },
+        h('span', { className: 'cc-context-title' }, shortPath(fileMenu.file.path)),
+        isSimulatableHtml(fileMenu.file.path) && fileMenu.file.status !== 'D' ? h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          disabled: fileMenu.file.conflicted,
+          title: '切到「页面模拟」并直接用当前文件启动预览（保留已有模拟规则）',
+          onClick: () => {
+            const target = fileMenu
+            setFileMenu(null)
+            onOpenInPageSim?.(target.file)
+          },
+        }, '页面模拟查看') : null,
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          onClick: () => { setFileMenu(null); onDiff(fileMenu.file) },
+        }, '查看差异'),
+        h('span', { className: 'cc-context-sep' }),
+        h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          disabled: fileMenu.file.conflicted,
+          onClick: () => { const target = fileMenu; setFileMenu(null); onIgnore(target.file) },
+        }, '忽略此文件…')) : null)
     }
 
     function BatchReport({ report, onClose }) {
@@ -12579,7 +12672,7 @@ window.__ModuleLoader__.load({
 
     function ChangesPane({
       repo, files, filter, setFilter, selectedPaths, selectedCount, allCommittable, message, setMessage,
-      busy, canPush, onToggle, onToggleMany, onToggleAll, onDiff, onOpenFile, onIgnore, onIgnoreByExt, onCommit, onCommitPush, onPush,
+      busy, canPush, onToggle, onToggleMany, onToggleAll, onDiff, onOpenFile, onOpenInPageSim, onIgnore, onIgnoreByExt, onCommit, onCommitPush, onPush,
       onRestore, amendMode, amendInfo, onToggleAmend, onUndoLastCommit,
     }) {
       const [query, setQuery] = useRemembered('changes.query', '')
@@ -12958,6 +13051,14 @@ window.__ModuleLoader__.load({
           title: fileMenu.file.conflicted ? '冲突文件请先在“解决冲突”里处理' : '用系统默认程序打开这个文件（不是看差异）',
           onClick: () => { setFileMenu(null); onOpenFile?.(fileMenu.file) },
         }, '打开文件'),
+        isSimulatableHtml(fileMenu.file.path) && fileMenu.file.status !== 'D' ? h('button', {
+          type: 'button',
+          className: 'cc-context-item',
+          role: 'menuitem',
+          disabled: fileMenu.file.conflicted,
+          title: '切到「页面模拟」并直接用当前文件启动预览（保留已有模拟规则）',
+          onClick: () => { const target = fileMenu; setFileMenu(null); onOpenInPageSim?.(target.file) },
+        }, '页面模拟查看') : null,
         h('button', {
           type: 'button',
           className: 'cc-context-item',
