@@ -563,3 +563,174 @@ test('generatePageSimMock resets stale report rules and fills getDataGridModel +
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+const SHELF_POOL_PAGE = `<!DOCTYPE html>
+<html><head><title>商品上架池管理</title></head><body>
+<div class="fui-search">
+  <div role="control" label="商品名称"><input bind="productname" id="productname" class="mini-textbox"/></div>
+  <div role="control" label="控制方式"><input bind="manualmode" id="manualmode" class="mini-combobox"
+       data='[{"id":"","text":"全部"},{"id":"0","text":"自动"},{"id":"1","text":"强制入池"},{"id":"2","text":"强制出池"}]'/></div>
+</div>
+<div class="pool-stats">
+  <span class="pool-stat"><span class="pool-stat-label">在池数量</span><span class="pool-stat-num" id="statPool">0</span></span>
+  <span class="pool-stat"><span class="pool-stat-label">在售数量</span><span class="pool-stat-num" id="statOnSale">0</span></span>
+  <span class="pool-stat"><span class="pool-stat-label">供应商数量</span><span class="pool-stat-num" id="statSupplier">0</span></span>
+</div>
+<div id="datagrid" action="getDataGridModel" class="mini-datagrid" idField="spuguid">
+  <div property="columns">
+    <div field="productname">商品名称</div>
+    <div field="gysname">供应商</div>
+    <div field="suppliercount">有效供应商数</div>
+    <div field="autopoolstatus" renderer="onAutoRenderer">自动判定</div>
+    <div field="manualmode" renderer="onManualRenderer">控制方式</div>
+    <div field="manualreason" renderer="onManualInfoRenderer">手动操作记录</div>
+  </div>
+</div>
+<script>
+epoint.initPage('shproductshelfpollaction', '@all', function () {});
+function loadPoolStats() {
+  epoint.execute('getPoolStats', null, null, function (res) {
+    var map = {};
+    if (res) {
+      var pairs = String(res).split('|');
+      for (var i = 0; i < pairs.length; i++) {
+        var kv = pairs[i].split('=');
+        if (kv.length === 2) { map[kv[0]] = kv[1]; }
+      }
+    }
+    setStatText('statPool', map.inpool);
+    setStatText('statOnSale', map.onsale);
+    setStatText('statSupplier', map.supplier);
+  });
+}
+function onProductRenderer(e) {
+  var row = e.record;
+  var inPool = row.poolstatus === '1' || row.poolstatus === 1;
+  var stRaw = row.salestatusraw || row.salestatus;
+  if (String(row.haspic) === '1' && row.picurl) { return (inPool ? '在池 ' : '不在池 ') + row.productname + stRaw; }
+  return '';
+}
+function onAutoRenderer(e) {
+  var v = e.value;
+  if (v === '1') return '满足';
+  if (v === '0') return '供应商不足三家';
+  return '';
+}
+function onManualRenderer(e) {
+  var v = e.value;
+  if (v === '1') return '强制入池';
+  if (v === '2') return '强制出池';
+  return '自动';
+}
+function onManualInfoRenderer(e) {
+  var r = e.record;
+  if (r.manualmode !== '1' && r.manualmode !== '2') return '';
+  var who = (r.manualoperatorname || '') + (r.manualdatetxt ? ' ' + r.manualdatetxt : '');
+  return (r.manualreason || '') + who;
+}
+</script>
+</body></html>`
+
+test('parses e.value renderer enums, combobox options and getPoolStats computed endpoint', () => {
+  const schema = extractPageSchema(SHELF_POOL_PAGE)
+  const columns = schema.grids[0].columns
+  const auto = columns.find(column => column.field === 'autopoolstatus')
+  assert.deepEqual(auto.enum, ['1', '0'])
+  const mode = columns.find(column => column.field === 'manualmode')
+  assert.deepEqual(mode.enum, ['0', '1', '2'])
+  assert.deepEqual(schema.computedEndpoints.map(item => item.method), ['getPoolStats'])
+  assert.equal(schema.computedEndpoints[0].template, 'inpool=$inpool|onsale=$onsale|supplier=$supplier')
+  assert.deepEqual(schema.computedEndpoints[0].labels, {
+    inpool: '在池数量', onsale: '在售数量', supplier: '供应商数量',
+  })
+})
+
+test('generatePageSimMock normalizes enum strings, computes getPoolStats and filters searches', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-pagesim-ai-shelf-'))
+  try {
+    const page = join(dir, 'shelfpoll_list.html')
+    await writeFile(page, SHELF_POOL_PAGE, 'utf8')
+    const rows = [
+      { spuguid: 'SIM-0001', productname: '钢丝绳 6mm', gysname: '河南甲供应商', suppliercount: 4, autopoolstatus: 1, manualmode: 0, manualreason: '', poolstatus: 1, salestatusraw: '1', haspic: 1, picurl: '' },
+      { spuguid: 'SIM-0002', productname: '轴承 6204', gysname: '洛阳乙供应商', suppliercount: 2, autopoolstatus: 0, manualmode: 1, manualreason: '仅2家，审批强制入池', manualoperatorname: '张三', manualdatetxt: '2026-12-01 10:00:00', poolstatus: 1, salestatusraw: '0', haspic: 1, picurl: '' },
+      { spuguid: 'SIM-0003', productname: '焊条 J422', gysname: '河南甲供应商', suppliercount: 2, autopoolstatus: 0, manualmode: 2, manualreason: '暂停对外展示', manualoperatorname: '李四', manualdatetxt: '2026-12-02 10:00:00', poolstatus: 0, salestatusraw: '1', haspic: 1, picurl: '' },
+    ]
+    const config = {
+      basePath: '/qytpframe_cs/productmanage/shelfpoll',
+      pagesDir: dir,
+      mock: {
+        datasets: { autoRows1: [] },
+        actions: { shproductshelfpollaction: { list: { dataset: 'autoRows1' } } },
+      },
+    }
+    const captures = []
+    const llm = fakeLlm(JSON.stringify({ datasets: { autoRows1: rows } }), captures)
+    const result = await generatePageSimMock({
+      getLlm: () => llm,
+      getModel: () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
+      config,
+      absPath: page,
+    })
+    const prompt = captures[0].messages[0].content[0].text
+    assert.match(prompt, /autopoolstatus：自动判定（只能取这些值：1 \/ 0）/)
+    assert.match(prompt, /manualmode：控制方式（只能取这些值：0 \/ 1 \/ 2）/)
+    assert.match(prompt, /manualoperatorname（渲染器用字段，操作人姓名）/)
+    assert.match(prompt, /混合分布/)
+    assert.match(prompt, /请输出字符串/)
+
+    const stored = result.mock.datasets.autoRows1
+    assert.equal(stored[0].autopoolstatus, '1')
+    assert.equal(stored[0].manualmode, '0')
+    assert.equal(stored[0].poolstatus, '1')
+    const action = result.mock.actions.shproductshelfpollaction
+    assert.equal(action.computed[0].method, 'getPoolStats')
+    assert.deepEqual(action.computed[0].metrics, {
+      inpool: { field: 'poolstatus', equals: '1' },
+      onsale: { field: 'salestatusraw', equals: '1' },
+      supplier: { distinct: 'gysname' },
+    })
+
+    const { createPageSimServer, parsePageSimMock } = await import('../lib/page-sim.js')
+    const srv = createPageSimServer({
+      basePath: config.basePath,
+      pagesDir: dir,
+      port: 0,
+      mock: parsePageSimMock(result.mock),
+    })
+    const started = await srv.start()
+    try {
+      const post = async (method, commonDto) => {
+        const body = new URLSearchParams({ commonDto: JSON.stringify(commonDto || []) }).toString()
+        const res = await fetch(`${started.origin}${config.basePath}/rest/shproductshelfpollaction/${method}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body,
+        })
+        assert.equal(res.status, 200)
+        return res.json()
+      }
+      const stats = await post('getPoolStats')
+      assert.equal(stats.custom, 'inpool=2|onsale=2|supplier=2')
+
+      const all = await post('getDataGridModel', [])
+      assert.equal(all.total, 3)
+
+      const byName = await post('getDataGridModel', [{ type: 'textbox', bind: 'productname', value: '钢丝绳' }])
+      assert.equal(byName.total, 1)
+      assert.equal(byName.data[0].spuguid, 'SIM-0001')
+      const filteredStats = await post('getPoolStats', [{ type: 'textbox', bind: 'productname', value: '钢丝绳' }])
+      assert.equal(filteredStats.custom, 'inpool=1|onsale=1|supplier=1')
+
+      const byMode = await post('getDataGridModel', [{ type: 'combobox', bind: 'manualmode', value: '2' }])
+      assert.equal(byMode.total, 1)
+      assert.equal(byMode.data[0].spuguid, 'SIM-0003')
+
+      const before = await post('getDataGridModel', [{ type: 'textbox', bind: 'productname', value: '钢丝绳' }])
+      assert.equal(before.total, 1)
+    } finally {
+      await srv.stop()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

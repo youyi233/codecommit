@@ -952,6 +952,10 @@ datagrid 列定义（`field` 字段名、列标题、勾选列 `trueValue/falseV
 
 标准 **mini-datagrid + 独立统计接口** 的报表页（如 `productstat_list.html` 商品统计查询）同样支持：会从单元格 `renderer` 脚本收集行里实际读取、但没声明成列的字段（如 `salestatuskey`、`overthree`、`shelfgyscount`）以及比较用到的枚举值（`salestatuskey` 只能是 `onsale` / `off`）一起写进提示词；生成后自动把旧版手工表格遗留的 `list.method` / `list.root` / `list.extra` 清掉（否则 `getDataGridModel` 永远拿到空响应、页面全 0），并为 `getStatMeta` 这类统计接口写入 `meta` 规则，按生成的数据实时计算页签计数与汇总条（总数/上架/下架/供应商去重数/超 3 家商品数）。
 
+列 **renderer** 自己判断的字段也会补进提示词：从 `renderer` 函数里收集对 `e.value` 的比较值（如 `onAutoRenderer` 判断 `'1'`/`'0'` → `autopoolstatus` 只能取 `1 / 0`）、从搜索下拉的 `data` 选项里收集枚举（如 `manualmode` 取 `0 / 1 / 2`），并给 `manualoperatorname` / `manualdatetxt` 等隐藏字段标注“操作人姓名 / 操作时间”。提示词要求枚举列混合分布、手动操作的行填写原因/操作人/操作时间；生成后会把模型输出的数字/布尔枚举值规范成字符串，避免页面用 `=== '1'` 严格比较时空白。对于 `epoint.execute('getPoolStats', …)` 这类返回 `key=value|key=value` 字符串的顶部汇总接口，会自动生成 `computed` 规则（在池数按 `poolstatus=1`、在售数按 `salestatusraw=1`、供应商数按 `gysname` 去重），提示词里的“在池数量 / 在售数量 / 供应商数量”也会真正有值。
+
+> 模拟器也会按页面搜索表单过滤 mock 数据：文本框做模糊包含匹配、下拉框做精确匹配，筛选条件来自页面提交的 `commonDto`；表格分页、页签计数、汇总条和 `computed` 统计都基于筛选后的行。按钮类 `epoint.execute('forceIn', …)` 仍走 `commands` 规则（只做状态演示与提示，不做真实业务校验）；点击跳转到其他页面或外链时，浏览器会加载真实 HTML，但其他页面的接口与数据不在当前单页 mock 配置里，通常显示空数据或 404。
+
 ### 2. 预览区
 
 - 页面下拉框选择 `页面目录` 里的 HTML；**查询参数** 可填 `RowGuid=EVAL-0002` 这类参数后回车/失焦生效；
@@ -1003,6 +1007,10 @@ datagrid 列定义（`field` 字段名、列标题、勾选列 `trueValue/falseV
 - `meta`：页面另有统计接口（如 `getStatMeta`）时按数据集实时计算页签计数与汇总条，例如
   `{ "method": "getStatMeta", "dataset": "rows", "tabs": { "all": { "all": true }, "onsale": { "field": "salestatuskey", "equals": "onsale" } }, "summary": { "total": { "all": true }, "onsaleCount": { "field": "salestatuskey", "equals": "onsale" }, "gysCount": { "distinct": "gysname" } } }`。
   计数规则支持 `{all:true}`、`{field, equals/nequals/gt/gte/lt/lte/in, and/or}`、`{distinct:"字段"}`、`{sum:"字段"}`；命中 `method` 的请求返回 `custom: { success: true, tabs, summary }`。
+- `computed`：页面另有返回 `key=value|key=value` 字符串的汇总接口（如 `getPoolStats`）时按数据集实时计算并返回字符串，例如
+  `[{ "method": "getPoolStats", "dataset": "rows", "template": "inpool=$inpool|onsale=$onsale|supplier=$supplier", "metrics": { "inpool": { "field": "poolstatus", "equals": "1" }, "onsale": { "field": "salestatusraw", "equals": "1" }, "supplier": { "distinct": "gysname" } } }]`。
+  `template` 里的 `$变量` 用 `metrics` 同名规则的计算结果替换（规则同上）；请求命中 `method` 时返回 `custom: "inpool=...|onsale=...|supplier=..."`，页面若有筛选条件会先过滤数据集再计算。
+- 查询过滤：任何列表 / `meta` / `tabs` / `computed` 请求都会读取 POST 体里的 `commonDto` 表单控件值，对数据集按字段做过滤（`textbox` 模糊包含、`combobox`/`datepicker` 精确匹配；只处理数据行里存在的字段），因此模拟页的搜索、下拉筛选和顶部统计可以联动。
 - `detail`：`"数据集名"` 或 `{ "dataset", "param", "key", "fallback" }`。`page_load` 按参数名（默认
   `RowGuid`，兼容 `rowguid/id/guid`）从 URL 查询串、表单参数或编码后的 `params` 里取值；找不到用
   `fallback`，再找不到取第一条；返回放在 `custom` 里。客服列表/采购人列表按 `rowguid` 键即可。

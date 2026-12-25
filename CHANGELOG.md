@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.91.0] - 2026-12-25
+
+### Added
+
+- **页面模拟支持搜索过滤与顶部汇总统计**：数据列表接口（`getDataGridModel` / `page_load` / 自定义列表方法）、`meta` / `tabs` 统计和新的 `computed` 汇总接口都会读取页面表单提交的 `commonDto`，按文本框（模糊包含）与下拉框（精确匹配）过滤内存里的 mock 数据集；页面点搜索/刷新时表格与统计数字会跟着变。mock 动作新增 `computed` 规则，用于 `getPoolStats` 这类返回 `key=value|key=value` 纯字符串的汇总接口（如商品上架池的在池数量/在售数量/供应商数量），计数复用 `all/field/equals/in/distinct/sum` 规则并随筛选后的行实时计算。纯本地计算，不调用模型、不增加额外内存占用。
+- **AI 模拟数据补齐「自动判定 / 控制方式 / 手动操作记录」这类渲染器字段**：解析列 `renderer` 函数里对 `e.value` 的判断字面量（如 `'1'`/`'0'`）和搜索下拉的 `data` 选项，合并进列枚举提示（`autopoolstatus: 1/0`、`manualmode: 0/1/2`）；同时从 `!==`/`!=` 比较里收集隐藏字段枚举（`manualmode`），给 `manualoperatorname` / `manualdatetxt` 等隐藏字段补角色提示（操作人姓名/操作时间）。提示词要求枚举列混合分布、手动操作行填写原因/操作人/操作时间、枚举值输出字符串；生成后自动把模型输出的数字/布尔枚举值规范成字符串，避免页面严格比较 `=== '1'` 时显示空白。
+
+### Fixed
+
+- **商品上架池管理（`shelfpoll_list.html`）模拟页「自动判定 / 手动操作记录」空白、顶部统计全 0**：除上述渲染器枚举与提示词修复外，AI 生成会自动为该页创建 `getPoolStats` 的 `computed` 规则（在池数按 `poolstatus=1`、在售数按 `salestatusraw=1`、供应商数按 `gysname` 去重）；当前已保存的 mock 也同步修正了 `manualmode`（改为 `0/1/2`）、`autopoolstatus`、`poolstatus`、`haspic` 的类型和值，并补上 `computed` 规则。
+
 ## [1.90.2] - 2026-12-25
 
 ### Fixed
