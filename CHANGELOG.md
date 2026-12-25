@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.90.2] - 2026-12-25
+
+### Fixed
+
+- **状态看起来卡住、右上角刷新只刷新仓库列表**：顶部 **刷新** 现在是一次「刷新全部状态」——强制重新扫描仓库（忽略缓存），同时通知变更面板重读待推送提交、提交记录面板重载当前历史列表与提交详情、冲突面板重读当前冲突块、文件面板重读文件树，完成后 toast 汇总提示。刷新失败时不再弹成功提示。
+- **筛选为空时看不出文件在哪个状态**：变更筛选按钮（全部 / 未暂存 / 已暂存 / 冲突）旁显示各自文件数量；当前筛选下没有文件时，空状态会写明本次筛选以及仓库里未暂存 / 已暂存 / 冲突各有几个文件，不会再看起来像状态卡住。
+
 ## [1.90.1] - 2026-12-25
 
 ### Added

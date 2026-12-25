@@ -1503,7 +1503,7 @@ window.__ModuleLoader__.load({
     // fresh workspace switch and wipe it again.
     const panelRuntime = { scannedWorkspace: '' }
     const searchRuntime = { workspace: '', queryKey: '' }
-    const historyRuntime = { branchKey: '', listKey: '', detailKey: '' }
+    const historyRuntime = { branchKey: '', listKey: '', detailKey: '', refreshKey: -1, detailRefreshKey: -1 }
     // Viewer snapshots kept across a plugin switch: an unfinished edit draft
     // and the scroll offset of the file being read.
     const viewerDrafts = new Map()
@@ -4446,6 +4446,9 @@ window.__ModuleLoader__.load({
       const [simTarget, setSimTarget] = useState(null)
       const [tab, setTab] = useRemembered('panel.tab', 'changes')
       const [scanTick, setScanTick] = useRemembered('panel.scanTick', 0)
+      // Bumped only by the header refresh button: panes that keep their own
+      // data (pending commits, commit history, file tree) reload on it.
+      const [manualRefresh, setManualRefresh] = useState(0)
       const [filter, setFilter] = useRemembered('panel.filter', 'all')
       const [repoSearch, setRepoSearch] = useRemembered('panel.repoSearch', '')
       const [hiddenRepos, setHiddenRepos] = useRemembered('panel.hiddenRepos', [])
@@ -4557,11 +4560,13 @@ window.__ModuleLoader__.load({
               || data.repos[0]
             return preferred?.path || ''
           })
+          return true
         } catch (scanError) {
           if (scanError.name !== 'AbortError') {
             setError(scanError.message)
             if (!options.silent) showToast(scanError.message, 'error')
           }
+          return false
         } finally {
           if (abortRef.current === controller) setScanning(false)
         }
@@ -4691,6 +4696,12 @@ window.__ModuleLoader__.load({
         }
       }, [tab, repo?.path, conflictFiles.length])
 
+      // Manual refresh while looking at a conflict re-reads its blocks too.
+      useEffect(() => {
+        if (!manualRefresh || tab !== 'conflicts' || !conflictState?.path) return
+        void openConflict(conflictState.path)
+      }, [manualRefresh])
+
       useEffect(() => {
         const handler = event => {
           if (event.key !== 'Escape') return
@@ -4812,6 +4823,16 @@ window.__ModuleLoader__.load({
 
       async function refreshAfterAction() {
         if (workspace) await runScan(workspace, { refresh: true, silent: true })
+      }
+
+      // Header refresh: re-read repository statuses from disk AND tell every
+      // pane holding its own snapshot (pending commits, history, files) to
+      // reload, so a state that looks stuck gets unstuck in one click.
+      async function refreshAll() {
+        if (!workspace) return
+        setManualRefresh(tick => tick + 1)
+        const ok = await runScan(workspace, { refresh: true })
+        if (ok) showToast('已刷新全部状态：仓库、变更、待推送提交、提交记录和文件列表。', 'success')
       }
 
       async function doToggleAmend() {
@@ -6001,9 +6022,9 @@ window.__ModuleLoader__.load({
               h(Button, {
                 icon: 'refresh',
                 size: 'sm',
-                onClick: () => runScan(workspace, { refresh: true }),
+                onClick: () => { void refreshAll() },
                 disabled: !workspace || scanning,
-                title: '重新扫描工作区',
+                title: '刷新全部状态：重新扫描仓库，并刷新变更列表、待推送提交、提交记录和文件列表',
               }, scanning ? '扫描中' : '刷新'))),
           view === 'changes' && scan ? h('div', { className: 'cc-summary' },
             h('div', { className: 'cc-summary-item' }, h('strong', null, formatCount(summary.repos)), h('span', null, '仓库')),
@@ -6318,6 +6339,7 @@ window.__ModuleLoader__.load({
                   }, '文件')),
                 tab === 'changes' ? h(ChangesPane, {
                   repo,
+                  refreshTick: manualRefresh,
                   files: filteredFiles,
                   filter,
                   setFilter,
@@ -6375,6 +6397,7 @@ window.__ModuleLoader__.load({
                 }) : tab === 'history' ? h(HistoryPane, {
                   repo,
                   showToast,
+                  refreshTick: manualRefresh,
                   onRefresh: refreshAfterAction,
                   onConflicts: () => setTab('conflicts'),
                 })
@@ -8872,7 +8895,7 @@ window.__ModuleLoader__.load({
 
     const HISTORY_PAGE = 80
 
-    function HistoryPane({ repo, showToast, onRefresh, onConflicts }) {
+    function HistoryPane({ repo, showToast, onRefresh, onConflicts, refreshTick = 0 }) {
       const [data, setData] = useRemembered('history.data', null)
       const [commits, setCommits] = useRemembered('history.commits', [])
       const [selected, setSelected] = useRemembered('history.selected', null)
@@ -8984,15 +9007,20 @@ window.__ModuleLoader__.load({
         // flight while unmounted keeps writing there too), so do not reload
         // and jump back to the first commit.
         const key = `${repo.path}|${repo.kind}|${branch}|${repo.kind === 'git' ? search : ''}`
+        // A new manual refresh (header 刷新) forces a reload even when this
+        // page was already loaded for the same repo/branch/search.
+        const forced = historyRuntime.refreshKey !== refreshTick
         // A fetch interrupted by unmount leaves its loading flag true in the
         // store (the stale response is dropped by `seq`), so only a loaded
         // page that is not stuck mid-flight allows skipping the reload.
-        if (historyRuntime.listKey === key
+        if (!forced
+          && historyRuntime.listKey === key
           && rememberedState.get('history.data')
           && !rememberedState.get('history.loading')) {
           if (rememberedState.get('history.loadingMore')) setLoadingMore(false)
           return undefined
         }
+        historyRuntime.refreshKey = refreshTick
         historyRuntime.listKey = key
         setCommits([])
         setSelected(null)
@@ -9000,7 +9028,7 @@ window.__ModuleLoader__.load({
         void loadHistory()
         return () => { seq.current += 1 }
         // SVN filters the loaded page client-side, so retyping must not reload.
-      }, [repo.path, branch, repo.kind === 'git' ? search : ''])
+      }, [repo.path, branch, repo.kind === 'git' ? search : '', refreshTick])
 
       useEffect(() => {
         if (!selected) {
@@ -9009,11 +9037,13 @@ window.__ModuleLoader__.load({
           return undefined
         }
         const key = `${repo.path}|${selected.hash}`
-        if (historyRuntime.detailKey === key && rememberedState.get('history.detail')) {
+        const forced = historyRuntime.detailRefreshKey !== refreshTick
+        if (!forced && historyRuntime.detailKey === key && rememberedState.get('history.detail')) {
           if (rememberedState.get('history.detailLoading')) setDetailLoading(false)
           return undefined
         }
         historyRuntime.detailKey = key
+        historyRuntime.detailRefreshKey = refreshTick
         let active = true
         setDetailLoading(true)
         api('/commit-detail', {
@@ -9025,7 +9055,7 @@ window.__ModuleLoader__.load({
           .catch(detailError => { if (active) setError(detailError.message) })
           .finally(() => { if (active) setDetailLoading(false) })
         return () => { active = false }
-      }, [repo.path, selected?.hash])
+      }, [repo.path, selected?.hash, refreshTick])
 
       // SVN log has no search option here, so it keeps the old in-memory
       // filter; git answers from the server over its full history.
@@ -12673,7 +12703,7 @@ window.__ModuleLoader__.load({
     function ChangesPane({
       repo, files, filter, setFilter, selectedPaths, selectedCount, allCommittable, message, setMessage,
       busy, canPush, onToggle, onToggleMany, onToggleAll, onDiff, onOpenFile, onOpenInPageSim, onIgnore, onIgnoreByExt, onCommit, onCommitPush, onPush,
-      onRestore, amendMode, amendInfo, onToggleAmend, onUndoLastCommit,
+      onRestore, amendMode, amendInfo, onToggleAmend, onUndoLastCommit, refreshTick = 0,
     }) {
       const [query, setQuery] = useRemembered('changes.query', '')
       const [visible, setVisible] = useRemembered('changes.visible', 240)
@@ -12743,7 +12773,18 @@ window.__ModuleLoader__.load({
           .then(data => { if (!cancelled) setPending({ loading: false, error: '', data }) })
           .catch(error => { if (!cancelled) setPending({ loading: false, error: error.message, data: null }) })
         return () => { cancelled = true }
-      }, [repo.path, repo.ahead, repo.branch, repo.upstream, hasPending])
+      }, [repo.path, repo.ahead, repo.branch, repo.upstream, hasPending, refreshTick])
+      // Counts per status filter: the list can look "stuck empty" when the
+      // remembered filter (e.g. 已暂存) simply has no files while 未暂存 does.
+      const filterCounts = useMemo(() => {
+        const counts = { all: files.length, conflict: 0, staged: 0, unstaged: 0 }
+        for (const file of files) {
+          if (file.conflicted) counts.conflict += 1
+          if (file.staged) counts.staged += 1
+          if (file.unstaged) counts.unstaged += 1
+        }
+        return counts
+      }, [files])
       const sorted = useMemo(() => [...files].sort((left, right) => {
         if (left.conflicted !== right.conflicted) return left.conflicted ? -1 : 1
         return left.path.localeCompare(right.path)
@@ -12810,7 +12851,7 @@ window.__ModuleLoader__.load({
                 key,
                 className: 'cc-filter' + (filter === key ? ' is-active' : ''),
                 onClick: () => setFilter(key),
-              }, label))),
+              }, label, h('span', { className: 'cc-filter-count' }, formatCount(filterCounts[key] || 0))))),
           h('div', { className: 'cc-toolbar-right' },
             h('button', {
               type: 'button',
@@ -12904,7 +12945,7 @@ window.__ModuleLoader__.load({
             title: repo.clean ? '工作区是干净的' : '这个筛选下没有文件',
             children: repo.clean
               ? (hasPending ? '没有未提交的修改，但还有提交没推到远程——上面可以直接推送。' : '没有未提交的修改。')
-              : '切换筛选条件看看。',
+              : `当前筛选是「${({ all: '全部', unstaged: '未暂存', staged: '已暂存', conflict: '冲突' })[filter] || filter}」；这个仓库共有 ${formatCount(files.length)} 个改动（未暂存 ${formatCount(filterCounts.unstaged)} · 已暂存 ${formatCount(filterCounts.staged)} · 冲突 ${formatCount(filterCounts.conflict)}）。切换上面的筛选条件，或点右上角「刷新」重新读取状态。`,
           })
           : rows.length === 0
             ? h(Empty, { icon: 'search', title: '没有匹配的文件', children: '换一个文件名片段试试。' })
@@ -14808,9 +14849,11 @@ window.__ModuleLoader__.load({
       .cc-pane-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 9px; }
       .cc-toolbar-right { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
       .cc-filters { display: flex; gap: 4px; flex-wrap: wrap; }
-      .cc-filter { border: 1px solid transparent; background: transparent; color: var(--cc-muted); padding: 4px 8px; border-radius: 6px; cursor: pointer; font-size: 11.5px; }
+      .cc-filter { display: inline-flex; align-items: center; gap: 4px; border: 1px solid transparent; background: transparent; color: var(--cc-muted); padding: 4px 8px; border-radius: 6px; cursor: pointer; font-size: 11.5px; }
       .cc-filter:hover { color: var(--cc-ink); background: color-mix(in srgb, var(--cc-ink) 5%, transparent); }
       .cc-filter.is-active { color: var(--cc-ink); background: var(--cc-raised); border-color: var(--cc-line); font-weight: 600; }
+      .cc-filter-count { font-size: 10px; font-weight: 500; color: var(--cc-muted); background: color-mix(in srgb, var(--cc-ink) 6%, transparent); border-radius: 999px; padding: 0 5px; line-height: 15px; min-width: 15px; text-align: center; }
+      .cc-filter.is-active .cc-filter-count { color: var(--cc-ink); background: color-mix(in srgb, var(--cc-accent) 13%, transparent); }
       .cc-file-search { display: flex; align-items: center; gap: 5px; height: 27px; padding: 0 7px; border: 1px solid var(--cc-line); border-radius: 7px; background: var(--cc-surface); color: var(--cc-muted); }
       .cc-file-search input { width: 118px; border: 0; outline: none; background: transparent; color: var(--cc-ink); font-size: 11.5px; }
       .cc-file-search input::placeholder { color: var(--cc-muted); }
