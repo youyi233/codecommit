@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.91.1] - 2026-12-29
+
+### Fixed
+
+- **勾选已删除文件提交/暂存报 `pathspec ... did not match any files`，整批提交中止**：文件从索引和工作区都消失后（已暂存的删除），Git 的路径匹配器不再认识它，`git add -- <路径>` 和 `git commit -- <路径>` 都会直接失败，导致同一批里其它正常文件也提交不了（多仓库批量提交时整个仓库失败）。
+  - 暂存：`gitStage` 先识别「索引里没有且磁盘上不存在」的路径，不再把它们交给 `git add`，重复暂存这类删除变成安静的空操作。
+  - 提交：`gitCommit` 在暂存后按索引与工作区实际状态判定删除；当选中的文件覆盖全部已暂存内容时走整份索引提交；只选了其中一部分（删除 + 其它文件、同时还有未勾选的暂存内容）时，用临时索引（`GIT_INDEX_FILE`，从 HEAD 叠加本次勾选的条目/删除）执行真正的 `git commit`，hooks 照常运行，未勾选的暂存内容原样保留，`--amend` 同样适用。之前「已忽略的已缓存删除 + 有未勾选暂存内容」直接报错的情况现在也能正常部分提交。
+  - 提交结果新增 `committedDeletions`（本次提交里的删除数），成功后提示会注明「含 N 个已删除文件」；已不存在于 HEAD 的过期路径会被安全忽略，不再连带整批失败。
+
 ## [1.91.0] - 2026-12-25
 
 ### Added

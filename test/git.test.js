@@ -258,7 +258,7 @@ test('skips ignored untracked files instead of failing the commit', async () => 
   }
 })
 
-test('refuses a whole-index commit when unrelated changes are staged', async () => {
+test('commits a cached deletion alone and leaves unrelated staged work staged', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-ignored-busy-'))
   try {
     await makeRepo(root)
@@ -270,13 +270,54 @@ test('refuses a whole-index commit when unrelated changes are staged', async () 
     await writeFile(join(root, 'stray.txt'), 'staged elsewhere\n', 'utf8')
     git(root, 'add', '--', 'stray.txt')
 
-    await assert.rejects(
-      () => gitCommit(root, ['dropped.txt'], 'only dropped'),
-      error => error.code === 'IGNORED_DELETION_NEEDS_FULL_COMMIT',
-    )
-    // Nothing was committed behind the user's back.
-    const log = git(root, 'log', '--oneline', '--max-count=1')
-    assert.match(log, /add dropped$/)
+    const result = await gitCommit(root, ['dropped.txt'], 'only dropped')
+    assert.equal(result.wholeIndex, false)
+    assert.equal(result.partialIndex, true)
+    assert.equal(result.committedDeletions, 1)
+    assert.equal(git(root, 'log', '-1', '--pretty=%s'), 'only dropped')
+    assert.equal(git(root, 'ls-tree', '--name-only', 'HEAD').includes('dropped.txt'), false)
+    assert.equal(await readFile(join(root, 'dropped.txt'), 'utf8'), 'keep me\n')
+    // The unrelated staged addition must still sit in the index.
+    assert.equal(git(root, 'diff', '--cached', '--name-only'), 'stray.txt')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('commits a staged deletion together with selected edits and leaves other staged files alone', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-codecommit-deleted-'))
+  try {
+    await makeRepo(root)
+    await writeFile(join(root, 'gone.txt'), 'bye\n', 'utf8')
+    await writeFile(join(root, 'other.txt'), 'other\n', 'utf8')
+    git(root, 'add', '--', 'gone.txt', 'other.txt')
+    git(root, 'commit', '-m', 'add both')
+    // The file is removed and its deletion staged, exactly like the UI does.
+    await rm(join(root, 'gone.txt'))
+    await gitStage(root, ['gone.txt'])
+    assert.equal(git(root, 'status', '--porcelain', '--', 'gone.txt'), 'D  gone.txt')
+    // Staging an already staged deletion again must stay a quiet no-op instead
+    // of failing with "pathspec 'gone.txt' did not match any files".
+    const restage = await gitStage(root, ['gone.txt'])
+    assert.deepEqual(restage.staged, [])
+    assert.deepEqual(restage.vanished, ['gone.txt'])
+
+    await writeFile(join(root, 'app.txt'), 'line one\nline two edited\n', 'utf8')
+    await writeFile(join(root, 'other.txt'), 'other staged\n', 'utf8')
+    git(root, 'add', '--', 'other.txt')
+
+    const result = await gitCommit(root, ['gone.txt', 'app.txt'], 'drop gone and edit app')
+    assert.equal(result.wholeIndex, false)
+    assert.equal(result.partialIndex, true)
+    assert.equal(result.committedDeletions, 1)
+    assert.equal(git(root, 'log', '-1', '--pretty=%s'), 'drop gone and edit app')
+    const files = git(root, 'show', '--name-status', '--format=', 'HEAD')
+    assert.match(files, /^D\tgone\.txt$/m)
+    assert.match(files, /^M\tapp\.txt$/m)
+    assert.doesNotMatch(files, /other\.txt/)
+    // Unselected staged edit is untouched and the committed entries are clean.
+    assert.equal(git(root, 'diff', '--cached', '--name-only'), 'other.txt')
+    assert.equal(git(root, 'status', '--porcelain', '--', 'gone.txt', 'app.txt'), '')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

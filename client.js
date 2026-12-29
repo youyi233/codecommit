@@ -4912,6 +4912,7 @@ window.__ModuleLoader__.load({
             amend: Boolean(amend) && repo.kind === 'git',
           })
           const wasAmend = Boolean(result.amended)
+          const deletionNote = result.committedDeletions ? `（含 ${result.committedDeletions} 个已删除文件）` : ''
           if (result.pushError) {
             showToast(`${wasAmend ? '已修改上次提交' : '已提交'}，但推送失败：${result.pushError}`, 'error')
           } else if (result.push) {
@@ -4919,9 +4920,7 @@ window.__ModuleLoader__.load({
               ? `已修改上次提交并推送 ${result.files.length} 个文件。`
               : result.mergeCommit
                 ? `已创建合并提交并推送（包含全部已暂存内容）。`
-                : result.ignoredDeletions
-                  ? `已提交并推送 ${result.files.length} 个文件（含 ${result.ignoredDeletions} 条从仓库移除的删除记录）。`
-                  : `已提交并推送 ${result.files.length} 个文件。`, 'success')
+                : `已提交并推送 ${result.files.length} 个文件${deletionNote}。`, 'success')
           } else if (repo.kind === 'svn') {
             showToast(`已提交 ${result.files.length} 个文件到 SVN 服务器。`, 'success')
           } else {
@@ -4929,9 +4928,7 @@ window.__ModuleLoader__.load({
               ? `已修改上次提交 ${result.files.length} 个文件（没有新增提交）。`
               : result.mergeCommit
                 ? '已创建合并提交（包含全部已暂存内容）。'
-                : result.ignoredDeletions
-                  ? `已提交 ${result.files.length} 个文件（含 ${result.ignoredDeletions} 条从仓库移除的删除记录）。`
-                  : `已提交 ${result.files.length} 个文件。`, 'success')
+                : `已提交 ${result.files.length} 个文件${deletionNote}。`, 'success')
           }
           setMessage('')
           setSelectedPaths(new Set())
